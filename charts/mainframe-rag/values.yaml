@@ -181,9 +181,9 @@ siteEval:
   # Failed calls in a row (a generator call or an answer, each one) that end the
   # night (1..10); no more are started.
   stopAfterFailures: 3
-  # Arms compared with the serving configuration, one per comparison ("KEY=value,..." with
-  # ";" between arms; "default" for the release list; "none" for no arm). Empty renders no
-  # variable: the night runs no arm.
+  # Arms compared with the serving configuration, one per comparison ("KEY:value+KEY:value"
+  # per arm, "," between arms; "default" for the release list; "none" for no arm). Empty
+  # renders no variable: the night runs no arm.
   arms: ""
 
 # Open WebUI docs front end (ADR-0007), on by default (ADR-0008). Missing site

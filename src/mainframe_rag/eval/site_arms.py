@@ -15,7 +15,7 @@ it. Written for the bastion's oldest python3: no syntax newer than 3.9 runs here
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 
 # What in the rows shows an arm (docs/eval.md, the arm must show in the rows).
 PACKED = "packed"           # excerpts packed per answer move in the arm's direction
@@ -58,12 +58,12 @@ EFFORT_ORDER = ("low", "medium", "high", "xhigh")
 # reasoning tokens move. An arm this site cannot run (equal to its serving value, or a value
 # its configuration refuses) is closed as not applicable, and the next one runs.
 DEFAULT_ARMS = (
-    "ANSWER_HIT_LIMIT=32;"
-    "ANSWER_EXPAND_ENABLED=false,ANSWER_HIT_LIMIT=32;"
-    "ANSWER_SELECT_ENABLED=false;"
-    "RETRIEVE_MAX_CHUNKS_PER_DOC=3;"
-    "LLM_REASONING_EFFORT_COMPLEX=low,LLM_REASONING_EFFORT_SIMPLE=low;"
-    "LLM_REASONING_EFFORT_COMPLEX=xhigh,LLM_REASONING_EFFORT_SIMPLE=xhigh"
+    "ANSWER_HIT_LIMIT:32,"
+    "ANSWER_EXPAND_ENABLED:false+ANSWER_HIT_LIMIT:32,"
+    "ANSWER_SELECT_ENABLED:false,"
+    "RETRIEVE_MAX_CHUNKS_PER_DOC:3,"
+    "LLM_REASONING_EFFORT_COMPLEX:low+LLM_REASONING_EFFORT_SIMPLE:low,"
+    "LLM_REASONING_EFFORT_COMPLEX:xhigh+LLM_REASONING_EFFORT_SIMPLE:xhigh"
 )
 # The word for no arm (unset means the same): the night compares the serving configuration
 # with itself only.
@@ -73,12 +73,29 @@ RELEASE_LIST = "default"
 MAX_ARMS = 12
 MAX_KEYS_PER_ARM = 4
 
+# THE GRAMMAR, defined once here: validate (scripts/airgap/model_config.py) and the night parse
+# with parse_arms; the chart schema's pattern and the registry description mirror PATTERN and
+# FORM, and tests/test_airgap_site_eval_sh.py holds both to it. One arm is KEY:value pairs
+# joined by '+'; arms are joined by ','; or one of the words none and default. The value lives
+# in airgap.env, which sh sources: ALPHABET holds no character sh treats specially in an
+# assignment word, so however the line is quoted the value is one word that sets this key
+# and nothing else, runs nothing and expands nothing.
+ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:,+-")
+ARM_SEP = ","
+PAIR_SEP = "+"
+KEY_SEP = ":"
+_PAIR = r"[A-Z][A-Z0-9_]*:[a-z0-9]+"
+_ARM = _PAIR + r"(\+" + _PAIR + r")*"
+# The whole value (empty: unset). The chart schema's siteEval.arms pattern is this string.
+PATTERN = r"^(|none|default|" + _ARM + r"(," + _ARM + r")*)$"
+FORM = "KEY:value pairs joined by '+', arms joined by ','"
+
 _KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # Every value an allow-listed key can take is digits or a closed word: nothing else is read.
 _VALUE = re.compile(r"[0-9]{1,6}|true|false|low|medium|high|xhigh")
 
-GRAMMAR = ("SITE_EVAL_ARMS must be none, default, or arms separated by ';', each one to four "
-           "KEY=value pairs separated by ','")
+GRAMMAR = ("SITE_EVAL_ARMS must be none, default, or arms of one to four " + FORM
+           + ", for example ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false+ANSWER_HIT_LIMIT:24")
 
 # A runtime alias: builtin generics evaluate on 3.9.
 Arm = tuple[tuple[str, str], ...]
@@ -98,20 +115,20 @@ def parse_arms(text: str, operator_keys: Collection[str] | None = None) -> tuple
         return ()
     if text == RELEASE_LIST:
         return parse_arms(DEFAULT_ARMS, operator_keys)
-    if not text:
+    if not text or not re.fullmatch(PATTERN, text):
         raise ArmError(GRAMMAR)
-    arms = text.split(";")
+    arms = text.split(ARM_SEP)
     if len(arms) > MAX_ARMS:
         raise ArmError(f"SITE_EVAL_ARMS holds more than {MAX_ARMS} arms")
     out = []
     seen = set()
     for number, raw in enumerate(arms, start=1):
-        pairs = raw.split(",")
+        pairs = raw.split(PAIR_SEP)
         if not raw or len(pairs) > MAX_KEYS_PER_ARM:
             raise ArmError(GRAMMAR)
         arm: dict[str, str] = {}
         for pair in pairs:
-            key, sep, value = pair.partition("=")
+            key, sep, value = pair.partition(KEY_SEP)
             if not sep or not _KEY.fullmatch(key) or not _VALUE.fullmatch(value):
                 raise ArmError(GRAMMAR)
             if key not in ARM_KEYS:
@@ -132,8 +149,19 @@ def parse_arms(text: str, operator_keys: Collection[str] | None = None) -> tuple
 
 
 def label(arm: Arm) -> str:
-    """An arm as the operator file and the page write it: KEY=value pairs, ',' between."""
-    return ",".join(f"{key}={value}" for key, value in arm)
+    """An arm in the grammar (its identity in the ledger and on the page): KEY:value pairs
+    joined by '+'."""
+    return PAIR_SEP.join(f"{key}{KEY_SEP}{value}" for key, value in arm)
+
+
+def render(arms: Sequence[Arm]) -> str:
+    """Arms in the grammar, in order: none for no arm."""
+    return ARM_SEP.join(label(arm) for arm in arms) if arms else NO_ARMS
+
+
+def assignments(text: str) -> str:
+    """An arm's label as the operator file sets it: KEY=value, ' and ' between."""
+    return " and ".join(pair.replace(KEY_SEP, "=", 1) for pair in text.split(PAIR_SEP))
 
 
 def research_arm(arm: Arm) -> bool:

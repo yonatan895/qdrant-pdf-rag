@@ -885,35 +885,36 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
     def site_errors(values):
         return [e for e in check_config(values)[0] if "SITE_EVAL" in e]
 
-    grammar = ("SITE_EVAL_ARMS must be none, default, or arms separated by ';', each one to four KEY=value pairs "
-               "separated by ','")
+    grammar = ("SITE_EVAL_ARMS must be none, default, or arms of one to four KEY:value pairs joined by '+', "
+               "arms joined by ',', for example ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false+ANSWER_HIT_LIMIT:24")
     for arms, extra, rule in (
-        ("ANSWER_HIT_LIMIT=32;", {}, grammar),
-        ("CANARYKEY=1", {}, "SITE_EVAL_ARMS arm 1 sets a key that is not an operator key"),
-        ("ANSWER_HIT_LIMIT=32;TOOL_RESEARCH_ENABLED=true", {},
+        ("ANSWER_HIT_LIMIT:32,", {}, grammar),
+        ("ANSWER_HIT_LIMIT=32;ANSWER_SELECT_ENABLED=false", {}, grammar),        # the retired form
+        ("CANARYKEY:1", {}, "SITE_EVAL_ARMS arm 1 sets a key that is not an operator key"),
+        ("ANSWER_HIT_LIMIT:32,TOOL_RESEARCH_ENABLED:true", {},
          "SITE_EVAL_ARMS arm 2: TOOL_RESEARCH_ENABLED is not a key an arm may set"),
-        ("ANSWER_HIT_LIMIT=99999", {}, "SITE_EVAL_ARMS arm 1: ANSWER_HIT_LIMIT must be an integer from 1 to 32"),
-        ("ANSWER_HIT_LIMIT=20", {"ANSWER_HIT_LIMIT": "20"},
+        ("ANSWER_HIT_LIMIT:99999", {}, "SITE_EVAL_ARMS arm 1: ANSWER_HIT_LIMIT must be an integer from 1 to 32"),
+        ("ANSWER_HIT_LIMIT:20", {"ANSWER_HIT_LIMIT": "20"},
          "SITE_EVAL_ARMS arm 1: ANSWER_HIT_LIMIT is set to the serving value; an arm must change what it names"),
-        ("ANSWER_HIT_LIMIT=32;ANSWER_HIT_LIMIT=032", {}, "SITE_EVAL_ARMS arm 2 repeats an earlier arm"),
-        ("RERANK_ENABLED=true", {},
+        ("ANSWER_HIT_LIMIT:32,ANSWER_HIT_LIMIT:032", {}, "SITE_EVAL_ARMS arm 2 repeats an earlier arm"),
+        ("RERANK_ENABLED:true", {},
          "SITE_EVAL_ARMS arm 1 turns RERANK_ENABLED on, but RERANK_BASE_URL is not set at the site"),
-        ("RESEARCH_MAX_ROUNDS=1", {},
+        ("RESEARCH_MAX_ROUNDS:1", {},
          "SITE_EVAL_ARMS arm 1 sets a research-mode key while RESEARCH_MODE_ENABLED stays off"),
-        ("RESEARCH_MODE_ENABLED=true", {},
+        ("RESEARCH_MODE_ENABLED:true", {},
          "SITE_EVAL_ARMS arm 1 turns RESEARCH_MODE_ENABLED on, but REQUEST_DEADLINE_S is not set above 0 at the site"),
-        ("LLM_REASONING_EFFORT_SIMPLE=high", {},
+        ("LLM_REASONING_EFFORT_SIMPLE:high", {},
          "SITE_EVAL_ARMS arm 1: LLM_REASONING_EFFORT_SIMPLE is an effort LLM_REASONING_EFFORTS does not list"),
     ):
         errors = site_errors({"SITE_EVAL_ARMS": arms, **extra})
         assert errors == [rule], (arms, errors)
         assert "CANARY" not in errors[0] and "99999" not in errors[0]
-    assert model_config.site_eval_config({"SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT=032,ANSWER_EXPAND_ENABLED=false"}) == {
-        "arms": "ANSWER_EXPAND_ENABLED=false,ANSWER_HIT_LIMIT=32"}
+    assert model_config.site_eval_config({"SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false"}) == {
+        "arms": "ANSWER_EXPAND_ENABLED:false+ANSWER_HIT_LIMIT:32"}
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "none"}) == {"arms": "none"}
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "default"}) == {"arms": "default"}
-    assert site_errors({"SITE_EVAL_ARMS": "RERANK_ENABLED=true", "RERANK_BASE_URL": "http://rerank.invalid"}) == []
-    assert site_errors({"SITE_EVAL_ARMS": "RESEARCH_MAX_ROUNDS=1", "RESEARCH_MODE_ENABLED": "TRUE",
+    assert site_errors({"SITE_EVAL_ARMS": "RERANK_ENABLED:true", "RERANK_BASE_URL": "http://rerank.invalid"}) == []
+    assert site_errors({"SITE_EVAL_ARMS": "RESEARCH_MAX_ROUNDS:1", "RESEARCH_MODE_ENABLED": "TRUE",
                         "REQUEST_DEADLINE_S": "270"}) == []
 
 

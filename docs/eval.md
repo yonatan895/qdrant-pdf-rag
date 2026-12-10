@@ -1411,9 +1411,12 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   only on the candidate's run close it the same way, until the identity changes. Unset or `none` runs no arm, as the release before
   arms did: each comparison is the serving configuration against itself (`base-1`,
   `base-2`), so an upgrade alone adds no load. `default` runs the release list. *Proposed,
-  pending the maintainer:* the release list: `ANSWER_HIT_LIMIT=32`; then
-  `ANSWER_EXPAND_ENABLED=false,ANSWER_HIT_LIMIT=32`; `ANSWER_SELECT_ENABLED=false`;
-  `RETRIEVE_MAX_CHUNKS_PER_DOC=3`; both efforts `low`; both efforts `xhigh`.
+  pending the maintainer:* the release list: `ANSWER_HIT_LIMIT:32`; then
+  `ANSWER_EXPAND_ENABLED:false+ANSWER_HIT_LIMIT:32`; `ANSWER_SELECT_ENABLED:false`;
+  `RETRIEVE_MAX_CHUNKS_PER_DOC:3`; both efforts `low`; both efforts `xhigh`. An arm is
+  written `KEY:value`, `+` between the keys of one arm and `,` between arms (the grammar is
+  `PATTERN` in `eval/site_arms.py`); the ledger and the page name an arm the same way, and a
+  recommendation is printed as the `KEY=value` lines to put in the operator file.
 - **Runs.** An arm's comparison asks every row three times: `base-1`, `candidate`,
   `base-2`, in that order, the candidate in a process started with the serving environment
   plus exactly the arm's keys (the arm replaces a site value of the same key; nothing else
@@ -1477,7 +1480,11 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   (the research rounds and searches limits), excerpts packed (the research packed cap). The candidate's value must move past both baseline runs in the
   arm's direction (for counts of rows: appear where both baselines had none, or vanish
   where one had some), or the comparison closes void `arm_not_shown` whatever its
-  numbers. Selection and the thinking reserve have no row field: an arm of only those keys
+  numbers. For a kind read as a mean or a median (depth, chunks per manual, effort, the
+  research limits, the research packed cap) an arm that changes nothing still moves past
+  both baselines by chance in about a third of comparisons, so the gate voids little there:
+  the verdict rule, not this gate, carries the false-recommendation rate. Selection and the
+  thinking reserve have no row field: an arm of only those keys
   is recommended on the process read-back alone (its start-up list shows the value took),
   and the page says so.
 - **Verdict** (*proposed, pending the maintainer*; `VERDICT_*` and `GUARDS` in
@@ -1487,7 +1494,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   exact one-sided sign test at or below 0.05 and at least 10 rows that differ on the gold
   passage cited; no guard (structural verdict, not refused, not truncated, answered) worse
   against either run; and the arm shown in the rows. This admits about 0.5% false
-  recommendations per arm when runs flip rows independently and about 2.2% when an arm
+  recommendations per arm when runs flip rows independently and about 2 to 3% when an arm
   only reshuffles which rows cite (**Size**). A candidate answer that failed counts
   against the arm on every signal; a baseline answer that failed is no pair. The page then
   names the keys and values to put in the operator file by hand, labelled ranking evidence
@@ -1504,9 +1511,11 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   The default is 200. False recommendations per arm with no true gain, at 200 rows, depend
   on the noise model: with independent flips as above, 0.50% (2000 trials; one-sided 95%
   upper bound 0.85%); when the arm only changes which rows cite (a tenth of the rows, gains
-  and losses equal) and the two baseline runs answer identically, 2.2% (upper bound 2.8%),
-  so the six arms of the release list carry about a 12% chance of at least one false
-  recommendation. The design study's figures (4 in 5, 9 in 10, under 0.5%) assumed the
+  and losses equal) and the two baseline runs answer identically, about 2 to 3% (2.2% over 2,000
+  trials here; 2.6% pooled over 6,000 trials in an independent review, 95% interval about
+  2.2 to 3.0%), so the six arms of the release list carry about a 12 to 15% chance of at
+  least one false recommendation. The number of rows that differ varies between
+  comparisons; with exactly 20 differing rows the rate is far lower. The design study's figures (4 in 5, 9 in 10, under 0.5%) assumed the
   first model and were not computed with the built rule. Ranking evidence only, applied by
   hand, is the guard against the second. The page prints, for an undecided arm, the
   difference this comparison's size and flip rate could find.

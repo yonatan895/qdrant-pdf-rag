@@ -107,8 +107,11 @@
      both baseline runs, an exact one-sided sign test at or below 0.05, at least 10 rows
      that differ, no guard worse against either run, the arm shown in the rows; false
      recommendations per arm with no true gain, simulated at 200 rows: 0.50%, upper bound
-     0.85%, when each run flips rows independently, and 2.2%, upper bound 2.8%, when the arm
-     only reshuffles which rows cite and the two baselines agree), and the
+     0.85%, when each run flips rows independently, and about 2 to 3% (2.2% here, 2.6% pooled
+     over 6,000 trials in review; about 12 to 15% for at least one of the six release-list
+     arms) when the arm only reshuffles which rows cite and the two baselines agree; the
+     number of differing rows varies between comparisons, and with exactly 20 the rate is far
+     lower), and the
      release list run when the key is `default` (`DEFAULT_ARMS` in `eval/site_arms.py`:
      depth 32; expansion off at depth 32; selection off; three chunks per manual; both
      efforts low; both efforts xhigh).

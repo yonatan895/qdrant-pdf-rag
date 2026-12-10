@@ -443,7 +443,7 @@ def site_eval_arms(values: Mapping[str, str], text: str) -> str:
             # The agent refuses research mode without a request deadline.
             raise ValueError(f"SITE_EVAL_ARMS arm {number} turns RESEARCH_MODE_ENABLED on, but "
                              "REQUEST_DEADLINE_S is not set above 0 at the site")
-    return ";".join(arms_module.label(arm) for arm in arms) if arms else arms_module.NO_ARMS
+    return arms_module.render(arms)
 
 
 # Optional Open WebUI docs front end (ADR-0007). Default retention 30 days; the

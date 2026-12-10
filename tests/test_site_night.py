@@ -1308,7 +1308,7 @@ def test_the_switch_families_name_settings_and_the_start_up_line_is_read_back() 
     {"SITE_EVAL_WINDOW_MINUTES": "240.5"}, {"SITE_EVAL_PAUSE_S": "x"}, {"SITE_EVAL_PAUSE_S": "61"},
     {"SITE_EVAL_CONCURRENCY": "7"}, {"SITE_EVAL_STOP_AFTER_FAILURES": "13"},
     {"SITE_EVAL_CONCURRENCY": "3", "REQUEST_MAX_CONCURRENT": "2"},        # more than its agent admits
-    {"SITE_EVAL_ARMS": "TOOL_RESEARCH_ENABLED=true"},    # past validate: an integration is never an arm
+    {"SITE_EVAL_ARMS": "TOOL_RESEARCH_ENABLED:true"},    # past validate: an integration is never an arm
 ])
 def test_a_configuration_that_does_not_load_ends_the_night_with_a_record_and_a_receipt(
         tmp_path: Path, capsys: pytest.CaptureFixture[str], bad: dict[str, str]) -> None:
@@ -2598,8 +2598,8 @@ def test_each_arm_runs_three_runs_and_only_its_closed_comparison_carries_a_verdi
     closing night's comparison carries it, and the page shows the decided arm's recommendation
     and the undecided arm's size statement. The list exhausted, nights idle and call nothing."""
     world = World()
-    agents = ArmAgents(world, ARM_PLAN, {"ANSWER_HIT_LIMIT=32": {"lift": True, "counts": {"packed": 32}},
-                                         "RETRIEVE_MAX_CHUNKS_PER_DOC=3": {"counts": {"docs": 9}}})
+    agents = ArmAgents(world, ARM_PLAN, {"ANSWER_HIT_LIMIT:32": {"lift": True, "counts": {"packed": 32}},
+                                         "RETRIEVE_MAX_CHUNKS_PER_DOC:3": {"counts": {"docs": 9}}})
     assert arm_run(tmp_path, world, job(0), ARM_PLAN, agents) == 0
     assert last(tmp_path)["reason"] == "rehearsed"
     before = world.asks
@@ -2614,9 +2614,9 @@ def test_each_arm_runs_three_runs_and_only_its_closed_comparison_carries_a_verdi
         day += 1
         assert day < 8
     first, second = comparisons(tmp_path)
-    assert (first["reason"], first["arm"], first["recommendation"]) == ("complete", "ANSWER_HIT_LIMIT=32", "candidate")
+    assert (first["reason"], first["arm"], first["recommendation"]) == ("complete", "ANSWER_HIT_LIMIT:32", "candidate")
     assert (second["reason"], second["arm"], second["recommendation"]) == (
-        "complete", "RETRIEVE_MAX_CHUNKS_PER_DOC=3", "none")
+        "complete", "RETRIEVE_MAX_CHUNKS_PER_DOC:3", "none")
     assert {(run, bool(keys)) for run, keys, _ in agents.with_arm} == {
         ("base-1", False), ("base-2", False), (sn.CANDIDATE, True)}
     units = [u for p in (tmp_path / "nights").glob("*/units.jsonl") for u in sn.read_lines(p)[0]]
@@ -2640,7 +2640,7 @@ def test_an_arm_the_rows_do_not_show_closes_void_whatever_its_numbers(tmp_path: 
     did not reach the answers, so the comparison is void and recommends nothing."""
     plan = dataclasses.replace(PLAN, arms=ARM_PLAN.arms[:1])
     world = World()
-    agents = ArmAgents(world, plan, {"ANSWER_HIT_LIMIT=32": {"lift": True}})
+    agents = ArmAgents(world, plan, {"ANSWER_HIT_LIMIT:32": {"lift": True}})
     assert arm_run(tmp_path, world, job(0), plan, agents) == 0
     assert arm_run(tmp_path, world, job(1), plan, agents) == 0
     [closed] = comparisons(tmp_path)
@@ -2662,33 +2662,33 @@ def test_an_arm_the_site_cannot_run_is_skipped_and_a_wrong_read_back_voids_only_
         make_arm(("RETRIEVE_MAX_CHUNKS_PER_DOC", "3"), kinds=((sn.site_arms.SPREAD, 1),)),
     ))
     world = World()
-    agents = ArmAgents(world, plan, {"RETRIEVE_MAX_CHUNKS_PER_DOC=3": {"counts": {"docs": 9}}},
-                       wrong=("ANSWER_HIT_LIMIT=32",))
+    agents = ArmAgents(world, plan, {"RETRIEVE_MAX_CHUNKS_PER_DOC:3": {"counts": {"docs": 9}}},
+                       wrong=("ANSWER_HIT_LIMIT:32",))
     assert arm_run(tmp_path, world, job(0), plan, agents) == 0
     assert arm_run(tmp_path, world, job(1), plan, agents) == 3
     assert (last(tmp_path)["state"], last(tmp_path)["reason"]) == ("failed", "config_mismatch")
     assert [(c["reason"], c["arm"]) for c in comparisons(tmp_path)] == [
-        ("arm_not_applicable", "ANSWER_HIT_LIMIT=16"), ("arm_not_applicable", "ANSWER_SELECT_ENABLED=false"),
-        ("config_mismatch", "ANSWER_HIT_LIMIT=32")]
+        ("arm_not_applicable", "ANSWER_HIT_LIMIT:16"), ("arm_not_applicable", "ANSWER_SELECT_ENABLED:false"),
+        ("config_mismatch", "ANSWER_HIT_LIMIT:32")]
     assert not (tmp_path / "gold" / "c1-p1.jsonl").exists() and not (tmp_path / "gold" / "c2-p1.jsonl").exists()
     assert arm_run(tmp_path, world, job(2), plan, agents) == 0
     assert (comparisons(tmp_path)[-1]["reason"], comparisons(tmp_path)[-1]["arm"]) == (
-        "complete", "RETRIEVE_MAX_CHUNKS_PER_DOC=3")
+        "complete", "RETRIEVE_MAX_CHUNKS_PER_DOC:3")
 
 
 def test_a_build_change_in_the_third_run_voids_the_arms_comparison_and_the_arm_runs_again(
         tmp_path: Path) -> None:
     plan = dataclasses.replace(PLAN, arms=ARM_PLAN.arms[:1])
     world = World()
-    agents = ArmAgents(world, plan, {"ANSWER_HIT_LIMIT=32": {"lift": True, "counts": {"packed": 32}}})
+    agents = ArmAgents(world, plan, {"ANSWER_HIT_LIMIT:32": {"lift": True, "counts": {"packed": 32}}})
     assert arm_run(tmp_path, world, job(0), plan, agents) == 0
     world.build_changes_at = world.asks + 2 * 48 + 1            # the first answer of base-2
     for day in (1, 2):
         assert arm_run(tmp_path, world, job(day), plan, agents) == 0
     void, again = comparisons(tmp_path)
-    assert (void["state"], void["reason"], void["arm"]) == ("void", "corpus_changed", "ANSWER_HIT_LIMIT=32")
+    assert (void["state"], void["reason"], void["arm"]) == ("void", "corpus_changed", "ANSWER_HIT_LIMIT:32")
     assert "recommendation" not in void
-    assert (again["reason"], again["arm"], again["recommendation"]) == ("complete", "ANSWER_HIT_LIMIT=32", "candidate")
+    assert (again["reason"], again["arm"], again["recommendation"]) == ("complete", "ANSWER_HIT_LIMIT:32", "candidate")
 
 
 
@@ -2796,7 +2796,7 @@ def test_a_kill_at_every_write_of_an_arms_night_closes_it_with_the_same_numbers(
     replacement pod of the same night closes the comparison with the numbers of the night
     that was never killed, verdict included."""
     plan = dataclasses.replace(SMALL, arms=ARM_PLAN.arms[:1])
-    effects = {"ANSWER_HIT_LIMIT=32": {"lift": True, "counts": {"packed": 32}}}
+    effects = {"ANSWER_HIT_LIMIT:32": {"lift": True, "counts": {"packed": 32}}}
     seed_root = tmp_path / "seed"
     world = World()
     assert arm_run(seed_root, world, job(0), plan, ArmAgents(world, plan, effects)) == 0
@@ -2806,7 +2806,7 @@ def test_a_kill_at_every_write_of_an_arms_night_closes_it_with_the_same_numbers(
     world = World()
     assert arm_run(clean, world, job(1), plan, ArmAgents(world, plan, effects)) == 0
     writes, expected = counter[0], _closing(clean)
-    assert writes > 40 and expected[-1]["arm"] == "ANSWER_HIT_LIMIT=32" and "primary" in expected[-1]
+    assert writes > 40 and expected[-1]["arm"] == "ANSWER_HIT_LIMIT:32" and "primary" in expected[-1]
     monkeypatch.undo()
     for at in range(1, writes + 1):
         root = tmp_path / f"k{at}"
@@ -2928,14 +2928,14 @@ def test_unset_and_none_run_no_arm_and_default_runs_the_release_list() -> None:
 def test_an_arm_whose_candidate_answers_nothing_on_three_nights_is_not_runnable_and_the_list_moves_on(
         tmp_path: Path) -> None:
     world = World()
-    agents = ArmAgents(world, ARM_PLAN, {"ANSWER_HIT_LIMIT=32": {"fail": True},
-                                         "RETRIEVE_MAX_CHUNKS_PER_DOC=3": {"counts": {"docs": 9}}})
+    agents = ArmAgents(world, ARM_PLAN, {"ANSWER_HIT_LIMIT:32": {"fail": True},
+                                         "RETRIEVE_MAX_CHUNKS_PER_DOC:3": {"counts": {"docs": 9}}})
     assert arm_run(tmp_path, world, job(0), ARM_PLAN, agents) == 0
     for day in range(1, 1 + sn.ARM_STALL_NIGHTS):
         arm_run(tmp_path, world, job(day), ARM_PLAN, agents)
         assert last(tmp_path)["reason"] == "endpoint_pressure" and comparisons(tmp_path) == []
     assert arm_run(tmp_path, world, job(1 + sn.ARM_STALL_NIGHTS), ARM_PLAN, agents) == 0
     stalled, moved_on = comparisons(tmp_path)
-    assert (stalled["state"], stalled["reason"], stalled["arm"]) == ("void", "arm_not_runnable", "ANSWER_HIT_LIMIT=32")
-    assert (moved_on["reason"], moved_on["arm"]) == ("complete", "RETRIEVE_MAX_CHUNKS_PER_DOC=3")
+    assert (stalled["state"], stalled["reason"], stalled["arm"]) == ("void", "arm_not_runnable", "ANSWER_HIT_LIMIT:32")
+    assert (moved_on["reason"], moved_on["arm"]) == ("complete", "RETRIEVE_MAX_CHUNKS_PER_DOC:3")
     assert json.loads(sn.receipt(tmp_path))["arms_not_runnable"] == 1

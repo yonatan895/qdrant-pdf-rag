@@ -167,9 +167,11 @@ UNIT_FIELDS = (
 # (its interval clear of zero on the harmful side) against either run; the arm shown in the
 # rows. False recommendations per arm with no true gain, simulated at 200 rows against this
 # rule: 0.50% (upper bound 0.85%) when every run flips each row's outcome independently (a
-# tenth of the rows differing between runs); 2.2% (upper bound 2.8%) when the arm only
-# changes which rows cite, gains equal to losses, and the two baseline runs agree. The second
-# is why a recommendation is ranking evidence applied by hand (docs/eval.md Size).
+# tenth of the rows differing between runs); about 2 to 3% (2.2% here, 2.6% pooled over 6,000
+# trials in review; about 12 to 15% for at least one of six such arms) when the arm only
+# changes which rows cite, gains equal to losses, and the two baseline runs agree. The number
+# of differing rows varies between comparisons (with exactly 20 the rate is far lower). The
+# second is why a recommendation is ranking evidence applied by hand (docs/eval.md Size).
 VERDICT_SIGN_ALPHA = 0.05
 VERDICT_MIN_DIFFERING = 10
 GUARDS = ("verdict", "not_refused", "not_truncated", "answered")
@@ -1688,7 +1690,7 @@ def _arm_block(c: dict[str, Any], opened: dict[str, Any]) -> str:
     if c.get("reason") == "arm_not_shown":
         out.append("    VOID: the rows do not show the arm; nothing is compared")
     elif c.get("recommendation") == "candidate":
-        line = (f"    RECOMMENDATION (candidate): put {str(c.get('arm')).replace(',', ' and ')} in the operator file;"
+        line = (f"    RECOMMENDATION (candidate): put {site_arms.assignments(str(c.get('arm')))} in the operator file;"
                 " ranking evidence only; apply by hand")
         if c.get("packs_more"):
             packed = c.get("gold_packed") or {}
