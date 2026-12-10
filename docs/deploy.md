@@ -2954,7 +2954,7 @@ release values, the output of validate and deploy, and every answer are unchange
   - `READ_WHOLE_BUDGET_S` (1 to 60, default 10): seconds the stage may take before the
     answer starts (latency the user waits through); see the arithmetic below.
   - `READ_WHOLE_LIBRARIES` (up to 64 document ids, comma-separated): the `--name` values of
-    libraries converted with `text_to_pdf library` (each id at most 128 letters and digits).
+    libraries converted with `text_to_pdf library` (each id at most 128 characters).
     Nothing stored marks a converted library, so a library not listed is read as a manual (not
     whole); a manual listed here is read by top-level section.
   - `READ_WHOLE_COMPANIONS` (up to 16 names, comma-separated; `DOC_ID` for a text document,
