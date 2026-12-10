@@ -500,10 +500,16 @@ def _measure(resp, capture: _LogCapture, calls: Calls, wall_ms: float, cpu_ms: f
         "fake_wait_ms": {k: round(v, 1) for k, v in sorted(calls.waited_ms.items())},
     }
     if isinstance(elapsed, int):
-        waits = _union_ms([(a, b) for op, a, b in calls.intervals if op in UNTIMED_OPS])
+        # unattributed = elapsed - the summed stage timings. Stage timings summed over concurrent
+        # work (two retrievals at once) count that time twice, so the split adds it back.
+        timed = [(a, b) for op, a, b in calls.intervals if op not in UNTIMED_OPS]
+        untimed = [(a, b) for op, a, b in calls.intervals if op in UNTIMED_OPS]
+        twice = 1000 * sum(b - a for a, b in timed) - _union_ms(timed)
+        outside = _union_ms(timed + untimed) - _union_ms(timed)
         out["unattributed_split"] = {
-            "fake_waits_outside_timed_legs_ms": round(waits, 1),
-            "local_work_and_other_ms": round(out["unattributed_ms"] - waits, 1),
+            "fake_waits_outside_timed_legs_ms": round(outside, 1),
+            "timed_legs_counted_twice_ms": round(twice, 1),
+            "local_work_and_other_ms": round(out["unattributed_ms"] - outside + twice, 1),
         }
     if profile is not None:
         stats = _stats(profile)
@@ -570,10 +576,11 @@ LIMITS = (
         "given, not a model's or a server's."
     ),
     (
-        "unattributed_ms is elapsed less the stage timings: it holds waits as well as CPU. Its split "
-        "takes the fake waits of operations no stage timer covers (UNTIMED_OPS; overlapping waits "
-        "counted once) and leaves the rest as local work and other; a blocking call in product code "
-        "lands in that rest."
+        "unattributed_ms is elapsed less the summed stage timings: it holds waits as well as CPU. "
+        "Its split, from the fakes' wait intervals: waits of operations no stage timer covers "
+        "(UNTIMED_OPS) outside every timed wait; stage time counted twice because legs ran "
+        "concurrently; and the rest, local work and other (a blocking call in product code lands "
+        "there). The fakes' waits stand in for the legs, so local work inside a leg is not split."
     ),
     (
         "Local CPU by stage and the untimed functions are CPU only, under cProfile with a CPU timer, "
@@ -672,9 +679,10 @@ def render(report: dict, path: Path) -> str:
             lines.append(
                 f"  elapsed {log['elapsed_ms']} ms = embed {log['embed_ms']} + qdrant "
                 f"{log['qdrant_ms']} + rerank {log['rerank_ms']} + llm {log['llm_ms']} + "
-                f"unattributed {plain['unattributed_ms']} (fake waits outside the timed legs "
-                f"{split['fake_waits_outside_timed_legs_ms']}, local work and other "
-                f"{split['local_work_and_other_ms']})")
+                f"unattributed {plain['unattributed_ms']}; unattributed = fake waits outside the "
+                f"timed legs {split['fake_waits_outside_timed_legs_ms']} - stage time counted "
+                f"twice {split['timed_legs_counted_twice_ms']} + local work and other "
+                f"{split['local_work_and_other_ms']}")
         top = row["cprofile"].get("top_untimed_functions", [])[:3]
         lines.append(f"  untimed CPU under cProfile {row['cprofile'].get('local_cpu_s_untimed')} s"
                      " (CPU only): " + ", ".join(f"{f['function']} {f['self_ms']} ms" for f in top))

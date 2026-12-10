@@ -845,7 +845,9 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
             seal_cpu_s=marks["seal_cpu_s"])
     if mode == "cprofile":
         stats_by_row = _merge_profiles(workdir)
-        result["unmapped"] = unmapped_functions(stats_by_row, sum(summed.values()))
+        # One-time loads are inflated many times over under cProfile: not in the denominator.
+        result["unmapped"] = unmapped_functions(
+            stats_by_row, sum(s for row, s in summed.items() if row not in ONE_TIME))
         result["top_functions_self"] = top_functions(stats_by_row)
         result["_stats_by_row"] = stats_by_row  # used by the report, not written
     return result
@@ -1145,6 +1147,9 @@ def render(report: dict, path: Path) -> str:
     lines.append(f"  {'':{width}}" + "".join(f"{p:>12}" for p in passes))
     lines.append(f"  {'wall':{width}}" + "".join(f"{accounts[p]['wall_s']:>12.3f}" for p in passes))
     for i, name in enumerate(names):
+        if name == "in no row":
+            lines.append(f"  {'sum of the named rows':{width}}" + "".join(
+                f"{accounts[p]['rows_sum_s']:>12.3f}" for p in passes))
         lines.append(f"  {name:{width}}" + "".join(
             f"{accounts[p]['rows'][i]['seconds']:>12.3f}" for p in passes))
         if name.startswith("parse pool phase: parent waiting"):
