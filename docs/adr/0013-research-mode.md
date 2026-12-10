@@ -151,8 +151,10 @@ one answer call. Each decision names the alternative considered.
    8,192. Worst case per request at the ceilings: 6 planning calls, each with
    one prompt count; 7 searches, each one retrieval call (per path one embed
    and the dense and sparse Qdrant legs, at most two paths, C24, and one
-   rerank with rerank on); and the one answer call with its counts. Before, 2
-   planning calls and 3 searches. The stage budget still binds first: at the
+   rerank with rerank on); the one answer call with its counts; and the calls
+   any chat turn may make before the stage, one condense call on a follow-up
+   with condensation on and one image read on a turn with a pasted image. Before,
+   2 planning calls and 3 searches. The stage budget still binds first: at the
    default 30 s, 6 rounds fit only if a round takes under 5 s, and the request
    deadline still bounds the request (below).
    - *No first-round evidence:* if the first retrieval returns no hits, the
