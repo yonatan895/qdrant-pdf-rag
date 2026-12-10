@@ -756,8 +756,9 @@ SYSTEM_PROMPT_COMPLEX_EXTENSION = (
 
 # The decline line in English for a Hebrew question (QUERY_HEBREW_MARKERS_ENABLED; the
 # maintainer's approved sentence, docs/agent.md decline): decline recognition reads the English
-# line only. Appended to the system prompt only while the key is on and the question holds a
-# Hebrew letter, so every other prompt keeps its bytes.
+# line only. Appended after the complexity, coding or SPL extension (before the image and
+# live-read ones) only while the key is on and the question holds a Hebrew letter, so every
+# other prompt keeps its bytes.
 SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION = (
     "\nWrite the decline line in English, exactly as given, even when the question is in Hebrew.\n"
 )

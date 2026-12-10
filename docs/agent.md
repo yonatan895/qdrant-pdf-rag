@@ -1159,7 +1159,8 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   English for every question, so a Hebrew question that is declined as
   instructed is recognised (a Hebrew coverage note after the line included).
   With `QUERY_HEBREW_MARKERS_ENABLED` on, a question holding a Hebrew letter
-  also gets one line after the system prompt's other extensions
+  also gets one line in the system prompt, after the complexity, coding or SPL
+  extension and before the image and live-read ones
   (`SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION`, the maintainer's approved text:
   "Write the decline line in English, exactly as given, even when the
   question is in Hebrew."); with the key off, or for any other question, the

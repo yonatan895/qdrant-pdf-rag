@@ -1012,13 +1012,16 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
 
     released = threading.Event()
     waited: list[bool] = []
+    screened_with: list[Settings | None] = []
 
     def target(question: str, *, settings: Settings | None = None) -> str | None:
         # Only a callback on the loop releases this wait: run on the loop, it times out.
         waited.append(released.wait(2.0))
+        screened_with.append(settings)
         return None
 
-    monkeypatch.setattr(app_mod, "settings", _settings(), raising=False)
+    agent_settings = _settings(query_hebrew_trap_screen_enabled=True)
+    monkeypatch.setattr(app_mod, "settings", agent_settings, raising=False)
     monkeypatch.setattr(app_mod, "docs_question_target", target)
     monkeypatch.setattr(app_mod, "observe_docs_question", lambda *args, **kwargs: None)
     request = SimpleNamespace(state=SimpleNamespace(request_id="req-1", zos_history=False))
@@ -1029,4 +1032,6 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
         owner, core_input, "Read USER.TEST.DATA", tag="audit",  # type: ignore[arg-type]
         timeout_s=timeout_s, on_step=lambda *_: None)
     assert waited == [True]
+    # The agent's own settings, so the Hebrew shapes are read as the key says.
+    assert screened_with == [agent_settings]
     assert core_input.zos is None
