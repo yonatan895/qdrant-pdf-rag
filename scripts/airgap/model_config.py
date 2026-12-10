@@ -1270,6 +1270,17 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
     rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
     if not research_mode_starts(deadline, stage, rerank):
         overrun = research_search_overrun_s(rerank)
+        # With ROUTE_TIMEOUT_S set, a sum that no whole-second deadline below the route can
+        # clear names the route instead; unset keeps the text below byte for byte.
+        lowest = math.floor(stage + overrun) + 1
+        route = route_timeout(values)
+        if values.get(ROUTE_TIMEOUT_KEY, "") and lowest >= route:
+            raise ValueError(
+                f"{RESEARCH_MODE_KEY}=true needs ROUTE_TIMEOUT_S of at least {lowest + 1}: the agent refuses to "
+                f"start unless its research stage budget ({stage:g} s) plus the timeouts of one search "
+                f"({overrun:g} s) is strictly below the request deadline (ADR-0013 D4), and the request deadline "
+                "stays below the route timeout. Raise ROUTE_TIMEOUT_S and REQUEST_DEADLINE_S, lower "
+                f"RESEARCH_STAGE_BUDGET_S, or set {RESEARCH_MODE_KEY}=false")
         raise ValueError(
             f"{RESEARCH_MODE_KEY}=true needs REQUEST_DEADLINE_S above {stage + overrun:g}: the agent refuses to "
             f"start unless its research stage budget ({stage:g} s) plus the timeouts of one search ({overrun:g} s) "

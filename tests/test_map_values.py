@@ -4020,8 +4020,8 @@ _MODE_DEADLINE_AT_ROUTE = (
     ({"ROUTE_TIMEOUT_S": "250", "REQUEST_DEADLINE_S": "200", "TOOL_RESEARCH_DEADLINE_S": "250"},
      _MODE_DEADLINE_AT_ROUTE),
     ({"ROUTE_TIMEOUT_S": "100", "REQUEST_DEADLINE_S": "90", "REQUEST_QUEUE_WAIT_S": "100.5"},
-     "REQUEST_QUEUE_WAIT_S must not be above ROUTE_TIMEOUT_S: a request waiting for body bytes waits that long "
-     "before its 503, which must come before the route cut. Lower REQUEST_QUEUE_WAIT_S, or raise ROUTE_TIMEOUT_S"),
+     ("REQUEST_QUEUE_WAIT_S must not be above ROUTE_TIMEOUT_S: a request waiting for body bytes waits that long "
+      "before its 503, which must come before the route cut. Lower REQUEST_QUEUE_WAIT_S, or raise ROUTE_TIMEOUT_S")),
     ({"ROUTE_TIMEOUT_S": "3601"}, "ROUTE_TIMEOUT_S must be an integer from 1 to 3600"),
 ], ids=["deadline-at-route", "route-at-chart-deadline", "mode-deadline-at-route", "queue-wait-above-route",
         "above-range"])
@@ -4031,6 +4031,22 @@ def test_a_wait_that_reaches_the_route_timeout_is_refused(env, message):
     with pytest.raises(ValueError) as exc:
         model_config.request_overrides(env)
     assert str(exc.value) == message
+
+
+def test_a_research_budget_no_deadline_below_the_set_route_can_clear_names_the_route():
+    """900 s plus one search with rerank (995 s) needs a 996 s deadline, which a 992 s route
+    cannot hold: the refusal names ROUTE_TIMEOUT_S, not a deadline no key can take."""
+    from scripts.airgap import model_config
+
+    with pytest.raises(ValueError) as exc:
+        model_config.require_research_mode_starts({
+            "RESEARCH_MODE_ENABLED": "true", "RESEARCH_STAGE_BUDGET_S": "900", "RERANK_ENABLED": "true",
+            "ROUTE_TIMEOUT_S": "992", "REQUEST_DEADLINE_S": "991"})
+    assert str(exc.value) == (
+        "RESEARCH_MODE_ENABLED=true needs ROUTE_TIMEOUT_S of at least 997: the agent refuses to start unless its "
+        "research stage budget (900 s) plus the timeouts of one search (95 s) is strictly below the request "
+        "deadline (ADR-0013 D4), and the request deadline stays below the route timeout. Raise ROUTE_TIMEOUT_S "
+        "and REQUEST_DEADLINE_S, lower RESEARCH_STAGE_BUDGET_S, or set RESEARCH_MODE_ENABLED=false")
 
 
 def test_tool_research_keeps_its_operation_deadline_below_300_under_a_raised_route():

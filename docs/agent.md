@@ -1464,6 +1464,13 @@ in one deploy: `ROUTE_TIMEOUT_S` first, at least 992 s (997 s with rerank on);
 then `REQUEST_DEADLINE_S` below it and above 990 s (995 s), the budget plus one
 search's timeouts; then `RESEARCH_STAGE_BUDGET_S=900`
 ([route timeout](deploy.md#route-timeout)). There 6 rounds fit under 150 s each.
+The answer then runs in what the deadline leaves after the stage: at a 991 s
+deadline 91 s, and as little as 1 s when a search is still in flight at the
+budget's end. To leave the answer the 232 s of the shipped envelope (the
+medium-effort record's maximum), set `REQUEST_DEADLINE_S` to at least 1222 s
+(900 + 90 + 232; 1227 s with rerank) and `ROUTE_TIMEOUT_S` to at least 1223 s
+(1228 s). The keys make a 900 s stage reachable, not a single model wait of
+900 s: each model call stays within `answer_timeout_s` (300 s).
 Tool research's 900 s ceiling is not reachable through the operator path: its
 operation deadline stays below 300 s whatever the route allows (ADR-0017 D6's
 interim rule, lifted only by the maintainer after the paced slow-model check), so
