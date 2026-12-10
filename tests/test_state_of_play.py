@@ -15,6 +15,7 @@ from mainframe_rag.agent import state_of_play
 from mainframe_rag.agent.user_message import conservative_tokens
 from mainframe_rag.ports import ChatMessage, TokenUsage
 from tests.helpers_agent_local import agent_client, chat_frames
+from tests.test_chat_api import chat_client, tools, zos  # noqa: F401 - fixtures for the round trip
 
 LABEL = (
     "State of play - unverified draft. Written by the model from this chat only; nothing in it "
@@ -27,6 +28,8 @@ FIXED_422 = {"code": "invalid_request", "message": "request body failed validati
 class ScriptedModel:
     """Streams one fixed text; records every call. A buffered call fails the test."""
 
+    supports_max_tokens = True
+
     def __init__(self, text: str = "Latest state: nothing reported (unsigned).", *,
                  error: BaseException | None = None) -> None:
         self.text = text
@@ -35,7 +38,8 @@ class ScriptedModel:
 
     async def chat_stream(self, messages, reasoning_effort=None, temperature=None, **kwargs):
         self.calls.append({"messages": [m.model_dump() for m in messages],
-                           "effort": reasoning_effort, "temperature": temperature})
+                           "effort": reasoning_effort, "temperature": temperature,
+                           "max_tokens": kwargs.get("max_tokens")})
         yield {"type": "token", "delta": self.text, "ttft_ms": 5}
         if self.error is not None:
             raise self.error
@@ -115,10 +119,13 @@ def test_a_draft_is_one_model_call_and_streams_label_text_coverage_and_carried_c
     kept = "- Re-run from STEP030 failed, as Noa said, see the log, p. 3 of the listing (Noa)"
     model = ScriptedModel(f"Latest state: JOB1 failed at 02:11 (Noa).\n\nEstablished\n{kept}\n\n"
                           "Citations:\n- DOC-9 Invented Guide, p. 1\n")
-    res, model, searches, feedback = run(chat, env=ON, model=model, route=route)
+    res, model, searches, feedback = run(
+        chat, env={**ON, "STATE_OF_PLAY_MAX_TOKENS": "1234"}, model=model, route=route)
     assert res.status_code == 200 and res.text.endswith("data: [DONE]\n\n")
     (call,) = model.calls
     assert searches == [] and feedback == []
+    # The site's answer-length cap plus the default thinking reserve (8192).
+    assert call["max_tokens"] == 1234 + 8192
     assert call["messages"] == [
         {"role": "system", "content": state_of_play.SYSTEM_PROMPT},
         {"role": "user", "content": (
@@ -298,3 +305,55 @@ def test_a_turn_without_the_field_is_the_same_with_the_keys_set(monkeypatch, syn
                   for f in chat_frames(res.text)]
         seen.append(([[m.model_dump() for m in c["messages"]] for c in fake.stream_calls], frames))
     assert seen[0] == seen[1] and seen[0][0]
+
+
+def test_a_reading_without_its_time_is_named_with_an_unstated_time():
+    chat = [ChatMessage(role="user", content="q"),
+            ChatMessage(role="assistant", content="[z/OS observation] A.B(C): read from z/OS, "
+                                                  "outcome: complete.\n\nREAD-TEXT"),
+            ChatMessage(role="user", content="State of play")]
+    framed = state_of_play.plan(chat, strip_zos=True, room_tokens=10**6).messages[1].content
+    assert "--- message 2, assistant ---\nA z/OS reading was taken out here: A.B(C), read at an " \
+           "unstated time.\n\n" in framed and "READ-TEXT" not in framed
+
+
+def test_the_strip_reads_what_the_agent_really_wrote(tools, monkeypatch):  # noqa: F811
+    """Producer to consumer: an ordinary read's answer, a tool-research answer with its ledger
+    and a later answer under the history notice, as the agent streamed them, then a state of
+    play of that chat. No read text reaches the model; the validated citations carry over."""
+    from tests.test_chat_api import (
+        _MANUAL_CITE,
+        _MEMBER,
+        _ZOS_NOW,
+        _ZOS_QUESTION,
+        _ask,
+        _tool_ask,
+    )
+
+    first, _ = _ask(tools, _ZOS_QUESTION, True)
+    history = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": first}]
+    tools.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+    second, _ = _ask(tools, _ZOS_QUESTION, True, history=history, tool_research=True)
+    history += [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": second}]
+    third, _ = _ask(tools, "What is IEA500I?", True, history=history)
+    history += [{"role": "user", "content": "What is IEA500I?"},
+                {"role": "assistant", "content": third}]
+    assert third.startswith("[z/OS observation] An earlier answer")
+    monkeypatch.setattr(app_mod.settings, "state_of_play_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "state_of_play_zos_strip_enabled", True)
+    calls = len(tools.fake_llm.stream_calls)
+    res = tools.post("/v1/chat", json={"messages": [*history, {"role": "user", "content": "State of play"}],
+                                       "stream": True, "state_of_play": True})
+    assert res.status_code == 200 and len(tools.fake_llm.stream_calls) == calls + 1
+    framed = tools.fake_llm.stream_calls[-1]["messages"][1].content
+    # The member text (_MEMBER_TEXT, BIG.DATA.SET's GDGBASE=1) never; the person's question may
+    # name what it asks about.
+    assert "[z/OS observation]" not in framed and "LFAREA=" not in framed
+    assert "MAXUSER" not in framed and "GDGBASE" not in framed
+    line = "A z/OS reading was taken out here: {}, read at " + _ZOS_NOW + "."
+    assert f"--- message 2, assistant ---\n{line.format(_MEMBER)}\n\n" in framed
+    assert (f"--- message 4, assistant ---\n{line.format(_MEMBER)}\n"
+            f"{line.format('BIG.DATA.SET')}\n\n") in framed
+    deltas, _ = _content(res.text)
+    assert ("Read: all 7 messages of this chat. 3 z/OS readings were replaced" in deltas[1])
+    assert deltas[1].endswith(f"{CITED}\n- {_MANUAL_CITE}")

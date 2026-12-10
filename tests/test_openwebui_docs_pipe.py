@@ -3212,8 +3212,11 @@ def test_state_of_play_sends_the_whole_chat_and_passes_the_agents_text_unchanged
     fake = FakeAgent(frames)
     turns = _messages(("user", "Noa: job failed"), ("assistant", "An answer."),
                       ("user", "State of play"))
-    content, events = run_pipe(fake, messages=turns, body_extra={"model": SOP_MODEL})
+    # The person asking is not who wrote the earlier messages: no name from __user__ is sent.
+    content, events = run_pipe(fake, messages=turns, body_extra={"model": SOP_MODEL},
+                               user={"id": "u2", "name": "Asker Name", "email": "asker@example.invalid"})
     (body,) = fake.bodies()
+    assert b"Asker Name" not in fake.requests[0].content and b"asker@" not in fake.requests[0].content
     assert body["state_of_play"] is True and body["reasoning_depth"] == "standard"
     assert body["messages"] == turns
     assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body

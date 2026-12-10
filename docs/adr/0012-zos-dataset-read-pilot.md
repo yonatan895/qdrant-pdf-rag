@@ -41,8 +41,9 @@
   read: that stage is entered with a Pipe-held secret of its own, in the
   same header pair, which also admits a dataset read made in the stage; the
   ordinary read keeps D3(e)'s secret (D3(e)).
-  *Amended by the maintainer's decision of 2026-12-10:* D6's "Where content
-  may live" binds what product code writes; a person may carry a state-of-play
+  *Amended by the maintainer's decision of 2026-12-10 (the build's wording,
+  pending the maintainer's approval):* D6's "Where content may live" binds
+  what product code writes; a person may carry a state-of-play
   draft to the site repository (the note under D6 states the strip key and its
   premise).
 - **Context:**
@@ -334,7 +335,9 @@
      reasoning model; at rest, only the user's Open WebUI chat history, as user
      session state under ADR-0007 S1 to S4 (30-day purge). Never Qdrant, logs,
      telemetry, traces or the feedback store.
-     *Amendment (maintainer decision 2026-12-10):* this rule binds what product
+     *Amendment (maintainer decision 2026-12-10, that a write-up may be made from a chat
+     that used a live z/OS read; the wording of this note and the strip key are the
+     build's, pending the maintainer's approval):* this rule binds what product
      code writes. A person may carry a state-of-play draft from a chat to the
      site repository, and a draft may hold text that an earlier answer quoted
      from a reading; product code writes read content to no repository, file or
