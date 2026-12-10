@@ -20,6 +20,7 @@ import pytest
 from mainframe_rag.agent.answer import VERIFICATION_STATES
 from mainframe_rag.eval import keypoints as kp
 from mainframe_rag.eval.judging import JudgeError
+from mainframe_rag.eval.release_kit import DEFAULT_PRIVATE_DIR as RELEASE_DIR
 
 KEY = "sk-sentinel-judge-key-0123"
 FENCE = chr(96) * 3
@@ -114,22 +115,22 @@ def build(tmp: Path, *, rows: list[dict[str, Any]] | None = None, report: Any = 
 REPLIES = {
     # K2's span is not in the answer (downgraded, one fault); K3's span crosses the removed [1].
     "SENTINELANS1": json.dumps({"points": [
-        {"kp": "K1", "status": "covered", "span": "WX7"},
-        {"kp": "K2", "status": "covered", "span": "fooA appears"},
+        {"kp": "K1", "status": "covered", "span": "Use WX7 then"},
+        {"kp": "K2", "status": "covered", "span": "fooA appears here"},
         {"kp": "K3", "status": "covered", "span": "fooB. SENTINELANS1"},
         {"kp": "K4", "status": "missing"}]}),
     "SENTINELANS2": "The answer covers K1 and K2 well.",
     "SENTINELANS4": FENCE + "json\n" + json.dumps({"points": [
-        {"kp": "K1", "status": "contradicted", "span": "set to 5"},
-        {"kp": "K2", "status": "covered", "span": "TT1"}]}) + "\n" + FENCE,
-    "SENTINELANS5": json.dumps({"points": [{"kp": "K1", "status": "covered", "span": "MM2"}]}),
+        {"kp": "K1", "status": "contradicted", "span": "TT1 is set to 5"},
+        {"kp": "K2", "status": "covered", "span": "TT1 is set"}]}) + "\n" + FENCE,
+    "SENTINELANS5": json.dumps({"points": [{"kp": "K1", "status": "covered", "span": "MM2 is the value"}]}),
 }
 
 
 class StandIn:
     """OpenAI-compatible chat/completions stand-in; replies by the answer sentinel it finds."""
 
-    def __init__(self, status: int = 200) -> None:
+    def __init__(self, status: int = 200, finish_reason: str = "stop", null_content: bool = False) -> None:
         self.requests: list[dict[str, Any]] = []
         outer = self
 
@@ -141,8 +142,9 @@ class StandIn:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.requests.append({"path": self.path, "headers": dict(self.headers), "body": body})
                 user = body["messages"][-1]["content"]
-                content = next((v for k, v in REPLIES.items() if k in user), "{}")
-                payload = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+                content = None if null_content else next((v for k, v in REPLIES.items() if k in user), "{}")
+                payload = json.dumps({"choices": [{"message": {"content": content}, "finish_reason": finish_reason}],
+                                      "usage": {"prompt_tokens": 11, "completion_tokens": 7}}).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
@@ -205,7 +207,10 @@ def test_grade_with_judge_scores_gates_faults_and_writes_no_text(tmp_path, judge
     assert (lex["supporting"]["n"], lex["supporting"]["mean"]) == (2, 0.5)
     # Judge, every essential point: G-1 2/3 (K2 span not in the answer), G-2 error, G-3 false
     # refusal (no call), G-4 contradicted essential, G-5 1/1 -> (2/3 + 0 + 0 + 0 + 1) / 5.
-    assert (jdg["essential"]["n"], jdg["essential"]["mean"]) == (5, 0.3333)
+    assert (jdg["answers_to_judge"], jdg["judged"], jdg["errored"]) == (4, 3, 1)
+    assert (jdg["essential"]["n"], jdg["essential"]["mean"], jdg["essential"]["error_answers_at_0"]) == (5, 0.3333, 1)
+    # Without the error row: (2/3 + 0 + 0 + 1) / 4.
+    assert (jdg["essential_judged_only"]["n"], jdg["essential_judged_only"]["mean"]) == (4, 0.4167)
     assert (jdg["supporting"]["n"], jdg["supporting"]["mean"]) == (1, 0.0)
     assert jdg["gates"] == {"contradicted_essential": 1, "false_refusal": 1, "judge_error": 1}
     assert jdg["errors"] == {"judge_reply_unparseable": 1} and jdg["error_ids"] == ["G-2"]
@@ -217,7 +222,8 @@ def test_grade_with_judge_scores_gates_faults_and_writes_no_text(tmp_path, judge
     graded_sha = hashlib.sha256(paths["graded"].read_bytes()).hexdigest()
     assert jdg["identity"] == {"model": "judge-x", "prompt_sha256": kp.PROMPT_SHA256,
                                "keypoint_set_sha256": graded_sha, "seed": 7, "temperature": 0,
-                               "max_tokens": 512, "reasoning_effort": "low"}
+                               "max_tokens": 512, "reasoning_effort": "low",
+                               "endpoint_host": judge.url.split("/")[2]}
     assert s["report"]["ungraded_rows"] == 1 and s["rows_not_in_report"] == []
 
     first = judge.requests[0]
@@ -232,6 +238,12 @@ def test_grade_with_judge_scores_gates_faults_and_writes_no_text(tmp_path, judge
     record = out.read_text(encoding="utf-8")
     assert oct(os.stat(out).st_mode & 0o777) == "0o600"
     assert "fooB. SENTINELANS1" in record and KEY not in record  # spans stay in the private record
+    # The raw reply, finish reason and usage stay in the private record, so it can be re-parsed.
+    g2 = next(a for a in json.loads(record)["answers"] if a["id"] == "G-2")["judge"]["reply"]
+    assert g2 == {"content": REPLIES["SENTINELANS2"], "finish_reason": "stop",
+                  "usage": {"prompt_tokens": 11, "completion_tokens": 7}}
+    # Judged and errored counts come before any mean on the log line.
+    assert captured.out.index("judged 3 of 4") < captured.out.index("essential")
 
 
 def test_error_and_incomplete_rows_score_zero_without_a_judge_call(tmp_path, judge):
@@ -259,19 +271,34 @@ def test_lexical_rule_casefolds_normalises_whitespace_and_reads_lists_as_any_of(
     assert kp.lexical_covered((), text) is None
 
 
+SHOWN = "first clause here; second clause there"
 ROW = kp.GradedRow(id="R-1", query_class="c", question="q", cues=(), points=(
     kp.KeyPoint("K1", "t", "essential", (), ()), kp.KeyPoint("K2", "t", "essential", (), ())))
 
 
-@pytest.mark.parametrize(("reply", "statuses", "faults"), [
-    (('{"points": [{"kp": "K1", "status": "covered", "span": ""}, '
-      '{"kp": "K2", "status": "covered", "span": "two"}]}'),
-     {"K1": "missing", "K2": "covered"}, {"span_not_in_answer": 1}),
-    ('{"points": [{"kp": "K1", "status": "contradicted", "span": "one"}, {"kp": "K9", "status": "missing"}]}',
+def _reply(*items: tuple[str, str, str | None]) -> str:
+    return json.dumps({"points": [{"kp": k, "status": s, "span": sp} for k, s, sp in items]})
+
+
+@pytest.mark.parametrize(("reply", "shown", "statuses", "faults"), [
+    # At least 8 non-space characters, at most 200, from the answer, and not the whole answer.
+    (_reply(("K1", "covered", ""), ("K2", "covered", "second clause there")), SHOWN,
+     {"K1": "missing", "K2": "covered"}, {"span_too_short": 1}),
+    (_reply(("K1", "covered", "first"), ("K2", "contradicted", SHOWN)), SHOWN,
+     {"K1": "missing", "K2": "missing"}, {"span_too_short": 1, "span_whole_answer": 1}),
+    (_reply(("K1", "covered", "x" * 201), ("K2", "covered", "not in the answer")), "x" * 201 + " tail",
+     {"K1": "missing", "K2": "missing"}, {"span_too_long": 1, "span_not_in_answer": 1}),
+    (_reply(("K1", "contradicted", "first clause here"), ("K9", "missing", None)), SHOWN,
      {"K1": "contradicted", "K2": "missing"}, {"unknown_point": 1, "point_omitted": 1}),
+    # A repeated point is a fault and the worst status wins, in either order.
+    (_reply(("K1", "covered", "first clause here"), ("K1", "contradicted", "second clause there"),
+            ("K2", "missing", None)), SHOWN, {"K1": "contradicted", "K2": "missing"}, {"duplicate_point": 1}),
+    (_reply(("K1", "contradicted", "second clause there"), ("K1", "covered", "first clause here"),
+            ("K2", "covered", "first clause here"), ("K2", "missing", None)), SHOWN,
+     {"K1": "contradicted", "K2": "missing"}, {"duplicate_point": 2}),
 ])
-def test_judge_reply_span_and_point_faults(reply, statuses, faults):
-    points, found = kp.parse_judge_reply(reply, ROW, "one two")
+def test_judge_reply_span_and_point_faults(reply, shown, statuses, faults):
+    points, found = kp.parse_judge_reply(reply, ROW, shown)
     assert {k: v["status"] for k, v in points.items()} == statuses
     assert dict(found) == faults
 
@@ -280,14 +307,15 @@ def test_judge_reply_span_and_point_faults(reply, statuses, faults):
     "covered", '{"points": "covered"}', '{"points": [{"kp": "K1", "status": "partial"}]}'])
 def test_judge_reply_without_the_shape_is_an_error_with_no_text(reply):
     with pytest.raises(JudgeError) as caught:
-        kp.parse_judge_reply(reply, ROW, "one two")
+        kp.parse_judge_reply(reply, ROW, SHOWN)
     assert str(caught.value) == "judge_reply_unparseable"
 
 
-@pytest.mark.parametrize("failure", ["status", "transport"])
+@pytest.mark.parametrize("failure", ["status", "transport", "truncated"])
 def test_judge_transport_failures_are_error_rows(tmp_path, capsys, failure):
     paths = build(tmp_path, rows=graded_rows()[4:], report={"results": [report_rows()[4]]})
-    srv = StandIn(status=500) if failure == "status" else None
+    srv = {"status": StandIn(status=500), "truncated": StandIn(finish_reason="length", null_content=True)
+           }.get(failure)
     if srv is not None:
         url = srv.url
     else:
@@ -302,8 +330,10 @@ def test_judge_transport_failures_are_error_rows(tmp_path, capsys, failure):
             srv.close()
     captured = capsys.readouterr()
     s = json.loads((tmp_path / "s.json").read_text(encoding="utf-8"))
-    reason = {"status": "judge_http_status", "transport": "judge_transport"}[failure]
+    reason = {"status": "judge_http_status", "transport": "judge_transport",
+              "truncated": "judge_truncated"}[failure]
     assert code == 1 and s["judge"]["errors"] == {reason: 1}
+    assert (s["judge"]["judged"], s["judge"]["errored"]) == (0, 1) and "judged 0 of 1" in captured.out
     assert s["judge"]["essential"]["mean"] == 0.0 and s["lexical"]["essential"]["mean"] == 1.0
     assert_text_free(captured.out, captured.err)
 
@@ -327,6 +357,7 @@ ECHO = [dict(r, key_points=[_kp("K1", "essential", ["question"])]) if r["id"] ==
     ("release id", {"report": {"results": [*report_rows(), answer("REL-001", "SENTINELANS")]}}, [],
      "protected_set"),
     ("feedback export", {"report": FEEDBACK}, [], "feedback"),
+    ("graded release id", {"rows": [*graded_rows(), {**graded_rows()[0], "id": "REL-001"}]}, [], "protected_set"),
     ("golden row changed", {"bind_golden": CHANGED}, [], "binding"),
     ("anchor in question", {"rows": ECHO}, [], "anchor_echo"),
     ("report query differs", {"report": {"results": [dict(report_rows()[0], query="SENTINELQ other")]}},
@@ -391,16 +422,19 @@ def test_compare_pairs_rows_and_reports_the_seeded_interval(tmp_path, capsys):
     assert_text_free(text, capsys.readouterr().out)
 
 
-def test_compare_with_a_judge_and_refusal_of_another_judge_identity(tmp_path, judge, capsys):
+@pytest.mark.parametrize(("flag", "value"), [
+    ("--judge-seed", "8"), ("--judge-max-tokens", "256"), ("--judge-reasoning-effort", "high")])
+def test_compare_with_a_judge_and_refusal_of_another_judge_identity(tmp_path, judge, capsys, flag, value):
     key_file = tmp_path / "key"
     key_file.write_text(KEY, encoding="utf-8")
     recs = {}
-    for name, seed in (("a", "7"), ("b", "7"), ("c", "8")):
+    for name in ("a", "b", "c"):
         (tmp_path / name).mkdir()
         paths = build(tmp_path / name)
         recs[name] = paths["dir"] / "g.json"
         argv = judge_argv(judge.url, key_file)
-        argv[argv.index("--judge-seed") + 1] = seed
+        if name == "c":
+            argv[argv.index(flag) + 1] = value
         kp.main(grade_argv(paths, recs[name]) + argv)
     out = tmp_path / "cmp.json"
     assert kp.main(["compare", "--a", str(recs["a"]), "--b", str(recs["b"]), "--summary", str(out)]) == 0
@@ -417,3 +451,47 @@ def test_compare_refuses_records_of_different_graded_sets(tmp_path, capsys):
     b = _record(tmp_path, "b", rows=graded_rows()[:4])
     assert kp.main(["compare", "--a", str(a), "--b", str(b)]) == 2
     assert kp.REFUSALS["compare_identity"] in capsys.readouterr().err
+
+
+GOLDEN_DIGEST = hashlib.sha256("".join(json.dumps(g) + "\n" for g in GOLDEN).encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize("where", ["beside the golden", "repository", "release set directory"])
+def test_a_renamed_protected_set_as_golden_is_refused_by_its_digest(tmp_path, judge, capsys, monkeypatch, where):
+    # The synthetic golden plays a renamed copy of a protected set: its own digest equals a pin.
+    pin_dir = {"beside the golden": tmp_path, "repository": tmp_path / "repo" / "evals",
+               "release set directory": tmp_path / "release"}[where]
+    pin_dir.mkdir(parents=True, exist_ok=True)
+    name = "release_set.jsonl" if where == "release set directory" else "holdout.jsonl"
+    (pin_dir / f"{name}.sha256").write_text(f"{GOLDEN_DIGEST}  {name}\n", encoding="utf-8")
+    monkeypatch.setattr(kp, "REPOSITORY_ROOT", tmp_path / "repo")
+    monkeypatch.setattr(kp, "RELEASE_SET_DIR", tmp_path / "release")
+    paths = build(tmp_path)
+    argv = grade_argv(paths, paths["dir"] / "g.json") + ["--judge-url", judge.url, "--judge-model", "m"]
+    assert kp.main(argv) == 2
+    assert kp.REFUSALS["protected_set"] in capsys.readouterr().err and judge.requests == []
+
+
+def test_the_default_pins_include_the_repository_holdout_and_the_release_set():
+    pins = kp.protected_pin_files(Path("anywhere/golden.jsonl"))
+    assert kp.REPOSITORY_ROOT / "evals" / "holdout.jsonl.sha256" in pins
+    assert (kp.REPOSITORY_ROOT / "evals" / "holdout.jsonl.sha256").is_file()
+    assert RELEASE_DIR / "release_set.jsonl.sha256" in pins
+
+
+@pytest.mark.parametrize("credential", ["cl" + chr(233) + "-secret", "line-one\nline-two-secret"])
+def test_a_credential_that_cannot_be_a_header_is_refused(tmp_path, judge, capsys, credential):
+    paths = build(tmp_path)
+    key_file = tmp_path / "key"
+    key_file.write_text(credential, encoding="utf-8")
+    argv = grade_argv(paths, paths["dir"] / "g.json") + judge_argv(judge.url, key_file)
+    assert kp.main(argv) == 2
+    err = capsys.readouterr().err
+    assert kp.REFUSALS["judge_credential"] in err and judge.requests == [] and "secret" not in err
+
+
+def test_summary_path_equal_to_the_record_is_refused(tmp_path, capsys):
+    paths = build(tmp_path)
+    out = paths["dir"] / "g.json"
+    assert kp.main(grade_argv(paths, out, out)) == 2
+    assert kp.REFUSALS["output"] in capsys.readouterr().err and not out.exists()

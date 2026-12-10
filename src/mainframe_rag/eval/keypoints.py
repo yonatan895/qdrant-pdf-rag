@@ -36,6 +36,7 @@ from mainframe_rag.eval.datasets import (
     require_rc_for_golden,
 )
 from mainframe_rag.eval.judging import INLINE_CITE_RE, JSON_BLOCK_RE, JudgeError
+from mainframe_rag.eval.release_kit import DEFAULT_PRIVATE_DIR as RELEASE_SET_DIR
 from mainframe_rag.eval.statistics import DEFAULT_RESAMPLES, DEFAULT_SEED, ci95_paired
 from mainframe_rag.feedback.exchange import FORMAT as FEEDBACK_FORMAT
 
@@ -50,6 +51,15 @@ GENERATION_INCOMPLETE = "generation_incomplete"
 INSUFFICIENT_EVIDENCE = "insufficient_evidence"
 DEFAULT_USER_AGENT = "keypoint-grader/1"
 UNPARSEABLE = "judge_reply_unparseable"
+TRUNCATED = "judge_truncated"
+# A judge span must show the point: at least this many non-space characters, at most this many
+# characters (whitespace-normalised), inside the shown answer and not the whole of it.
+SPAN_MIN_NONSPACE = 8
+SPAN_MAX_CHARS = 200
+# A repeated point keeps its worst status.
+_STATUS_RANK = {"covered": 0, "missing": 1, "contradicted": 2}
+# The checkout this module runs from; its evals/ holds the frozen holdout's pin.
+REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 UNCALIBRATED = (
     "uncalibrated: no hand grades exist yet, so judge scores are not calibrated against a person"
 )
@@ -156,7 +166,7 @@ class GradedSet:
     golden_basename: str
     golden_sha256: str
     manifest_golden_sha256: str
-    holdout_pin_sha256: str | None
+    protected_digests: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -184,7 +194,8 @@ class JudgeConfig:
     def identity(self, keypoint_set_sha256: str) -> dict[str, Any]:
         return {"model": self.model, "prompt_sha256": PROMPT_SHA256,
                 "keypoint_set_sha256": keypoint_set_sha256, "seed": self.seed, "temperature": 0,
-                "max_tokens": self.max_tokens, "reasoning_effort": self.reasoning_effort}
+                "max_tokens": self.max_tokens, "reasoning_effort": self.reasoning_effort,
+                "endpoint_host": urlsplit(self.url).netloc}
 
 
 def _sha256(data: bytes) -> str:
@@ -266,13 +277,25 @@ def _golden(path: Path) -> tuple[dict[str, tuple[str, str]], str]:
     return rows, _sha256(raw)
 
 
-def _holdout_pin(golden: Path) -> str | None:
-    """The frozen holdout's pinned digest beside the golden (the pin file only, never the set)."""
-    try:
-        match = _HEX64_RE.match(golden.with_name(HOLDOUT_FILENAME + ".sha256").read_text(encoding="utf-8"))
-    except (OSError, UnicodeError):
-        return None
-    return match[0].lower() if match else None
+def protected_pin_files(golden: Path) -> list[Path]:
+    """Every place this host keeps a pin of the frozen holdout or the release set: beside the
+    golden, the checkout's and the working directory's evals/, and the release set's private
+    directory. Only the pin files are read, never a protected set."""
+    names = (HOLDOUT_FILENAME + ".sha256", RELEASE_SET_FILENAME + ".sha256")
+    dirs = (golden.parent, REPOSITORY_ROOT / "evals", Path("evals"), RELEASE_SET_DIR)
+    return [d / n for d in dirs for n in names]
+
+
+def _protected_digests(golden: Path) -> frozenset[str]:
+    digests: set[str] = set()
+    for pin in protected_pin_files(golden):
+        try:
+            match = _HEX64_RE.match(pin.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError):
+            continue
+        if match:
+            digests.add(match[0].lower())
+    return frozenset(digests)
 
 
 def _strings(value: Any, line: int) -> tuple[str, ...]:
@@ -345,6 +368,10 @@ def load_graded_set(path: Path, golden_path: Path) -> GradedSet:
             or not _HEX64_RE.fullmatch(str(manifest.get("golden_sha256") or ""))):
         raise Refusal("graded_schema", f"line {records[0][0]}")
     golden, golden_sha = _golden(golden_path)
+    protected = _protected_digests(golden_path)
+    # A renamed copy of a protected set is refused by its own digest (an edited copy is not).
+    if golden_sha in protected or digest in protected:
+        raise Refusal("protected_set")
     rows: dict[str, GradedRow] = {}
     unbound: list[str] = []
     for number, obj in records[1:]:
@@ -370,7 +397,7 @@ def load_graded_set(path: Path, golden_path: Path) -> GradedSet:
         raise Refusal("binding", ", ".join(sorted(unbound)))
     return GradedSet(path.name, digest, manifest["set_id"], manifest["version"], rows,
                      golden_path.name, golden_sha, str(manifest["golden_sha256"]).lower(),
-                     _holdout_pin(golden_path))
+                     protected)
 
 
 # --- report -------------------------------------------------------------------------------
@@ -396,6 +423,8 @@ def load_report(path: Path, graded: GradedSet) -> Report:
     except ValueError:
         raise Refusal("report_schema") from None
     results = body.get("results") if isinstance(body, dict) else None
+    if _sha256(raw) in graded.protected_digests:
+        raise Refusal("protected_set")
     if not isinstance(results, list) or not all(
             isinstance(r, dict) and isinstance(r.get("id"), str) for r in results):
         raise Refusal("report_schema")
@@ -407,8 +436,7 @@ def load_report(path: Path, graded: GradedSet) -> Report:
     for entry in datasets:
         if isinstance(entry, dict) and (
                 str(entry.get("name") or "").casefold() in names
-                or (graded.holdout_pin_sha256 is not None
-                    and str(entry.get("sha256") or "").lower() == graded.holdout_pin_sha256)):
+                or str(entry.get("sha256") or "").lower() in graded.protected_digests):
             raise Refusal("protected_set")
     for row in results:
         if _is_feedback(row):
@@ -475,19 +503,37 @@ def parse_judge_reply(
         if kp_id not in known:
             faults["unknown_point"] += 1
             continue
+        status, span = item["status"], item.get("span") or ""
+        fault = _span_fault(span, hay) if status != "missing" else None
+        if fault is not None:
+            status = "missing"
+            faults[fault] += 1
+        entry = {"status": status, "span": span or None, "fault": fault}
         if kp_id in out:
             faults["duplicate_point"] += 1
+            if _STATUS_RANK[status] > _STATUS_RANK[out[kp_id]["status"]]:
+                out[kp_id] = entry
             continue
-        status, span, fault = item["status"], item.get("span") or "", None
-        if status != "missing" and (not _ws(span) or _ws(span) not in hay):
-            status, fault = "missing", "span_not_in_answer"
-            faults[fault] += 1
-        out[kp_id] = {"status": status, "span": span or None, "fault": fault}
+        out[kp_id] = entry
     for point in row.points:
         if point.kp_id not in out:
             faults["point_omitted"] += 1
             out[point.kp_id] = {"status": "missing", "span": None, "fault": "point_omitted"}
     return out, faults
+
+
+def _span_fault(span: str, hay: str) -> str | None:
+    """Why a span cannot show its point, or None (see SPAN_MIN_NONSPACE, SPAN_MAX_CHARS)."""
+    shown = _ws(span)
+    if len(shown.replace(" ", "")) < SPAN_MIN_NONSPACE:
+        return "span_too_short"
+    if len(shown) > SPAN_MAX_CHARS:
+        return "span_too_long"
+    if shown not in hay:
+        return "span_not_in_answer"
+    if shown == hay:
+        return "span_whole_answer"
+    return None
 
 
 def _judge_client(cfg: JudgeConfig) -> httpx2.Client:
@@ -498,8 +544,9 @@ def _judge_client(cfg: JudgeConfig) -> httpx2.Client:
     return httpx2.Client(headers=headers, timeout=cfg.timeout_s, trust_env=False, follow_redirects=False)
 
 
-def _judge_call(client: httpx2.Client, cfg: JudgeConfig, messages: list[dict[str, str]]) -> str:
-    """One single-shot call (no retry, as every judge leg); failures carry a fixed reason."""
+def _judge_call(client: httpx2.Client, cfg: JudgeConfig, messages: list[dict[str, str]]) -> dict[str, Any]:
+    """One single-shot call (no retry, as every judge leg). Returns the raw reply: content,
+    finish reason and token usage when reported. Failures before a reply carry a fixed reason."""
     body: dict[str, Any] = {"model": cfg.model, "messages": messages, "temperature": 0,
                             "seed": cfg.seed, "max_tokens": cfg.max_tokens}
     if cfg.reasoning_effort:
@@ -511,23 +558,35 @@ def _judge_call(client: httpx2.Client, cfg: JudgeConfig, messages: list[dict[str
     if resp.status_code != 200:
         raise JudgeError("judge_http_status")
     try:
-        content = resp.json()["choices"][0]["message"]["content"]
+        payload = resp.json()
+        choice = payload["choices"][0]
+        content = choice["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError):
         raise JudgeError("judge_response_malformed") from None
-    if not isinstance(content, str):
-        raise JudgeError("judge_response_malformed")
-    return content
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    finish = choice.get("finish_reason") if isinstance(choice, dict) else None
+    return {"content": content if isinstance(content, str) else None,
+            "finish_reason": finish if isinstance(finish, str) else None,
+            "usage": ({k: v for k, v in usage.items() if isinstance(v, int) and not isinstance(v, bool)}
+                      if isinstance(usage, dict) else None)}
 
 
 def _judge_one(client: httpx2.Client, cfg: JudgeConfig, row: GradedRow, answer: str) -> dict[str, Any]:
+    """One answer's judge result; the raw reply stays with it for the private record only."""
     shown = judge_answer_text(answer)
+    reply: dict[str, Any] | None = None
     try:
-        points, faults = parse_judge_reply(_judge_call(client, cfg, judge_messages(row, shown)), row, shown)
+        reply = _judge_call(client, cfg, judge_messages(row, shown))
+        if reply["finish_reason"] == "length":
+            raise JudgeError(TRUNCATED)  # the output limit cut the reply
+        if reply["content"] is None:
+            raise JudgeError("judge_response_malformed")
+        points, faults = parse_judge_reply(reply["content"], row, shown)
     except JudgeError as exc:
-        return {"error": str(exc), "points": {}, "faults": {}}
+        return {"error": str(exc), "points": {}, "faults": {}, "reply": reply}
     except Exception:  # noqa: BLE001 - judge infrastructure fails closed, with a fixed reason
-        return {"error": "judge_failed", "points": {}, "faults": {}}
-    return {"error": None, "points": points, "faults": dict(faults)}
+        return {"error": "judge_failed", "points": {}, "faults": {}, "reply": reply}
+    return {"error": None, "points": points, "faults": dict(faults), "reply": reply}
 
 
 # --- grading ------------------------------------------------------------------------------
@@ -566,6 +625,7 @@ def _judged(row: GradedRow, gate: str | None, result: dict[str, Any] | None) -> 
 
     return {
         "called": result is not None, "error": error, "gate": gate,
+        "reply": (result or {}).get("reply"),
         "faults": (result or {}).get("faults") or {},
         "points": [{"kp_id": p.kp_id, "tier": p.tier, **statuses[p.kp_id]}
                    for p in row.points if p.kp_id in statuses],
@@ -677,15 +737,25 @@ def summarize(graded: GradedSet, report: Report, answers: list[dict[str, Any]],
         faults: Counter[str] = Counter()
         for j in judged:
             faults.update(j["faults"])
+        errored = [a for a in answers if a["judge"]["error"]]
+        to_judge = sum(a["report_gate"] is None for a in answers)
+        essential = _block(answers, "judge", "essential")
+        essential["error_answers_at_0"] = sum(a["judge"]["essential"] is not None for a in errored)
+        # Counts first: a mean read without them could hide error rows scored 0.
         summary["judge"] = {
             "identity": cfg.identity(graded.sha256),
             "calibration": UNCALIBRATED,
-            "calls": sum(j["called"] for j in judged),
+            "answers_to_judge": to_judge,
+            "judged": to_judge - len(errored),
+            "errored": len(errored),
             "errors": dict(sorted(Counter(j["error"] for j in judged if j["error"]).items())),
-            "error_ids": sorted({a["id"] for a in answers if a["judge"]["error"]}),
+            "error_ids": sorted({a["id"] for a in errored}),
+            "calls": sum(j["called"] for j in judged),
             "gates": dict(sorted(Counter(j["gate"] for j in judged if j["gate"]).items())),
             "faults": dict(sorted(faults.items())),
-            "essential": _block(answers, "judge", "essential"),
+            "essential": essential,
+            "essential_judged_only": _block([a for a in answers if not a["judge"]["error"]],
+                                            "judge", "essential"),
             "supporting": _block(answers, "judge", "supporting"),
             "agreement": _agreement(answers),
         }
@@ -830,7 +900,9 @@ def _judge_config(args: argparse.Namespace) -> JudgeConfig | None:
             raise Refusal("judge_credential") from None
     elif args.judge_key_env:
         credential = os.environ.get(args.judge_key_env, "").strip()
-    if credential is not None and not credential:
+    # It travels as a header value: printable ASCII with no whitespace, else a fixed refusal.
+    if credential is not None and (not credential or not credential.isascii()
+                                   or not credential.isprintable() or any(c.isspace() for c in credential)):
         raise Refusal("judge_credential")
     return JudgeConfig(url=args.judge_url, model=args.judge_model, seed=args.judge_seed,
                        max_tokens=args.judge_max_tokens, timeout_s=args.judge_timeout,
@@ -875,7 +947,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _write_summary(path: Path, data: dict[str, Any]) -> None:
     if _protected(path):
         raise Refusal("output")
-    path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
 
 
 def _run_grade(args: argparse.Namespace) -> int:
@@ -886,7 +958,8 @@ def _run_grade(args: argparse.Namespace) -> int:
         gold_candidates.refuse_output(args.out)
     except gold_candidates.Refused:
         raise Refusal("output") from None
-    if args.summary is not None and _protected(args.summary):
+    if args.summary is not None and (
+            _protected(args.summary) or args.summary.resolve() == args.out.resolve()):
         raise Refusal("output")
     record = grade(graded, report, cfg, progress=lambda line: print(line, file=sys.stderr))
     try:
@@ -898,11 +971,17 @@ def _run_grade(args: argparse.Namespace) -> int:
     if args.summary is not None:
         _write_summary(args.summary, summary)
     lex = summary["lexical"]["essential"]
-    line = f"graded answers {len(record['answers'])}; lexical essential {lex['mean']} (rows {lex['n']})"
     judge = summary["judge"]
+    line = f"graded answers {len(record['answers'])}"
     if judge is not None:
-        line += (f"; judge essential {judge['essential']['mean']} (rows {judge['essential']['n']}, "
-                 f"errors {sum(judge['errors'].values())}); judge scores are uncalibrated")
+        reasons = ", ".join(f"{k} {v}" for k, v in judge["errors"].items()) or "none"
+        line += f"; judged {judge['judged']} of {judge['answers_to_judge']}, errored {judge['errored']} ({reasons})"
+    line += f"; lexical essential {lex['mean']} (rows {lex['n']})"
+    if judge is not None:
+        ess, only = judge["essential"], judge["essential_judged_only"]
+        line += (f"; judge essential {ess['mean']} (rows {ess['n']}, {ess['error_answers_at_0']} error "
+                 f"answers at 0), {only['mean']} over judged answers only (rows {only['n']}); "
+                 "judge scores are uncalibrated")
     print(line)
     return 1 if judge is not None and judge["errors"] else 0
 

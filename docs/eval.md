@@ -2021,10 +2021,14 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
 
 - **Private and public.** The graded set, the report and the grade record
   stay outside git. `--out` must be a new file outside any work tree
-  (mode 0600), because it holds the judge's verbatim answer spans. The
-  summary and stdout carry ids, counts, rates, basenames and sha256 values
-  only: no question, key-point, cue, answer or manual text. Progress lines
-  on stderr print the id and a fixed outcome.
+  (mode 0600), because it holds the judge's verbatim answer spans and, per
+  answer, its raw reply text, finish reason and token usage (when the
+  endpoint reports them). A saved reply can be parsed again later without
+  calling the judge, using the record plus the report. `--summary` may not
+  be the `--out` path. The summary and stdout carry ids, counts, rates,
+  basenames and sha256 values only: no question, key-point, cue, answer,
+  reply or manual text. Progress lines on stderr print the id and a fixed
+  outcome.
 - **Loader.** The graded set needs an adjacent `.sha256` record naming it,
   with a matching digest. A manifest line comes first, then `row`
   records. Every row must bind to its line in the dev golden
@@ -2038,8 +2042,17 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
   any judge call):
   - the holdout or the release set, by file name;
   - release-set records or `REL-` ids;
+  - a golden, graded set or report whose own sha256 equals a pinned
+    digest of the holdout or the release set. The pins are read from four
+    places: beside `--golden`, the checkout's `evals/`, the working
+    directory's `evals/`, and the release set's private directory. Only
+    pin files are read, never a protected set. This catches a renamed
+    copy. An edited copy, or protected rows copied into a dev-named file,
+    has another digest and cannot be detected without reading the
+    protected set. The row binding and the query match below only check
+    consistency with the golden actually given;
   - a report whose `params.sample.datasets` names either set, or carries
-    the holdout's pinned digest (read from the pin file beside the golden);
+    one of those pinned digests;
   - a feedback export;
   - a report row whose query differs from the golden query bound to its
     graded row.
@@ -2059,19 +2072,36 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
     `{"points":[{"kp","status","span"}]}` object.
   - Status is `covered`, `missing` or `contradicted`; there is no partial
     credit.
-  - Mechanical checks: a covered or contradicted point whose span is empty
-    or not in the shown answer (whitespace-normalised) becomes `missing` and
-    counts a `span_not_in_answer` fault. Omitted, unknown and duplicate
-    points are counted faults.
+  - Mechanical checks, whitespace-normalised: a covered or contradicted
+    point's span needs at least 8 non-space characters and at most 200
+    characters. It must also lie inside the shown answer and not be the
+    whole of it. Otherwise the point becomes `missing` and counts a fault:
+    `span_too_short`, `span_too_long`, `span_not_in_answer` or
+    `span_whole_answer`. Omitted and unknown points are counted faults. A
+    repeated point is a `duplicate_point` fault and keeps its worst status
+    (contradicted, then missing, then covered).
   - A reply without that shape is an error row (`judge_reply_unparseable`),
-    never a pass. So are `judge_transport`, `judge_http_status` and
-    `judge_response_malformed`. Any error makes the exit code 1.
+    never a pass. So are `judge_truncated` (finish reason `length`: the
+    output limit cut the reply, often spent on reasoning),
+    `judge_transport`, `judge_http_status` and `judge_response_malformed`.
+    Any error makes the exit code 1.
+  - Reading a run with errors: the summary and the stdout line give the
+    answers to judge, judged and errored (by reason) before any mean. The
+    judge essential mean counts error answers at 0 (`error_answers_at_0`
+    says how many). `essential_judged_only` gives the mean without them.
   - The credential comes from a file or an environment variable name, never
-    from argv. It is sent as a bearer token and never written.
+    from argv. It must be printable ASCII without whitespace, or the run
+    stops with a fixed refusal. It is sent as a bearer token and never
+    written.
     `--judge-header` takes non-secret headers only (credential-like names
     are refused). `--judge-user-agent` defaults to a neutral name.
-  - Judge identity in every record: model id, prompt sha256, key-point set
-    (graded file) sha256, seed, temperature, max tokens and effort.
+  - Judge identity in every record: model id, prompt sha256 (every literal
+    prompt byte), key-point set (graded file) sha256, seed, temperature,
+    max tokens, reasoning effort and the endpoint host (with port). It
+    leaves out the URL path, the extra headers, the user agent, the timeout,
+    the concurrency, and the prompt assembly code (point joiner, cue order,
+    marker stripping). Records made under the same identity but a different
+    one of these still compare.
 - **Scores.**
   - Essential coverage is covered essential points over essential points.
     The lexical floor counts anchored points only; the judge counts every
