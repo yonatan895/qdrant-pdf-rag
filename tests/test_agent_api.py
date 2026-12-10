@@ -303,6 +303,9 @@ def test_neighbour_expansion_on_ships_neighbours_as_their_own_hits(
     captured = evidence_capture(body)
     assert [(hit["chunk_id"], hit["score"], hit["rerank_score"]) for hit in captured["final_hits"]] == [
         (retrieved.chunk_id, 0.5, 0.75), (corpus.ids["A#0"], 0.5, None), (corpus.ids["A#2"], 0.5, None)]
+    assert [item["index"] for item in captured["supplied_evidence_meta"]] == [1, 2, 3]
+    assert {call["collection"] for call in stored.calls} == {collection}
+    assert [call["op"] for call in stored.calls] == ["retrieve", "scroll"]
 
 
 @pytest.mark.parametrize("path,payload,final", [_EXPAND_ROUTES[0], _EXPAND_ROUTES[2]])
@@ -336,9 +339,6 @@ def test_read_whole_on_packs_the_whole_text_document_under_the_request_deadline(
     assert resp.status_code == 200 and len(left) == 1 and 200 < left[0] <= 270
     assert [item["text"] for item in final(resp)["supplied_evidence"]] == [f"A#{n}" for n in range(6)]
     assert "Documents read whole: 1 of 1 found; 0 too long to read whole." in resp.text
-    assert [item["index"] for item in captured["supplied_evidence_meta"]] == [1, 2, 3]
-    assert {call["collection"] for call in stored.calls} == {collection}
-    assert [call["op"] for call in stored.calls] == ["retrieve", "scroll"]
 
 
 def test_answer_surfaces_inferred_citation_provenance(client, monkeypatch):
