@@ -47,9 +47,10 @@ ZOS_KEYS = (
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
-                      "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY")
+                      "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
+                      "TOOL_RESEARCH_SPLUNK_SMF30", "TOOL_RESEARCH_SPLUNK_SMF14_15", "TOOL_RESEARCH_SPLUNK_SMF62_64")
 SITE_EVAL_KEYS = ("SITE_EVAL_ENABLED", "SITE_EVAL_START", "SITE_EVAL_WINDOW_MINUTES", "SITE_EVAL_MAX_CALLS",
-                  "SITE_EVAL_PAUSE_S", "SITE_EVAL_ROWS")
+                  "SITE_EVAL_PAUSE_S", "SITE_EVAL_ROWS", "SITE_EVAL_ARMS")
 MAPPER_KEYS = [
     *OPENWEBUI_KEYS,
     *TEAM_TOOLS_KEYS,
@@ -68,7 +69,7 @@ MAPPER_KEYS = [
     "LLM_IMAGE_TOKEN_RESERVE", "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "CHAT_IMAGE_MAX_BYTES",
     "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS", "RESEARCH_MODE_ENABLED",
     "REQUEST_DEADLINE_S", "REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S",
-    "REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES",
+    "REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES", "ROUTE_TIMEOUT_S",
     "RERANK_ENABLED", "RERANK_BASE_URL", "RERANK_MODEL", "RERANK_ENDPOINT_ORDER",
     "GATEWAY_API_KEY_SECRET", "GATEWAY_API_KEY_SECRET_KEY", "GATEWAY_CA_CONFIGMAP", "PULL_SECRET",
     "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_ENDPOINT_RESOLVED", "OTEL_TRACING_ENABLED",
@@ -1426,19 +1427,21 @@ def test_feedback_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
 
 def test_site_eval_unset_maps_nothing_and_set_keys_map_alone(monkeypatch, mapper_env):
     """Unset renders nothing (no siteEval block, the chart default applies); each set key maps
-    to its own chart value and nothing else, whatever the switch says."""
+    to its own chart value and nothing else, whatever the switch says. The arms reach the
+    release values as typed, and only those: the ingest and generations values carry none."""
     default = mapped(mapper_env)
     assert "siteEval" not in default and "site_eval" not in json.dumps(default).lower()
     monkeypatch.setenv("SITE_EVAL_START", "08:09")
     assert mapped(mapper_env)["siteEval"] == {"start": "08:09"}
     for key, value in {"SITE_EVAL_ENABLED": "TRUE", "SITE_EVAL_WINDOW_MINUTES": "30", "SITE_EVAL_MAX_CALLS": "102",
                        "SITE_EVAL_PAUSE_S": "0.5", "SITE_EVAL_ROWS": "400", "SITE_EVAL_CONCURRENCY": "2",
-                       "SITE_EVAL_STOP_AFTER_FAILURES": "5"}.items():
+                       "SITE_EVAL_STOP_AFTER_FAILURES": "5", "SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT:032"}.items():
         monkeypatch.setenv(key, value)
     values = mapped(mapper_env)
     assert values["siteEval"] == {"enabled": True, "start": "08:09", "windowMinutes": 30, "maxCalls": 102,
                                   "pauseSeconds": 0.5, "rows": 400, "concurrency": 2, "stopAfterFailures": 5}
     assert {k: v for k, v in values.items() if k != "siteEval"} == default
+    assert mapped(mapper_env, "--without-ingest-job")["siteEval"]["arms"] == "ANSWER_HIT_LIMIT:032"
     monkeypatch.setenv("SITE_EVAL_ENABLED", "no")
     monkeypatch.setenv("SITE_EVAL_PAUSE_S", "60")
     assert mapped(mapper_env)["siteEval"]["enabled"] is False
@@ -3469,7 +3472,7 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
-TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search (ADR-0017 D3); "
+TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search (ADR-0017 D3); "
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove "
@@ -3751,6 +3754,179 @@ def test_tool_research_mapper_catalogue_is_the_agents():
     assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
 
 
+# --- splunk_search: the agent as the Splunk gateway's second caller (ADR-0017 D3, D4) ---
+
+# Synthetic site names, with blanks and a trailing comma as an operator may write them.
+SMF30_RAW = (" index=idx_a, sourcetype=st:a ,retention_days=30,job=F1,step=F2,procstep=F3,program=F4,"
+             "completion=F5,abend=F6,subtype=F7,")
+SMF30_MAPPED = {"index": "idx_a", "sourcetype": "st:a", "retention_days": 30, "job": "F1", "step": "F2",
+                "procstep": "F3", "program": "F4", "completion": "F5", "abend": "F6", "subtype": "F7"}
+SMF14_15_RAW = "index=idx_b,sourcetype=st:b,retention_days=366,job=G1,dataset=G2,record_type=G3"
+_SPLUNK_TOOL = {
+    "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search,splunk_search",
+    "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+    "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk", "TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW,
+    "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true",
+}
+SPLUNK_TOOL_D6 = (
+    "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
+    "before the paced check and an approved operation deadline (D10 step 5). It needs "
+    "TOOL_RESEARCH_SPLUNK_PACED_CHECK=true and an operation deadline above the 300 s route timeout; "
+    "TOOL_RESEARCH_DEADLINE_S and REQUEST_DEADLINE_S are both refused at 300 s or more, so splunk_search cannot "
+    "be listed until a deadline above it can be set. Remove splunk_search from TOOL_RESEARCH_TOOLS")
+# The values no refusal may show.
+_SPLUNK_TOOL_SHOWN_NEVER = ("tools-splunk", "splunk-gw", "idx_a", "idx_z", "st:a", "F2", "F9", "Host", "400", "1st", "staff")
+
+
+def _smf_gateway_doc() -> dict:
+    """The gateway configuration with the synthetic SMF indexes allowed."""
+    doc = _gateway_doc()
+    doc["backend"]["allowed_indexes"] += ["idx_a", "idx_b"]
+    return doc
+
+
+def _splunk_tool_config(tmp_path, **env):
+    """tool_research_config on the gateway's and Open WebUI's keys with the Splunk search listed;
+    a None value unsets the key."""
+    from scripts.airgap import model_config
+
+    config = tmp_path / "splunk-gateway.json"
+    config.write_text(json.dumps(_smf_gateway_doc()))
+    values = {**OWUI_ON, "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
+              "SPLUNK_GATEWAY_CONFIG_FILE": str(config), "SPLUNK_GATEWAY_APPROVED_ROLES": SPLUNK_TEAM_ROLES,
+              **_SPLUNK_TOOL, **env}
+    return model_config.tool_research_config({k: v for k, v in values.items() if v is not None})
+
+
+def test_splunk_search_keeps_metrics_but_deploys_no_agent_servicemonitor(monkeypatch, mapper_env, tmp_path):
+    """ADR-0017 D4 closes the caller paths of ADR-0012 D3(c) for splunk_search: the deploy
+    decision deploys no agent ServiceMonitor while it is listed, and unlisting the tool restores
+    the monitor."""
+    _splunk_env(monkeypatch, tmp_path, config=_smf_gateway_doc())
+    for key, value in {**_SPLUNK_TOOL, "METRICS_ENABLED": "true"}.items():
+        monkeypatch.setenv(key, value)
+    decisions = ["python3", str(MAPPER), "--bundle-decisions"]
+    r = subprocess.run(decisions, capture_output=True, text=True, cwd=REPO, check=False)
+    assert r.returncode == 0, r.stderr
+    assert "SERVICEMONITOR_DEPLOY=0" in r.stdout.splitlines()
+    monkeypatch.setenv("TOOL_RESEARCH_TOOLS", "manuals_search")
+    r = subprocess.run(decisions, capture_output=True, text=True, cwd=REPO, check=False)
+    assert "SERVICEMONITOR_DEPLOY=1" in r.stdout.splitlines()
+
+
+def test_splunk_search_site_names_round_trip_to_the_agent_and_the_gateway(monkeypatch, mapper_env, tmp_path):
+    """Operator text -> values -> chart. The mapper writes the keys whenever they are set (the
+    tool itself cannot be listed until ADR-0017 D6's deadline can be set); rendered with the
+    tool listed and a deadline above the route timeout, the agent and the gateway reference the
+    agent's own Secret and the gateway's smf.json holds the site names as written, retention as
+    an integer."""
+    _splunk_env(monkeypatch, tmp_path, config=_smf_gateway_doc())
+    for key, value in {**_SPLUNK_TOOL, "TOOL_RESEARCH_TOOLS": "manuals_search"}.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    values = load_values(out)
+    assert values["toolResearch"]["splunk"] == {"secretName": "tools-splunk", "smf": {"smf30": SMF30_MAPPED},
+                                                "pacedCheck": True}
+    values["toolResearch"]["tools"].append("splunk_search")
+    values["requestDeadlineSeconds"] = 301
+    out.write_text(yaml.safe_dump(values), encoding="utf-8")
+    ref = {"secretKeyRef": {"name": "tools-splunk", "key": "agent-secret"}}
+    assert _rendered_secret_refs(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_SPLUNK_SECRET"] == ref
+    rendered = subprocess.run(
+        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(out), "--namespace", "ns",
+         "--show-only", "templates/team-gateways.yaml"], capture_output=True, text=True, check=False)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    assert json.loads(docs["ConfigMap", "rag-splunk-gateway"]["data"]["smf.json"]) == {"smf30": SMF30_MAPPED}
+    gateway = docs["Deployment", "rag-splunk-gateway"]["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert {"name": "SPLUNK_GATEWAY_AGENT_SECRET", "valueFrom": ref} in gateway
+
+
+def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
+    """Each set key is one source of the gateway's templates; an unset key is none."""
+    got = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=None, TOOL_RESEARCH_SPLUNK_SMF14_15=SMF14_15_RAW,
+                              TOOL_RESEARCH_TOOLS="manuals_search")
+    assert got["splunk"]["smf"] == {"smf14_15": {"index": "idx_b", "sourcetype": "st:b", "retention_days": 366,
+                                                 "job": "G1", "dataset": "G2", "record_type": "G3"}}
+
+
+@pytest.mark.parametrize(("raw", "want"), [
+    pytest.param(SMF30_RAW + "host=F9", "TOOL_RESEARCH_SPLUNK_SMF30 may name only index, sourcetype, retention_days, "
+                 "job, step, procstep, program, completion, abend, subtype; the other name is not shown",
+                 id="a name outside the source's"),
+    pytest.param(SMF30_RAW.replace("abend=F6,", ""), "TOOL_RESEARCH_SPLUNK_SMF30 must name each of index, sourcetype, "
+                 "retention_days, job, step, procstep, program, completion, abend, subtype; missing: abend",
+                 id="a name missing"),
+    pytest.param(SMF30_RAW.replace("job=F1", "job=Host"), "TOOL_RESEARCH_SPLUNK_SMF30 job must be a field name: a "
+                 "letter, then up to 63 of A-Z, a-z, 0-9 or '_', and none of the names the Splunk gateway refuses "
+                 "(site_field_names in src/mainframe_rag/gateways/smf_templates.json: search keywords, index and "
+                 "time modifiers, and the templates' own names); the value is not shown", id="a name the gateway refuses"),
+    pytest.param(SMF30_RAW.replace("retention_days=30", "retention_days=400"),
+                 "TOOL_RESEARCH_SPLUNK_SMF30 retention_days must be an integer from 1 to 366; the value is not shown",
+                 id="retention out of range"),
+])
+def test_splunk_search_site_names_are_refused_by_key_and_rule(tmp_path, raw, want):
+    """A malformed SMF key is refused whenever it is set, naming the key and the rule, never
+    a supplied name or value (they are site facts)."""
+    with pytest.raises(ValueError) as refused:
+        _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=raw, TOOL_RESEARCH_TOOLS="manuals_search")
+    assert want in str(refused.value)
+    for value in _SPLUNK_TOOL_SHOWN_NEVER:
+        assert value not in str(refused.value), value
+
+
+@pytest.mark.parametrize(("env", "want"), [
+    pytest.param({"SPLUNK_GATEWAY_ENABLED": None},
+                 "TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true: the tool reads through "
+                 "the Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Set SPLUNK_GATEWAY_ENABLED=true, "
+                 "or remove splunk_search from TOOL_RESEARCH_TOOLS", id="the gateway off"),
+    pytest.param({"TOOL_RESEARCH_SPLUNK_SECRET": None},
+                 "TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SECRET: the agent calls the "
+                 "Splunk gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create the Secret "
+                 "(key agent-secret) and set it, or remove splunk_search from TOOL_RESEARCH_TOOLS", id="no agent Secret"),
+    pytest.param({"TOOL_RESEARCH_SPLUNK_SECRET": "splunk-gw"},
+                 "TOOL_RESEARCH_SPLUNK_SECRET must differ from SPLUNK_GATEWAY_SECRET, TOOL_RESEARCH_PIPE_SECRET, "
+                 "TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the agent's gateway secret has its own "
+                 "Secret, rotation and readers", id="the agent Secret is Open WebUI's"),
+    pytest.param({"TOOL_RESEARCH_SPLUNK_SMF30": None},
+                 "TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SMF30, "
+                 "TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64: the gateway's SMF templates have no "
+                 "default site names (ADR-0017 D3). Set at least one, or remove splunk_search from TOOL_RESEARCH_TOOLS",
+                 id="no SMF key"),
+    pytest.param({"SPLUNK_GATEWAY_AUTH_MODE": "oidc", "SPLUNK_GATEWAY_APPROVED_ROLES": "docs-admins"},
+                 "TOOL_RESEARCH_TOOLS names splunk_search: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
+                 "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in SPLUNK_GATEWAY_APPROVED_ROLES, in either gateway auth "
+                 "mode (ADR-0017 D4); role names are not shown. Approve the role after the premise review, or remove "
+                 "splunk_search from TOOL_RESEARCH_TOOLS", id="a sign-in role outside the approved roles in oidc mode"),
+    pytest.param({"TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW.replace("idx_a", "idx_z")},
+                 "TOOL_RESEARCH_SPLUNK_SMF30 index must be listed in backend.allowed_indexes of "
+                 "SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to start otherwise (ADR-0015 D2); the value is not "
+                 "shown", id="an index the gateway may not search"),
+    pytest.param({"AGENT_NETWORK_POLICY": "false"},
+                 "TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY=false: the agent's callers are "
+                 "limited to this namespace while it can search Splunk (ADR-0017 D4; ADR-0012 D3 guard (c)); change "
+                 "it, or remove splunk_search from TOOL_RESEARCH_TOOLS", id="the agent NetworkPolicy off"),
+    pytest.param({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "staff"},
+                 "TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: the "
+                 "agent's callers are limited to this namespace while it can search Splunk (ADR-0017 D4; ADR-0012 D3 "
+                 "guard (c)); change it, or remove splunk_search from TOOL_RESEARCH_TOOLS",
+                 id="another namespace admitted to the agent"),
+    # ADR-0017 D6: every other guard holds, and no deadline above the route timeout can be set.
+    pytest.param({}, SPLUNK_TOOL_D6, id="the paced check recorded, the deadline below the route timeout"),
+    pytest.param({"TOOL_RESEARCH_SPLUNK_PACED_CHECK": "false"}, SPLUNK_TOOL_D6, id="the paced check not recorded"),
+    pytest.param({"REQUEST_DEADLINE_S": "301"}, "REQUEST_DEADLINE_S must be 0 or below the 300 s route timeout",
+                 id="a request deadline above the route timeout"),
+])
+def test_splunk_search_deploy_refusals_mirror_the_charts(tmp_path, env, want):
+    """ADR-0017 D4, before any change: the chart's splunk_search render guards, by airgap.env key."""
+    with pytest.raises(ValueError) as refused:
+        _splunk_tool_config(tmp_path, **env)
+    assert str(refused.value) == want
+    for value in _SPLUNK_TOOL_SHOWN_NEVER:
+        assert value not in str(refused.value), value
+
+
 # --- The agent's start-up bound, checked before anything is deployed (ADR-0017 D2, D6) ---
 
 def _tools_start_up(needed: int, stage: int, reserve: int) -> str:
@@ -4019,6 +4195,95 @@ def test_no_deadline_key_takes_more_than_the_second_below_the_route_timeout():
     assert model_config.request_overrides({"REQUEST_DEADLINE_S": str(highest)}) == {"requestDeadlineSeconds": highest}
     with pytest.raises(ValueError, match="REQUEST_DEADLINE_S must be 0 or below the 300 s route timeout"):
         model_config.request_overrides({"REQUEST_DEADLINE_S": str(highest + 1)})
+
+
+def test_a_raised_route_timeout_carries_the_deadline_and_the_900_s_research_budget(monkeypatch, mapper_env):
+    """ROUTE_TIMEOUT_S is the Route's timeout and the request deadline's bound: the second
+    below it is accepted, with research mode's stage budget at its 900 s ceiling under it."""
+    for key, value in {"ROUTE_TIMEOUT_S": "1000", "REQUEST_DEADLINE_S": "999",
+                       "RESEARCH_MODE_ENABLED": "true", "RESEARCH_STAGE_BUDGET_S": "900"}.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    values = load_values(out)
+    assert values["route"]["timeoutSeconds"] == 1000
+    assert values["requestDeadlineSeconds"] == 999
+    assert values["tunables"]["agent"]["RESEARCH_STAGE_BUDGET_S"] == 900
+    # The agent starts with what the pod gets: the 900 s budget plus one search under 999 s.
+    agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
+    for key in ("ROUTE_TIMEOUT_S", "REQUEST_DEADLINE_S", "RESEARCH_MODE_ENABLED", "RESEARCH_STAGE_BUDGET_S"):
+        monkeypatch.delenv(key)
+    started = _agent_settings(monkeypatch, agent)
+    assert (started.research_mode_enabled, started.request_deadline_s, started.research_stage_budget_s) == (
+        True, 999.0, 900.0)
+    # One second above the chart's deadline is the lowest route timeout with the deadline unset.
+    from scripts.airgap import model_config
+
+    assert model_config.request_overrides({"ROUTE_TIMEOUT_S": "271"}) == {}
+
+
+_ROUTE_UNDER_CHART_DEADLINE = (
+    "ROUTE_TIMEOUT_S must be above 270 while REQUEST_DEADLINE_S is unset: the agent gets the chart's 270 s "
+    "request deadline, which must end before the route cut. Raise ROUTE_TIMEOUT_S, or set REQUEST_DEADLINE_S "
+    "below it")
+_MODE_DEADLINE_AT_ROUTE = (
+    "TOOL_RESEARCH_DEADLINE_S must be below ROUTE_TIMEOUT_S: a tool-research turn's own deadline must end "
+    "before the route cut (ADR-0017 D6). Lower TOOL_RESEARCH_DEADLINE_S, or raise ROUTE_TIMEOUT_S")
+
+
+# One row per refusal of the chain, each at its boundary; the message names keys, never the text given.
+@pytest.mark.parametrize(("env", "message"), [
+    ({"ROUTE_TIMEOUT_S": "1000", "REQUEST_DEADLINE_S": "1000"},
+     "REQUEST_DEADLINE_S must be 0 or below the 1000 s route timeout"),
+    ({"ROUTE_TIMEOUT_S": "270"}, _ROUTE_UNDER_CHART_DEADLINE),
+    ({"ROUTE_TIMEOUT_S": "250", "REQUEST_DEADLINE_S": "200", "TOOL_RESEARCH_DEADLINE_S": "250"},
+     _MODE_DEADLINE_AT_ROUTE),
+    ({"ROUTE_TIMEOUT_S": "100", "REQUEST_DEADLINE_S": "90", "REQUEST_QUEUE_WAIT_S": "100.5"},
+     ("REQUEST_QUEUE_WAIT_S must not be above ROUTE_TIMEOUT_S: a request waiting for body bytes waits that long "
+      "before its 503, which must come before the route cut. Lower REQUEST_QUEUE_WAIT_S, or raise ROUTE_TIMEOUT_S")),
+    ({"ROUTE_TIMEOUT_S": "3601"}, "ROUTE_TIMEOUT_S must be an integer from 1 to 3600"),
+], ids=["deadline-at-route", "route-at-chart-deadline", "mode-deadline-at-route", "queue-wait-above-route",
+        "above-range"])
+def test_a_wait_that_reaches_the_route_timeout_is_refused(env, message):
+    from scripts.airgap import model_config
+
+    with pytest.raises(ValueError) as exc:
+        model_config.request_overrides(env)
+    assert str(exc.value) == message
+
+
+def test_a_research_budget_no_deadline_below_the_set_route_can_clear_names_the_route():
+    """900 s plus one search with rerank (995 s) needs a 996 s deadline, which a 992 s route
+    cannot hold: the refusal names ROUTE_TIMEOUT_S, not a deadline no key can take."""
+    from scripts.airgap import model_config
+
+    with pytest.raises(ValueError) as exc:
+        model_config.require_research_mode_starts({
+            "RESEARCH_MODE_ENABLED": "true", "RESEARCH_STAGE_BUDGET_S": "900", "RERANK_ENABLED": "true",
+            "ROUTE_TIMEOUT_S": "992", "REQUEST_DEADLINE_S": "991"})
+    assert str(exc.value) == (
+        "RESEARCH_MODE_ENABLED=true needs ROUTE_TIMEOUT_S of at least 997: the agent refuses to start unless its "
+        "research stage budget (900 s) plus the timeouts of one search (95 s) is strictly below the request "
+        "deadline (ADR-0013 D4), and the request deadline stays below the route timeout. Raise ROUTE_TIMEOUT_S "
+        "and REQUEST_DEADLINE_S, lower RESEARCH_STAGE_BUDGET_S, or set RESEARCH_MODE_ENABLED=false")
+
+
+def test_tool_research_keeps_its_operation_deadline_below_300_under_a_raised_route():
+    """ADR-0017 D6's interim rule outlives a raised route: with its own deadline unset a
+    tool-research turn runs under the request deadline, which is refused from 300 s; its own
+    deadline below 300 is the way to run it beside a longer request deadline."""
+    from scripts.airgap import model_config
+
+    raised = {"TOOL_RESEARCH_ENABLED": "true", "ROUTE_TIMEOUT_S": "1000", "REQUEST_DEADLINE_S": "300"}
+    with pytest.raises(ValueError) as exc:
+        model_config.tool_research_config(raised)
+    assert str(exc.value) == (
+        "TOOL_RESEARCH_ENABLED=true needs an operation deadline below 300: with TOOL_RESEARCH_DEADLINE_S unset a "
+        "tool-research turn runs under REQUEST_DEADLINE_S, and an operation deadline of 300 s or more waits for the "
+        "paced slow-model check and its own approval (ADR-0017 D6). Set TOOL_RESEARCH_DEADLINE_S, lower "
+        "REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
+    assert model_config.tool_research_config({**raised, "TOOL_RESEARCH_DEADLINE_S": "299"}) == {
+        "enabled": True, "tools": []}
 
 
 def _no_request_deadline(needed, stage, reserve) -> str:

@@ -308,6 +308,40 @@ def test_neighbour_expansion_on_ships_neighbours_as_their_own_hits(
     assert [call["op"] for call in stored.calls] == ["retrieve", "scroll"]
 
 
+@pytest.mark.parametrize("path,payload,final", [_EXPAND_ROUTES[0], _EXPAND_ROUTES[2]])
+def test_read_whole_on_packs_the_whole_text_document_under_the_request_deadline(
+    monkeypatch, servable_representation_gate, path, payload, final
+):
+    """Both handlers hand the stage their deadline and the line reaches the answer."""
+    from tests.fakes import StoredChunksFake
+    from tests.test_answer_expand import Corpus
+
+    corpus = Corpus().add([("A", [(3, 3)] * 6)], scope={f"A#{n}": {"text_kind": "markdown"} for n in range(6)})
+    retrieved = corpus.hit("A#4")
+    left: list[float] = []
+    from mainframe_rag.agent import answer_whole
+
+    async def spy(reader, settings, hits, *, product, version, deadline_left=None):
+        left.append(deadline_left())
+        return await original(reader, settings, hits, product=product, version=version,
+                              deadline_left=deadline_left)
+
+    original = answer_whole.read_whole
+    monkeypatch.setattr(answer_whole, "read_whole", spy)
+
+    def search(*_args, **_kwargs):
+        return [retrieved], "nl", {"embed_ms": 1, "qdrant_ms": 2}
+
+    with agent_client(monkeypatch, llm=FakeLLM(), search=search,
+                      env={"READ_WHOLE_ENABLED": "true", "REQUEST_DEADLINE_S": "270"}) as c:
+        monkeypatch.setattr(app_mod, "qdrant", StoredChunksFake(corpus.payloads))
+        resp = c.post(path, json=payload)
+    assert resp.status_code == 200 and len(left) == 1 and 200 < left[0] <= 270
+    assert [item["text"] for item in final(resp)["supplied_evidence"]] == [f"A#{n}" for n in range(6)]
+    assert ("Documents read whole: 1 of 1; too long: 0; not read in time: 0; "
+            "not found or incomplete: 0.") in resp.text
+
+
 def test_answer_surfaces_inferred_citation_provenance(client, monkeypatch):
     monkeypatch.setattr(app_mod, "llm", ChatStub("Reissue the command after initialization completes [1]."))
     resp = client.post("/v1/answer", json={"query": "IEA500I"})

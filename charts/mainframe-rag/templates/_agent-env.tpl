@@ -175,6 +175,19 @@
       key: pipe-secret
       name: {{ . }}
 {{- end }}
+{{- if include "mainframe-rag.toolResearchSplunk" . }}
+# splunk_search (ADR-0017 D4): the agent is the Splunk gateway's second caller,
+# with a bearer of its own, never Open WebUI's.
+- name: TOOL_RESEARCH_SPLUNK_URL
+  value: "http://rag-splunk-gateway:8080"
+- name: TOOL_RESEARCH_SPLUNK_SECRET
+  valueFrom:
+    secretKeyRef:
+      key: agent-secret
+      name: {{ .Values.toolResearch.splunk.secretName }}
+- name: TOOL_RESEARCH_SPLUNK_PACED_CHECK
+  value: "true"
+{{- end }}
 {{- end }}
 {{- if .Values.gateway.caConfigMapName }}
 - name: SSL_CERT_FILE

@@ -123,6 +123,10 @@ class _Window:
         self._sections: dict[str, list[_Stored]] = {}
         self._ordinals: dict[str, dict[str, int] | None] = {}
         self._orders: dict[int, list[_Stored] | None] = {}
+        # Headings run_ordinals found in more than one occurrence, and the position of each
+        # chunk-bearing page (whole sets only; built once, on first use).
+        self._repeated: set[str] = set()
+        self._page_at: dict[int, int] | None = None
         for record in records:
             payload = record.payload or {}
             heading, start = payload.get("heading_path"), _page(payload.get("page_start"))
@@ -134,6 +138,12 @@ class _Window:
             self._pages.setdefault(start, []).append(chunk)
             self._sections.setdefault(heading, []).append(chunk)
         self.pages = sorted(self._pages)
+
+    def sections(self) -> list[str]:
+        return list(self._sections)
+
+    def prove_ordinals(self, heading: str, ordinals: dict[str, int]) -> None:
+        self._ordinals[heading] = ordinals
 
     def ordinals(self, heading: str) -> dict[str, int] | None:
         """Chunk id to ordinal for the section; None when a chunk has no ordinal or two share one."""
@@ -160,6 +170,41 @@ class _Window:
                 return found
         return None
 
+    def run_ordinals(self, heading: str) -> dict[str, int] | None:
+        """Chunk id to ordinal for a heading path whose stored set is known to be complete, as
+        ingest.chunk.make_chunks numbers it: each occurrence of the path (a section) numbers its
+        chunks 0..n-1 in page order, so the path's chunks form one or more runs. On each start
+        page, in page order, they must be exactly the next numbers of the current run, which
+        runs on only from the chunk-bearing page of this set just before (sections never
+        interleave, so in a whole document another section's page ends a run; a member's set
+        holds no other section, so there any two of its pages are adjacent), or a new run's
+        0..k-1. Linear in the set; None on a gap, a repeated number, a run not starting at 0,
+        or a run continued past another section's page."""
+        by_start: dict[int, set[str]] = {}
+        for chunk in self._sections[heading]:
+            by_start.setdefault(chunk.page_start, set()).add(chunk.chunk_id)
+        if self._page_at is None:
+            self._page_at = {page: at for at, page in enumerate(self.pages)}
+        index = self._page_at
+        found: dict[str, int] = {}
+        runs, following, last = 0, 0, -1
+        for start in sorted(by_start):
+            ids = by_start[start]
+            fresh = make_chunk_id(self.source_rev, heading, start, 0) in ids
+            if not fresh and (not runs or index[start] != last + 1):
+                return None
+            first = 0 if fresh else following
+            for ordinal in range(first, first + len(ids)):
+                chunk_id = make_chunk_id(self.source_rev, heading, start, ordinal)
+                if chunk_id not in ids:
+                    return None
+                found[chunk_id] = ordinal
+            runs += fresh
+            following, last = first + len(ids), index[start]
+        if runs > 1:
+            self._repeated.add(heading)
+        return found
+
     def ordinal(self, chunk: _Stored) -> int | None:
         ordinals = self.ordinals(chunk.heading)
         return None if ordinals is None else ordinals[chunk.chunk_id]
@@ -185,6 +230,9 @@ class _Window:
             chunks.sort(key=lambda chunk: ordinals[chunk.chunk_id])
             (starting if ordinals[chunks[0].chunk_id] == 0 else continuing).append(heading)
         if len(continuing) > 1 or len(starting) > 2:
+            return None
+        if len(starting) == 2 and self._repeated.intersection(starting):
+            # Whether a repeated path runs on is not provable from its other occurrences.
             return None
         if len(starting) == 2:
             # Two sections start here: one must provably end here and the
@@ -243,6 +291,43 @@ class _Window:
             run.append(candidate)
             current = candidate
         return run, False
+
+
+def reading_order(source_rev: str, records: Sequence[models.Record]) -> list[models.Record] | None:
+    """Every record of a complete stored set of one source revision (all of a document, or all
+    of one section) in the reading order the rules above prove, else None: a section whose
+    ordinals do not run unbroken from 0, a page they cannot order, a record without the
+    identity fields, or a record of another revision. With the
+    whole set known, no later page holds more of a section, so its last page proves an ending
+    as any other page does."""
+    if not records:
+        return []
+    last = 0
+    for record in records:
+        payload = record.payload or {}
+        end = _page(payload.get("page_end"))
+        last = max(last, end if end is not None else _page(payload.get("page_start")) or 0)
+    window = _Window(source_rev, last + 1, records, truncated=False)
+    if not window.whole:
+        return None
+    # The set is the whole section or document, so every section's ordinals must run
+    # unbroken from 0: a missing first or middle chunk is refused here (a missing last chunk
+    # is not visible in ordinals). Proven once per section, linearly.
+    for heading in window.sections():
+        ordinals = window.run_ordinals(heading)
+        if ordinals is None:
+            return None
+        window.prove_ordinals(heading, ordinals)
+    ordered: list[_Stored] = []
+    for page in window.pages:
+        order = window.page_order(page)
+        if order is None:
+            return None
+        ordered.extend(order)
+    by_id = {str(record.id): record for record in records}
+    if len(ordered) != len(by_id) or len(by_id) != len(records):
+        return None
+    return [by_id[chunk.chunk_id] for chunk in ordered]
 
 
 class _ScopeCheck:

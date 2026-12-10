@@ -192,10 +192,10 @@ proxy images come from the bundle through `airgap:load`. It follows the
 
   | Hop | Limit | Where |
   |---|---|---|
-  | Router (Route) | 300 s idle (HAProxy `timeout`; the stand-in nginx reads it from the stored Route) | `templates/openwebui-route.yaml:18`, `values.yaml` `route.timeoutSeconds` |
-  | Allow-list proxy | 600 s read and send idle | `files/openwebui/proxy.nginx.conf:85-86` |
+  | Router (Route) | 300 s idle (HAProxy `timeout`; the stand-in nginx reads it from the stored Route); a site sets it with `ROUTE_TIMEOUT_S` | `templates/openwebui-route.yaml:14`, `values.yaml` `route.timeoutSeconds` |
+  | Allow-list proxy | 600 s read and send idle, or the Route's timeout when that is longer | `files/openwebui/proxy.nginx.conf:116-117,140-141`, `templates/_helpers.tpl` `openwebuiProxyConf` |
   | Open WebUI v0.13.4 | none on a Function's stream; `AIOHTTP_CLIENT_TIMEOUT` serves the disabled OpenAI/Ollama connections; the socket pings every 25 s | image `open_webui/env.py:509-513,598-602` |
-  | docs Pipe to agent | 300 s per read (`TIMEOUT_S`), 10 s connect | `files/openwebui/docs_pipe.py:472,535` |
+  | docs Pipe to agent | 300 s per read (`TIMEOUT_S`), 10 s connect. With `ROUTE_TIMEOUT_S` and `REQUEST_DEADLINE_S` raised above 300 s, a model silent for 300 s after the first answer token races this read against the agent's own 300 s model wait (`answer_timeout_s`); the user sees one of two outcomes. The agent's wait ends first: the partial answer stays, followed by "The reasoning model did not respond in time. Retry in a moment." and the status "Incomplete generation — output was cut off". The Pipe's read ends first: the partial answer is dropped, replaced by "The documentation service could not be reached. Retry; if it persists, contact the operators." and the status "Request failed". Under a deadline below 300 s the deadline's frame comes first | `files/openwebui/docs_pipe.py:826-829,944` |
   | Agent request | 270 s total (`REQUEST_DEADLINE_S`): the binding limit; past it the stream ends with a fixed error frame | `values.yaml` `requestDeadlineSeconds`, `agent/app.py:494,514` |
   | Agent to gateway | 300 s per read (`answer_timeout_s`) | `config.py:236`, `agent/answer.py:1812` |
   | Gateway (pinned LiteLLM) | 6000 s (`REQUEST_TIMEOUT` default); the site's gateway is the platform's | image `litellm/constants.py:444,452` |

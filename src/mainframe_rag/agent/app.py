@@ -88,6 +88,7 @@ from mainframe_rag.agent.answer_core import (
 )
 from mainframe_rag.agent.answer_tools import (
     SOURCE_TOOLS,
+    Observation,
     read_bound,
     run_tool_research,
     start_catalogue,
@@ -127,8 +128,8 @@ from mainframe_rag.agent.images import (
 from mainframe_rag.agent.live_state import (
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
-    ZosObservation,
     audit_manuals_search,
+    audit_splunk_search,
     cut_short_read,
     docs_question_target,
     docs_read_tag,
@@ -146,6 +147,14 @@ from mainframe_rag.agent.metrics import (
 from mainframe_rag.agent.request_text import BoundedRequestText
 from mainframe_rag.agent.resources import AgentResources
 from mainframe_rag.agent.serving import ServingGate, ServingGeneration
+from mainframe_rag.agent.splunk_gateway import SplunkGateway, SplunkToolError
+from mainframe_rag.agent.splunk_gateway import search as splunk_search
+from mainframe_rag.agent.splunk_tool import (
+    SPLUNK_OBSERVATION_MARKER,
+    SmfOffer,
+    SplunkObservation,
+    offers_from_registered,
+)
 from mainframe_rag.agent.sse import (
     KEEPALIVE_FRAME,
     KEEPALIVE_INTERVAL_S,
@@ -226,6 +235,11 @@ zowe_mcp: ZoweMCP | None = None
 # The tool-research catalogue (ADR-0017 D3): fixed in lifespan until restart; empty refuses
 # the mode.
 tool_catalogue: tuple[str, ...] = ()
+# The Splunk tool (ADR-0017 D3, D4): the agent's client of the Splunk gateway and the SMF
+# templates the gateway lists for it, fixed in lifespan; None and empty while the tool is not
+# listed.
+splunk_gateway: SplunkGateway | None = None
+splunk_offers: tuple[SmfOffer, ...] = ()
 # Built in lifespan only when FEEDBACK_ENABLED; None means no record on any path.
 feedback: FeedbackClient | None = None
 # Built in lifespan from Settings unless a test injected one first.
@@ -868,10 +882,13 @@ def _output_log_fields(
     return fields
 
 
-def _start_tool_catalogue(bridge: ZoweMCP | None) -> tuple[str, ...]:
+def _start_tool_catalogue(
+    bridge: ZoweMCP | None, offers: tuple[SmfOffer, ...] | None = None
+) -> tuple[str, ...]:
     """The tool-research catalogue for this process (ADR-0017 D3): the operator's list checked
-    against the bridge's own tools/list. A list that cannot be read or does not register a
-    listed tool leaves the mode refused until restart; the agent still starts."""
+    against the bridge's own tools/list and, for the Splunk tool, the templates the gateway
+    lists (`offers`, None when they could not be read). A list that cannot be read or does
+    not register a listed tool leaves the mode refused until restart; the agent still starts."""
     if not settings.tool_research_enabled:
         return ()
     registered: list[str] | None = None
@@ -881,7 +898,7 @@ def _start_tool_catalogue(bridge: ZoweMCP | None) -> tuple[str, ...]:
             registered = list(list_tools())
         except Exception as exc:  # noqa: BLE001 — fail closed, never block startup
             log.warning(json_log("lifespan", "tool_research_catalogue", error=error_type(exc)))
-    catalogue = start_catalogue(settings, registered)
+    catalogue = start_catalogue(settings, registered, offers)
     log.info(json_log("lifespan", "tool_research_catalogue", tools=len(catalogue),
                       listed=len(settings.tool_research_tool_names())))
     return catalogue
@@ -898,6 +915,27 @@ def _unpublish_feedback() -> None:
 
 def _messages_carry_zos_observation(messages: Sequence[ChatMessage]) -> bool:
     return any(ZOS_OBSERVATION_MARKER in (msg.content or "") for msg in messages)
+
+
+def _mark_observation_history(request: Request, messages: Sequence[ChatMessage]) -> None:
+    """A chat that carries an observation citation stays out of the feedback store; one that
+    carries a z/OS citation also opens a z/OS read's answer with the history notice. The
+    Splunk citation is looked for whatever the tool switch says, as the z/OS one is."""
+    if _messages_carry_zos_observation(messages):
+        request.state.feedback_suppressed = True
+        request.state.zos_history = True
+    elif any(SPLUNK_OBSERVATION_MARKER in (msg.content or "") for msg in messages):
+        request.state.feedback_suppressed = True
+
+
+async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SmfOffer, ...] | None:
+    """The SMF templates the gateway lists for the agent, None when they could not be read
+    (the catalogue then fails closed until restart; the agent still starts)."""
+    try:
+        return offers_from_registered(await gateway.list_tools())
+    except SplunkToolError as exc:
+        log.warning(json_log("lifespan", "tool_research_splunk", error=exc.code))
+        return None
 
 
 def _zos_read_tag(request: Request) -> str | None:
@@ -952,7 +990,7 @@ async def _attach_zos_observation(
         tag = _zos_read_tag(request)
     if tag is None:
         return
-    if getattr(request.state, "feedback_suppressed", False):
+    if getattr(request.state, "zos_history", False):
         core_input.answer_notice = ZOS_HISTORY_NOTICE
     if core_input.hits and (timeout_s is None or timeout_s > 0):
         say = on_step if docs_question_target(question) is not None else None
@@ -998,9 +1036,11 @@ async def _attach_tool_research(
         return
     catalogue = _mode_catalogue()
 
-    async def read(tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
-        if tool != "dataset_read" or tool not in catalogue:
+    async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
+        if tool not in catalogue or tool not in ("dataset_read", "splunk_search"):
             raise RuntimeError("tool is not offered")
+        if tool == "splunk_search":
+            return await _splunk_search(request, target, step, timeout_s, tag)
         with use_span(owner.span, end_on_exit=False):
             return await asyncio.to_thread(
                 partial(read_named_dataset, step=step, timeout_s=timeout_s),
@@ -1039,6 +1079,7 @@ async def _attach_tool_research(
         parent_span=owner.span,
         deadline_left=owner.remaining,
         on_step=on_step,
+        splunk_offers=splunk_offers,
     )
     core_input.tool_ledger = ledger
     core_input.zos = None
@@ -1051,6 +1092,26 @@ async def _attach_tool_research(
         core_input.timings = timings
     if ledger.observations:
         request.state.feedback_suppressed = True
+
+
+async def _splunk_search(
+    request: Request, target: str, step: int, timeout_s: float, tag: str
+) -> SplunkObservation:
+    """One Splunk search of a tool-research turn (ADR-0017 D4): the canonical target's template
+    and parameters through the gateway as the agent's own caller, with the turn's audit tag.
+    The audit line names the template and outcome only; rows are never logged or kept."""
+    observation: SplunkObservation | None = None
+    try:
+        observation = await splunk_search(splunk_gateway, splunk_offers, target, tag, timeout_s)
+        return observation
+    finally:
+        # A search the stage stopped waiting for is audited as the timeout it is stated as.
+        audit_splunk_search(
+            request.state.request_id, tag, step=step, template=target.partition(" ")[0],
+            byte_count=0 if observation is None else observation.byte_count,
+            degraded="timeout" if observation is None
+            else None if observation.has_content else observation.code,
+        )
 
 
 def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
@@ -1099,6 +1160,8 @@ def _record_feedback(
     if client is None or not isinstance(query, str):
         return
     if getattr(request.state, "feedback_suppressed", False) or ZOS_OBSERVATION_MARKER in output.answer:
+        return
+    if SPLUNK_OBSERVATION_MARKER in output.answer:
         return
     request_id = request.state.request_id
     try:
@@ -1182,7 +1245,7 @@ async def _close_client(client: object) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
-    global tool_catalogue
+    global tool_catalogue, splunk_gateway, splunk_offers
     global rerank_health
     global serving_gate, admission, body_budget, feedback
     settings = load_settings()
@@ -1242,7 +1305,17 @@ async def lifespan(_app: FastAPI):
             probe_error = await asyncio.to_thread(probe_zowe_mcp, zowe_mcp)
             if probe_error is not None:
                 log.warning(json_log("lifespan", "zowe_mcp_unreachable", error=probe_error[:200]))
-        tool_catalogue = await asyncio.to_thread(_start_tool_catalogue, zowe_mcp)
+        # The Splunk tool (ADR-0017 D4), only when the operator lists it: the agent's own
+        # gateway client and the templates the gateway lists for it, read once.
+        splunk_gateway, splunk_offers = None, ()
+        offers: tuple[SmfOffer, ...] | None = None
+        if settings.tool_research_enabled and "splunk_search" in settings.tool_research_tool_names():
+            splunk_gateway = SplunkGateway(
+                settings.tool_research_splunk_url or "", settings.tool_research_splunk_secret or ""
+            )
+            offers = await _start_splunk_offers(splunk_gateway)
+            splunk_offers = offers or ()
+        tool_catalogue = await asyncio.to_thread(_start_tool_catalogue, zowe_mcp, offers)
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
         # later replaced a published name.
         llm_client = HttpxLLMClient(settings)
@@ -2741,7 +2814,7 @@ async def _answer_response(req, response, is_stream, owner):
             found = await retrieve_for_answer(
                 SearchPlan("literal", derive_retrieval_query(req.query, bound)),
                 AnswerCoreInput(query=req.query, product=req.product, version=req.version),
-                deps, root_span,
+                deps, root_span, deadline_left=owner.remaining,
             )
             hits, kind, timings = found.hits, found.kind, found.timings
     except Exception as exc:
@@ -2759,6 +2832,7 @@ async def _answer_response(req, response, is_stream, owner):
         query_kind=kind,
         timings=timings,
         identifier_lookups=found.identifier_lookups,
+        read_whole=found.read_whole,
     )
     await _attach_zos_observation(owner, core_input, req.query)
 
@@ -3100,8 +3174,7 @@ async def _prepare_chat_remote(
     )
 
     owner.request.state.feedback_query = turn.query
-    if _messages_carry_zos_observation(messages):
-        owner.request.state.feedback_suppressed = True
+    _mark_observation_history(owner.request, messages)
     core_input = AnswerCoreInput(
         query=turn.query,
         messages=turn.messages,
@@ -3135,7 +3208,8 @@ async def _prepare_chat_remote(
         with use_span(owner.span, end_on_exit=False):
             plan = await plan_search(search_input, deps, parent_span=owner.span)
             found = await retrieve_for_answer(
-                plan, search_input, deps, owner.span, on_step=on_step
+                plan, search_input, deps, owner.span, on_step=on_step,
+                deadline_left=owner.remaining,
             )
     except Exception as exc:
         raise _retrieval_failed(owner, owner.endpoint, f"{owner.endpoint}_retrieval", exc) from exc
@@ -3145,6 +3219,7 @@ async def _prepare_chat_remote(
     core_input.timings = found.timings
     core_input.search_query = plan.search_text
     core_input.identifier_lookups = found.identifier_lookups
+    core_input.read_whole = found.read_whole
     if found.research_searches is not None:
         owner.request.state.research_searches = found.research_searches
     if tool_research:

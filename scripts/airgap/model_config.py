@@ -109,8 +109,17 @@ REASONING_ENV_KEYS = (*REASONING_INTEGER_FIELDS, *REASONING_EFFORT_FIELDS, "LLM_
 # Request admission and total deadline. Empty keeps the chart default
 # (deadline 270; admission 4/4/30; body cap/budget 24/128 MiB); zero is an
 # explicit selection. Limits match config.Settings and the chart schema. The
-# route timeout is the mapper's fixed 300 s.
+# route timeout (the Open WebUI Route's HAProxy timeout, chart route.timeoutSeconds) is
+# ROUTE_TIMEOUT_S, 300 s while unset; a nonzero request deadline stays at least 1 s below it.
+# Its range is the chart schema's: no agent deadline can use a route timeout above 3600 s
+# (the request deadline's own ceiling), which would only hold a silent connection open.
 ROUTE_TIMEOUT_SECONDS = 300
+ROUTE_TIMEOUT_KEY = "ROUTE_TIMEOUT_S"
+ROUTE_TIMEOUT_RANGE = (1, 3600)
+# ADR-0017 D6's interim rule: a tool-research turn's operation deadline (its own deadline when
+# set, else the request deadline) stays below 300 s until the paced slow-model check over the
+# whole path and its own approval; a raised route timeout does not lift it.
+OPERATION_DEADLINE_INTERIM_S = 300
 REQUEST_INTEGER_FIELDS = {
     "REQUEST_DEADLINE_S": ("requestDeadlineSeconds", 0, 3600),
     "REQUEST_MAX_CONCURRENT": ("requestMaxConcurrent", 0, 1000),
@@ -122,8 +131,10 @@ REQUEST_INTEGER_FIELDS = {
 # Chart defaults (charts/mainframe-rag/values.yaml, a test pins them) that the
 # budget >= cap rule compares an empty side against.
 REQUEST_BODY_DEFAULTS = {"requestMaxBodyBytes": 25165824, "requestBodyBudgetBytes": 134217728}
+# The chart's requestQueueWaitSeconds, which the agent gets while REQUEST_QUEUE_WAIT_S is unset.
+REQUEST_QUEUE_WAIT_DEFAULT_S = 30
 REQUEST_WAIT_KEY = "REQUEST_QUEUE_WAIT_S"  # chart requestQueueWaitSeconds, 0..300, decimal
-REQUEST_ENV_KEYS = (*REQUEST_INTEGER_FIELDS, REQUEST_WAIT_KEY)
+REQUEST_ENV_KEYS = (*REQUEST_INTEGER_FIELDS, REQUEST_WAIT_KEY, ROUTE_TIMEOUT_KEY)
 
 MODEL_CONFIG_KEYS = (
     "GATEWAY_BASE_URL", "EMBED_BASE_URL", "EMBED_MODEL",
@@ -145,7 +156,7 @@ OPERATOR_BOOL_KEYS = (
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
     "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED", "TOOL_RESEARCH_ENABLED",
-    "SITE_EVAL_ENABLED",
+    "SITE_EVAL_ENABLED", "TOOL_RESEARCH_SPLUNK_PACED_CHECK",
 )
 
 # Agent ingress NetworkPolicy: default ON; the allow-list names
@@ -335,8 +346,9 @@ _HH_MM = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 
 def site_eval_config(values: Mapping[str, str]) -> dict[str, object] | None:
     """The chart's siteEval values: only the keys the operator set, or None while none is
-    set, so an unset key renders nothing. Every set key is checked whatever the switch says.
-    Diagnostics name the key and its range, never the value."""
+    set, so an unset key renders nothing. Every set key is checked whatever the switch says, but
+    SITE_EVAL_ARMS: the arms check runs in preflight, before any render, and the value passes
+    through as typed. Diagnostics name the key and its range, never the value."""
     result: dict[str, object] = {}
     if values.get("SITE_EVAL_ENABLED", "") != "":
         result["enabled"] = parse_strict_bool("SITE_EVAL_ENABLED", values["SITE_EVAL_ENABLED"], False)
@@ -360,6 +372,9 @@ def site_eval_config(values: Mapping[str, str]) -> dict[str, object] | None:
     width = result.get("concurrency")
     if isinstance(width, int) and re.fullmatch(r"[0-9]{1,6}", admitted) and 0 < int(admitted) < width:
         raise ValueError("SITE_EVAL_CONCURRENCY must not exceed REQUEST_MAX_CONCURRENT when that is set")
+    if values.get("SITE_EVAL_ARMS", "") != "":
+        # Verbatim: the arms check runs in preflight, before any render; the night parses it.
+        result["arms"] = values["SITE_EVAL_ARMS"]
     return result or None
 
 
@@ -1066,7 +1081,155 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
 # config.TOOL_RESEARCH_TOOL_NAMES and the chart helper's catalogue. These scripts run on the
 # bastion without the agent package and the chart cannot read Python, so each keeps a copy;
 # tests fail when the three differ.
-TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search")
+TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search", "splunk_search")
+
+# splunk_search's site names (ADR-0017 D3): one operator key per SMF source of the gateway's
+# fixed templates, each comma-separated name=value pairs with exactly that source's names. No
+# default: an unset key offers none of that source's templates. The names are site facts, so
+# a refusal names the key and the rule, never a supplied name or value.
+TOOL_RESEARCH_SPLUNK_SMF_KEYS: dict[str, str] = {
+    "smf30": "TOOL_RESEARCH_SPLUNK_SMF30",
+    "smf14_15": "TOOL_RESEARCH_SPLUNK_SMF14_15",
+    "smf62_64": "TOOL_RESEARCH_SPLUNK_SMF62_64",
+}
+_SMF_COMMON = ("index", "sourcetype", "retention_days", "job")
+TOOL_RESEARCH_SPLUNK_SMF_NAMES: dict[str, tuple[str, ...]] = {
+    "smf30": (*_SMF_COMMON, "step", "procstep", "program", "completion", "abend", "subtype"),
+    "smf14_15": (*_SMF_COMMON, "dataset", "record_type"),
+    "smf62_64": (*_SMF_COMMON, "dataset", "record_type"),
+}
+_SMF_INDEX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
+_SMF_SOURCETYPE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_SMF_RETENTION = re.compile(r"[0-9]{1,3}")
+# The gateway's data file: its `site_field_names` is the one rule for a site field name, read
+# here from the checkout as the gateway reads it from its package (gateways/smf.FieldRule).
+SMF_TEMPLATES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "src",
+                                  "mainframe_rag", "gateways", "smf_templates.json")
+
+
+def smf_field_name_ok(field: str, value: str) -> bool:
+    """Whether `value` may name the SMF site field `field` under the gateway's rule."""
+    try:
+        with open(SMF_TEMPLATES_FILE, encoding="utf-8") as handle:
+            rule = json.load(handle)["site_field_names"]
+    except (OSError, ValueError, KeyError):
+        raise ValueError("the Splunk gateway's SMF templates file (src/mainframe_rag/gateways/smf_templates.json) "
+                         "is missing or unreadable in this checkout") from None
+    if re.fullmatch(rule["pattern"], value) is None:
+        return False
+    lower = value.lower()
+    if lower in rule["reserved"] or re.fullmatch(rule["reserved_pattern"], lower):
+        return False
+    return lower not in rule["template_names"] or lower == rule["own_names"].get(field)
+
+
+def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
+    """One SMF source's site names from its operator key, or None while it is unset."""
+    if not raw.strip():
+        return None
+    key, wanted = TOOL_RESEARCH_SPLUNK_SMF_KEYS[source], TOOL_RESEARCH_SPLUNK_SMF_NAMES[source]
+    names: dict[str, object] = {}
+    for item in (part.strip() for part in raw.split(",")):
+        if not item:
+            continue
+        name, sep, value = item.partition("=")
+        name, value = name.strip(), value.strip()
+        if not sep or not name or not value:
+            raise ValueError(f"{key} must be comma-separated name=value pairs; the value is not shown")
+        if name not in wanted:
+            raise ValueError(f"{key} may name only {', '.join(wanted)}; the other name is not shown")
+        if name in names:
+            raise ValueError(f"{key} names one of its site names twice; the value is not shown")
+        if name == "index":
+            if _SMF_INDEX.fullmatch(value) is None:
+                raise ValueError(f"{key} index must be 1 to 80 of A-Z, a-z, 0-9, '_' or '-', not starting with "
+                                 "'-'; the value is not shown")
+        elif name == "sourcetype":
+            if _SMF_SOURCETYPE.fullmatch(value) is None:
+                raise ValueError(f"{key} sourcetype must be 1 to 128 of A-Z, a-z, 0-9, '_', '.', ':' or '-'; "
+                                 "the value is not shown")
+        elif name == "retention_days":
+            if _SMF_RETENTION.fullmatch(value) is None or not 1 <= int(value) <= 366:
+                raise ValueError(f"{key} retention_days must be an integer from 1 to 366; the value is not shown")
+            names[name] = int(value)
+            continue
+        elif not smf_field_name_ok(name, value):
+            raise ValueError(f"{key} {name} must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9 or "
+                             "'_', and none of the names the Splunk gateway refuses (site_field_names in "
+                             "src/mainframe_rag/gateways/smf_templates.json: search keywords, index and time "
+                             "modifiers, and the templates' own names); the value is not shown")
+        names[name] = value
+    missing = [name for name in wanted if name not in names]
+    if missing:
+        raise ValueError(f"{key} must name each of {', '.join(wanted)}; missing: {', '.join(missing)}")
+    return {name: names[name] for name in wanted}
+
+
+TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
+TOOL_RESEARCH_SPLUNK_D6_REFUSAL = (
+    "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
+    "before the paced check and an approved operation deadline (D10 step 5). It needs "
+    "TOOL_RESEARCH_SPLUNK_PACED_CHECK=true and an operation deadline above the 300 s route timeout; "
+    "TOOL_RESEARCH_DEADLINE_S and REQUEST_DEADLINE_S are both refused at 300 s or more, so splunk_search cannot "
+    "be listed until a deadline above it can be set. Remove splunk_search from TOOL_RESEARCH_TOOLS")
+
+
+def _tool_research_splunk(values: Mapping[str, str], secret: str,
+                          smf: dict[str, dict[str, object]]) -> dict[str, object]:
+    """ADR-0017 D4's render guards of splunk_search, in the chart helper's order: the gateway
+    is deployed, the agent has a bearer Secret of its own, at least one SMF source has its site
+    names, each SMF index is one the gateway may search, and every sign-in and admin role is an
+    approved role of the gateway, in either of its auth modes (the agent knows no group on the
+    Docs path)."""
+    if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true: the tool "
+                         "reads through the Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Set "
+                         "SPLUNK_GATEWAY_ENABLED=true, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+    # The caller paths of ADR-0012 D3 guard (c) are closed for this tool too (ADR-0017 D4).
+    paths = ("the agent's callers are limited to this namespace while it can search Splunk (ADR-0017 D4; "
+             "ADR-0012 D3 guard (c)); change it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+    policy_enabled, policy_namespaces = network_policy(values)
+    if not policy_enabled:
+        raise ValueError(f"TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY=false: {paths}")
+    if policy_namespaces:
+        raise ValueError(f"TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}")
+    if not secret:
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SECRET: the agent "
+                         "calls the Splunk gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 "
+                         "D4). Create the Secret (key agent-secret) and set it, or remove splunk_search from "
+                         "TOOL_RESEARCH_TOOLS")
+    others = ("SPLUNK_GATEWAY_SECRET", "TOOL_RESEARCH_PIPE_SECRET", "TOOL_RESEARCH_AUDIT_SECRET", "ZOS_READ_SECRET",
+              "ZOS_BRIDGE_TOKEN_SECRET", "ZOS_READ_PIPE_SECRET", "ZOS_READ_AUDIT_SECRET")
+    if secret in [values.get(key, "") for key in others]:
+        raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must differ from SPLUNK_GATEWAY_SECRET, "
+                         "TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the "
+                         "agent's gateway secret has its own Secret, rotation and readers")
+    if not smf:
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SMF30, "
+                         "TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64: the gateway's SMF "
+                         "templates have no default site names (ADR-0017 D3). Set at least one, or remove "
+                         "splunk_search from TOOL_RESEARCH_TOOLS")
+    # The gateway searches only its allowed indexes and refuses to start with an SMF index
+    # outside them (one replica: the Team model's tools would go down with it).
+    try:
+        doc = json.loads(_site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
+        allowed = doc["backend"]["allowed_indexes"]
+    except (ValueError, KeyError, TypeError):
+        allowed = []
+    for source, site_names in smf.items():
+        if not isinstance(allowed, list) or site_names["index"] not in allowed:
+            raise ValueError(f"{TOOL_RESEARCH_SPLUNK_SMF_KEYS[source]} index must be listed in backend.allowed_indexes "
+                             "of SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to start otherwise (ADR-0015 D2); "
+                             "the value is not shown")
+    approved = _approved_roles("SPLUNK_GATEWAY_APPROVED_ROLES", values)
+    signed_in = [role.strip() for key in ("OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
+                 for role in values.get(key, "").split(",") if role.strip()]
+    if any(role not in approved for role in signed_in):
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
+                         "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in SPLUNK_GATEWAY_APPROVED_ROLES, in either "
+                         "gateway auth mode (ADR-0017 D4); role names are not shown. Approve the role after the "
+                         "premise review, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+    return {"secretName": secret, "smf": smf}
 
 
 # The agent's start-up rule for the mode (config.Settings._tool_research_bounds), restated:
@@ -1123,6 +1286,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     that owner first. A name outside the closed list is refused whatever the switch says.
     A listed tool needs the entry's own Secret, whatever the z/OS read's switch says, and
     one audit-tag key: the z/OS read's while reads are on, the entry's own otherwise.
+    splunk_search's guards are the gateway's caller rules (_tool_research_splunk).
     A selection the agent would refuse to start with is refused here, before any change."""
     enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
     pipe_secret = values.get("TOOL_RESEARCH_PIPE_SECRET", "")
@@ -1134,6 +1298,18 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     audit_key = values.get("TOOL_RESEARCH_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
     if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
         raise ValueError("TOOL_RESEARCH_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
+    # splunk_search's inputs are checked and written whenever set; the chart renders them only
+    # while the tool is listed (and refuses the listing until ADR-0017 D6's precondition holds).
+    splunk_secret = values.get("TOOL_RESEARCH_SPLUNK_SECRET", "")
+    paced_check = parse_strict_bool(TOOL_RESEARCH_SPLUNK_PACED_KEY, values.get(TOOL_RESEARCH_SPLUNK_PACED_KEY, ""),
+                                    False)
+    if splunk_secret and (len(splunk_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(splunk_secret) is None):
+        raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must be a DNS-subdomain Secret name")
+    smf: dict[str, dict[str, object]] = {}
+    for source, smf_key in TOOL_RESEARCH_SPLUNK_SMF_KEYS.items():
+        site_names = _smf_site_names(source, values.get(smf_key, ""))
+        if site_names is not None:
+            smf[source] = site_names
     tools = list(dict.fromkeys(_zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))))
     if any(tool not in TOOL_RESEARCH_TOOLS for tool in tools):
         raise ValueError(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOLS)} "
@@ -1177,6 +1353,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
                              "ZOS_READ_ENABLED=false: the docs Pipe tags every tool-research call with a keyed "
                              "audit tag (ADR-0017 D4) and makes no such call without its key. Create the Secret "
                              "and set it, or clear TOOL_RESEARCH_TOOLS")
+    if "splunk_search" in tools:
+        _tool_research_splunk(values, splunk_secret, smf)
+    splunk = {**({"secretName": splunk_secret} if splunk_secret else {}), **({"smf": smf} if smf else {}),
+              **({"pacedCheck": True} if paced_check else {})}
     # The deadline as the agent pod will get it: the operator's key, else the chart default.
     # `request_overrides` keeps its own refusals of a malformed key.
     deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
@@ -1184,14 +1364,24 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     # refused here with its fixed message.
     held = tunables.effective(values)
     rule = {name: float(held[name]) for name in TOOL_RESEARCH_RULE_SETTINGS}
+    # Either deadline of a tool-research turn stays below the route timeout and below
+    # ADR-0017 D6's interim 300 s, whichever is lower; at the default route both are 300.
+    ceiling = min(route_timeout(values), OPERATION_DEADLINE_INTERIM_S)
+    if rule["tool_research_deadline_s"] <= 0 and deadline >= OPERATION_DEADLINE_INTERIM_S:
+        raise ValueError(
+            f"TOOL_RESEARCH_ENABLED=true needs an operation deadline below {OPERATION_DEADLINE_INTERIM_S}: with "
+            "TOOL_RESEARCH_DEADLINE_S unset a tool-research turn runs under REQUEST_DEADLINE_S, and an operation "
+            f"deadline of {OPERATION_DEADLINE_INTERIM_S} s or more waits for the paced slow-model check and its own "
+            "approval (ADR-0017 D6). Set TOOL_RESEARCH_DEADLINE_S, lower REQUEST_DEADLINE_S, or set "
+            "TOOL_RESEARCH_ENABLED=false")
     if not tool_research_starts(deadline, **rule):
         stage, reserve = rule["tool_research_stage_budget_s"], rule["tool_research_answer_reserve_s"]
         needed = tool_research_needed_s(**rule)
         own = rule["tool_research_deadline_s"]
         # The highest deadline either key takes: REQUEST_DEADLINE_S is whole seconds below the
-        # route timeout, and TOOL_RESEARCH_DEADLINE_S ends at the same second. A sum that
+        # ceiling, and TOOL_RESEARCH_DEADLINE_S ends at the same second. A sum that
         # reaches it fits under no deadline, so the refusal names the sum's keys instead.
-        highest = ROUTE_TIMEOUT_SECONDS - 1
+        highest = ceiling - 1
         if needed >= highest:
             raise ValueError(
                 "TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S "
@@ -1214,13 +1404,21 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
             f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed:g}: the agent "
             f"refuses to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
             f"strictly below the request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below "
-            f"{ROUTE_TIMEOUT_SECONDS}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
+            f"{ceiling}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
+    # ADR-0017 D6 and D10 step 5: no Splunk tool before the paced check and an approved
+    # operation deadline above 300 s. D6's interim rule above keeps a tool-research turn's
+    # operation deadline below 300 s whatever ROUTE_TIMEOUT_S is, so until that rule is lifted
+    # the tool cannot be listed.
+    operation_deadline = rule["tool_research_deadline_s"] or deadline
+    if "splunk_search" in tools and not (paced_check and operation_deadline > ROUTE_TIMEOUT_SECONDS):
+        raise ValueError(TOOL_RESEARCH_SPLUNK_D6_REFUSAL)
     # A Secret reference is written only when the operator names one, so a selection
     # without one writes what it did.
     return {
         "enabled": True, "tools": tools,
         **({"pipeSecret": {"secretName": pipe_secret}} if pipe_secret else {}),
         **({"auditKey": {"secretName": audit_secret, "key": audit_key}} if audit_secret else {}),
+        **({"splunk": splunk} if splunk else {}),
     }
 
 
@@ -1266,11 +1464,22 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
     rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
     if not research_mode_starts(deadline, stage, rerank):
         overrun = research_search_overrun_s(rerank)
+        # With ROUTE_TIMEOUT_S set, a sum that no whole-second deadline below the route can
+        # clear names the route instead; unset keeps the text below byte for byte.
+        lowest = math.floor(stage + overrun) + 1
+        route = route_timeout(values)
+        if values.get(ROUTE_TIMEOUT_KEY, "") and lowest >= route:
+            raise ValueError(
+                f"{RESEARCH_MODE_KEY}=true needs ROUTE_TIMEOUT_S of at least {lowest + 1}: the agent refuses to "
+                f"start unless its research stage budget ({stage:g} s) plus the timeouts of one search "
+                f"({overrun:g} s) is strictly below the request deadline (ADR-0013 D4), and the request deadline "
+                "stays below the route timeout. Raise ROUTE_TIMEOUT_S and REQUEST_DEADLINE_S, lower "
+                f"RESEARCH_STAGE_BUDGET_S, or set {RESEARCH_MODE_KEY}=false")
         raise ValueError(
             f"{RESEARCH_MODE_KEY}=true needs REQUEST_DEADLINE_S above {stage + overrun:g}: the agent refuses to "
             f"start unless its research stage budget ({stage:g} s) plus the timeouts of one search ({overrun:g} s) "
             "is strictly below the request deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below "
-            f"{ROUTE_TIMEOUT_SECONDS}. Set REQUEST_DEADLINE_S, or set {RESEARCH_MODE_KEY}=false")
+            f"{route_timeout(values)}. Set REQUEST_DEADLINE_S, or set {RESEARCH_MODE_KEY}=false")
 
 
 def validate_operator_booleans(values: Mapping[str, str]) -> None:
@@ -1481,9 +1690,29 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
     return result
 
 
+def route_timeout(values: Mapping[str, str]) -> int:
+    """The route timeout the chart will render: ROUTE_TIMEOUT_S, else 300. A set key is
+    refused outside its range, and while the tool-research deadline is set at or above it
+    (every accepted value of that key is below 300, so unset needs no check). Errors name
+    the keys, never the supplied text."""
+    raw = values.get(ROUTE_TIMEOUT_KEY, "")
+    if raw == "":
+        return ROUTE_TIMEOUT_SECONDS
+    minimum, maximum = ROUTE_TIMEOUT_RANGE
+    if not re.fullmatch(r"[0-9]{1,10}", raw) or not minimum <= int(raw) <= maximum:
+        raise ValueError(f"{ROUTE_TIMEOUT_KEY} must be an integer from {minimum} to {maximum}")
+    route = int(raw)
+    if float(tunables.effective(values)["tool_research_deadline_s"]) >= route:
+        raise ValueError("TOOL_RESEARCH_DEADLINE_S must be below ROUTE_TIMEOUT_S: a tool-research turn's own "
+                         "deadline must end before the route cut (ADR-0017 D6). Lower TOOL_RESEARCH_DEADLINE_S, "
+                         "or raise ROUTE_TIMEOUT_S")
+    return route
+
+
 def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
     """Explicit request-bound selections as chart values; empty is omitted. A nonzero deadline stays
-    below the route timeout so the agent's 504 fires before the route cut. Errors name the field."""
+    below the route timeout so the agent's 504 fires before the route cut; with the deadline key
+    unset, the chart's deadline must. Errors name the field."""
     result: dict[str, int | float] = {}
     for name, (field, minimum, maximum) in REQUEST_INTEGER_FIELDS.items():
         raw = values.get(name, "")
@@ -1492,9 +1721,14 @@ def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
         if not re.fullmatch(r"[0-9]{1,10}", raw) or not minimum <= int(raw) <= maximum:
             raise ValueError(f"{name} must be an integer from {minimum} to {maximum}")
         result[field] = int(raw)
-    deadline = result.get("requestDeadlineSeconds", 0)
-    if deadline >= ROUTE_TIMEOUT_SECONDS:
-        raise ValueError(f"REQUEST_DEADLINE_S must be 0 or below the {ROUTE_TIMEOUT_SECONDS} s route timeout")
+    route = route_timeout(values)
+    deadline = result.get("requestDeadlineSeconds")
+    if deadline is not None and deadline >= route:
+        raise ValueError(f"REQUEST_DEADLINE_S must be 0 or below the {route} s route timeout")
+    if deadline is None and route <= REQUEST_DEADLINE_DEFAULT_S:
+        raise ValueError(f"ROUTE_TIMEOUT_S must be above {REQUEST_DEADLINE_DEFAULT_S} while REQUEST_DEADLINE_S is "
+                         f"unset: the agent gets the chart's {REQUEST_DEADLINE_DEFAULT_S} s request deadline, which "
+                         "must end before the route cut. Raise ROUTE_TIMEOUT_S, or set REQUEST_DEADLINE_S below it")
     body = {**REQUEST_BODY_DEFAULTS, **{k: v for k, v in result.items() if k in REQUEST_BODY_DEFAULTS}}
     if body["requestBodyBudgetBytes"] < body["requestMaxBodyBytes"]:
         raise ValueError("REQUEST_BODY_BUDGET_BYTES must be at least REQUEST_MAX_BODY_BYTES")
@@ -1503,6 +1737,12 @@ def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
         if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3})?", raw) or float(raw) > 300:
             raise ValueError(f"{REQUEST_WAIT_KEY} must be a number from 0 to 300")
         result["requestQueueWaitSeconds"] = float(raw) if "." in raw else int(raw)
+    # A body waiting for budget bytes outside /v1/chat* waits the full queue wait, not
+    # capped by the deadline, before its fixed 503: the route must not cut it first.
+    if result.get("requestQueueWaitSeconds", REQUEST_QUEUE_WAIT_DEFAULT_S) > route:
+        raise ValueError(f"{REQUEST_WAIT_KEY} must not be above ROUTE_TIMEOUT_S: a request waiting for body "
+                         "bytes waits that long before its 503, which must come before the route cut. Lower "
+                         f"{REQUEST_WAIT_KEY}, or raise ROUTE_TIMEOUT_S")
     return result
 
 

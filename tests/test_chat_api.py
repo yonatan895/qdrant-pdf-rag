@@ -2538,6 +2538,78 @@ def test_tool_research_follow_up_in_a_marked_chat_stays_unrecorded(tools):
     assert final["feedback_suppressed"] is True and tools.feedback.records == []
 
 
+@pytest.fixture
+def splunking(tools, monkeypatch, tmp_path):
+    """The `tools` client with the Splunk search listed beside `dataset_read`: the agent's own
+    gateway client is the real Splunk gateway app (in process) over the fake Splunk MCP Server,
+    with the gateway suite's synthetic site names; `splunk` is that fake."""
+    import asyncio
+
+    import httpx2
+
+    from mainframe_rag.agent import splunk_tool
+    from mainframe_rag.agent.splunk_gateway import SplunkGateway
+    from mainframe_rag.gateways import splunk as splunk_gw
+    from tests.fake_splunk_mcp import FakeSplunkMcp
+    from tests.test_gateway_splunk import AGENT_SECRET, _agent_env
+
+    fake = FakeSplunkMcp()
+    gateway = splunk_gw.build_gateway(_agent_env(tmp_path), transport=fake.transport())
+    client = SplunkGateway("http://gw", AGENT_SECRET, transport=httpx2.ASGITransport(app=gateway.app))
+    offers = splunk_tool.offers_from_registered(asyncio.run(client.list_tools()))
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read,splunk_search")
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "splunk_search"))
+    monkeypatch.setattr(app_mod, "splunk_gateway", client)
+    monkeypatch.setattr(app_mod, "splunk_offers", offers)
+    tools.splunk = fake
+    return tools
+
+
+def test_tool_research_searches_splunk_through_its_gateway_as_an_untrusted_observation(splunking, caplog):
+    """ADR-0017 D4, D5, D7: the planner names a template and its parameters; the agent calls the
+    gateway as its own caller with the turn's tag, which the search's attribution carries. The
+    rows reach the answer prompt framed as untrusted data under the Splunk protocol, the ledger
+    states the window and acquisition time, the turn is never recorded and the audit line names
+    the template, never a parameter or a row."""
+    import logging
+
+    from mainframe_rag.agent.live_state import SYSTEM_PROMPT_ZOS_EXTENSION
+    from mainframe_rag.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION
+
+    splunking.plan(json.dumps({"tool": "splunk_search", "args": {
+        "template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}}), '{"done": true}')
+    with caplog.at_level(logging.DEBUG):
+        text, final = _ask(splunking, "What is IEA500I?", True, tool_research=True)
+    (query,) = splunking.splunk.queries
+    assert 'F_JOB="PAYJOB1"' in query and f"sub_hash={_PIPE_TAG[:16]} " in query
+    (observation,) = final["observations"]
+    acquired = observation["acquired_at"]
+    assert observation == {
+        "source": "splunk", "tool": "splunk_search", "target": "job-steps job=PAYJOB1 days=3",
+        "acquired_at": acquired, "observed_at": None, "outcome": "complete", "code": None,
+        "truncated": False, "bytes": observation["bytes"], "window_days": 3, "rows": 2,
+        "rows_received": 2}
+    assert text.startswith(
+        f"{_TOOL_HEADER}\n1. [Splunk observation] job-steps job=PAYJOB1 days=3: searched Splunk over "
+        f"the last 3 days, acquired_at {acquired}, outcome: complete (rows: 2).\n\nFollow the")
+    assert "zos_observation" not in final and final["feedback_suppressed"] is True
+    assert splunking.feedback.records == []
+    system, user = _final_prompt(splunking, True)[0].content, _final_prompt(splunking, True)[-1].content
+    assert system.endswith(SYSTEM_PROMPT_SPLUNK_EXTENSION) and SYSTEM_PROMPT_ZOS_EXTENSION not in system
+    framed = user.index("--- BEGIN UNTRUSTED SPLUNK OBSERVATION (tool=splunk_search template=job-steps) ---\n{")
+    assert framed < user.index("--- END UNTRUSTED SPLUNK OBSERVATION ---") < user.index("Question:")
+    audits = [{k: v for k, v in a.items() if k != "request_id"} for a in _tool_audits(caplog)]
+    assert audits == [{"action": "live_fetch", "route": "live", "tools": ["splunk_search"],
+                       "targets": ["job-steps"], "bytes": observation["bytes"], "degraded": None,
+                       "audit_tag": _PIPE_TAG, "step": 1, "source": "splunk"}]
+    assert "PAYJOB1" not in caplog.text and "web-00" not in caplog.text
+    # A follow-up in that chat stays unrecorded too, with no z/OS notice: it read no z/OS text.
+    history = [{"role": "user", "content": "What is IEA500I?"}, {"role": "assistant", "content": text}]
+    second, final = _ask(splunking, "And what else?", True, history=history)
+    assert final["feedback_suppressed"] is True and splunking.feedback.records == []
+    assert not second.startswith("[z/OS observation]")
+
+
 def test_tool_research_catalogue_is_fixed_at_start_from_the_bridges_own_tool_list(tools, monkeypatch):
     """ADR-0017 D3: registered tools intersected with the operator's list; a mismatch or an
     unreadable list fails closed and the mode is refused."""
