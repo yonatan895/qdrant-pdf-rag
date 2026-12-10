@@ -3049,6 +3049,7 @@ SERVING_ENTRY_MODULES = (
     "mainframe_rag.mcp.site_probe",
     "mainframe_rag.ops.__main__",
     "mainframe_rag.ops.cli",
+    "mainframe_rag.eval.tool_qualification",
 )
 PDF_SCOPE_ENTRY_MODULES = (
     "mainframe_rag.ingest.run_ingest",
