@@ -750,8 +750,8 @@ class FaultingAliasQdrant(AliasQdrant):
 
 
 class StoredChunksFake:
-    """Async read-only double of stored points: `retrieve` with a payload projection, and `scroll`
-    with the pinned server's semantics (exact or inclusive-range `must`, integer-UUID order,
+    """Async read-only double of stored points: `retrieve` with a payload projection, `count`, and
+    `scroll` with the pinned server's semantics (exact or inclusive-range `must`, integer-UUID order,
     `limit`, `next_page_offset`). Calls are recorded; `before(op)` runs before each answer."""
 
     def __init__(self, payloads: dict[str, dict], before=None):
@@ -788,6 +788,12 @@ class StoredChunksFake:
         return [SimpleNamespace(id=i, payload=self._project(self.payloads[i], with_payload),
                                 vector=None)
                 for i in ids if i in self.payloads]
+
+    async def count(self, name, *, count_filter=None, exact=True):
+        self.calls.append({"op": "count", "collection": name, "filter": count_filter})
+        if self.before is not None:
+            await self.before("count")
+        return SimpleNamespace(count=sum(1 for p in self.payloads.values() if self._matches(p, count_filter)))
 
     async def scroll(self, name, *, scroll_filter=None, limit=10, with_payload=True, offset=None):
         self.calls.append({"op": "scroll", "collection": name, "filter": scroll_filter,

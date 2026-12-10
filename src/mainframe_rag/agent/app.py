@@ -2738,7 +2738,7 @@ async def _answer_response(req, response, is_stream, owner):
             found = await retrieve_for_answer(
                 SearchPlan("literal", derive_retrieval_query(req.query, bound)),
                 AnswerCoreInput(query=req.query, product=req.product, version=req.version),
-                deps, root_span,
+                deps, root_span, deadline_left=owner.remaining,
             )
             hits, kind, timings = found.hits, found.kind, found.timings
     except Exception as exc:
@@ -2756,6 +2756,7 @@ async def _answer_response(req, response, is_stream, owner):
         query_kind=kind,
         timings=timings,
         identifier_lookups=found.identifier_lookups,
+        read_whole=found.read_whole,
     )
     await _attach_zos_observation(owner, core_input, req.query)
 
@@ -3132,7 +3133,8 @@ async def _prepare_chat_remote(
         with use_span(owner.span, end_on_exit=False):
             plan = await plan_search(search_input, deps, parent_span=owner.span)
             found = await retrieve_for_answer(
-                plan, search_input, deps, owner.span, on_step=on_step
+                plan, search_input, deps, owner.span, on_step=on_step,
+                deadline_left=owner.remaining,
             )
     except Exception as exc:
         raise _retrieval_failed(owner, owner.endpoint, f"{owner.endpoint}_retrieval", exc) from exc
@@ -3142,6 +3144,7 @@ async def _prepare_chat_remote(
     core_input.timings = found.timings
     core_input.search_query = plan.search_text
     core_input.identifier_lookups = found.identifier_lookups
+    core_input.read_whole = found.read_whole
     if found.research_searches is not None:
         owner.request.state.research_searches = found.research_searches
     if tool_research:

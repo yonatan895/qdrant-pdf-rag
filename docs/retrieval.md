@@ -95,6 +95,12 @@ and at most one page designation, and the format stays
 `"{doc_id} {title}, {heading}, p. {page}"`. `doc_id` itself is identity and
 is not rewritten.
 
+The answer path's stages after retrieval (candidate selection, neighbour expansion and
+[read whole](agent.md#read-whole)) change neither the ranking nor `/v1/search`: they choose
+among, or add stored chunks beside, the hits this section returns. Read whole adds no point
+and no index; it reads the chunks of a text document or library member a hit is from,
+filtered on the indexed `source_rev`.
+
 <a id="prefetch-filters"></a>
 ## 2. Prefetch and filters
 

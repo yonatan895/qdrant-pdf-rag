@@ -3047,6 +3047,7 @@ SERVING_ENTRY_MODULES = (
     "mainframe_rag.mcp.__main__",
     "mainframe_rag.mcp.knowledge",
     "mainframe_rag.mcp.site_probe",
+    "mainframe_rag.eval.read_whole_probe",
     "mainframe_rag.ops.__main__",
     "mainframe_rag.ops.cli",
     "mainframe_rag.eval.tool_qualification",

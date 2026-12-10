@@ -6,13 +6,14 @@ vLLM embeddings, LLM_MODEL_REASONING before /v1/answer. EMBED_MODE=hash is CI/de
 
 import contextlib
 import os
+import re
 from pathlib import Path
 from typing import Literal, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx2
 from opentelemetry import propagate
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from mainframe_rag.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
@@ -136,6 +137,36 @@ def new_http_client(timeout: float, connect_retries: int) -> httpx2.Client:
         timeout=timeout,
         transport=httpx2.HTTPTransport(retries=connect_retries),
     )
+
+
+
+# The names the read-whole stage takes (docs/agent.md#read-whole), restated by
+# scripts/airgap/tunables.py. A document id is letters and digits joined by single - _ or .
+# (a text document's or converted library's file stem); a member is a PDS member name. A
+# library is named by its document id; a companion is a text document's id or LIBRARY(MEMBER).
+READ_WHOLE_DOC_ID = r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*"
+# Characters of one document id in the name keys, checked per name: the chart's pattern
+# engine refuses nested repeats whose maximum counts multiply past 1000 (128 x 64 would).
+READ_WHOLE_DOC_ID_MAX_CHARS = 128
+READ_WHOLE_MEMBER = r"[A-Z@#$][A-Z0-9@#$]{0,7}"
+READ_WHOLE_MAX_LIBRARIES = 64
+READ_WHOLE_MAX_COMPANIONS = 16
+
+
+def read_whole_names_pattern(name: str, most: int) -> str:
+    """One to `most` comma-separated names, each matching `name`."""
+    return f"(?:{name})(?:,(?:{name})){{0,{most - 1}}}"
+
+
+READ_WHOLE_NAME_RULES: dict[str, tuple[re.Pattern[str], int]] = {
+    "read_whole_libraries": (
+        re.compile(read_whole_names_pattern(READ_WHOLE_DOC_ID, READ_WHOLE_MAX_LIBRARIES)),
+        READ_WHOLE_MAX_LIBRARIES),
+    "read_whole_companions": (
+        re.compile(read_whole_names_pattern(
+            rf"{READ_WHOLE_DOC_ID}(?:\({READ_WHOLE_MEMBER}\))?", READ_WHOLE_MAX_COMPANIONS)),
+        READ_WHOLE_MAX_COMPANIONS),
+}
 
 
 class Settings(BaseSettings):
@@ -286,6 +317,19 @@ class Settings(BaseSettings):
     identifier_lookups_concurrency: int = Field(default=4, ge=1, le=16)
     identifier_lookups_budget_s: float = Field(default=10.0, gt=0.0, le=60.0, allow_inf_nan=False)
     identifier_lookups_packed_excerpts: int = Field(default=32, ge=1, le=64)
+    # Read whole (docs/agent.md#read-whole): after expansion, each text document or library
+    # member a hit is from is packed whole, by document rank, while _token_budget lasts; at
+    # most _max_documents of them, each of at most _max_chunks chunks fetched _page_size at a
+    # time, the stage within _budget_s. _libraries names the converted libraries (doc ids);
+    # _companions names what is read with any member read whole. Off: no read, no line.
+    read_whole_enabled: bool = False
+    read_whole_token_budget: int = Field(default=65536, ge=1024, le=786432)
+    read_whole_max_documents: int = Field(default=4, ge=1, le=16)
+    read_whole_max_chunks: int = Field(default=256, ge=1, le=1024)
+    read_whole_page_size: int = Field(default=64, ge=8, le=256)
+    read_whole_budget_s: float = Field(default=10.0, gt=0.0, le=60.0, allow_inf_nan=False)
+    read_whole_libraries: str = ""
+    read_whole_companions: str = ""
     # Bounded follow-up search loop (ADR-0013); off refuses the field with 422. Enabling
     # needs request_deadline_s > stage budget + one search overrun.
     research_mode_enabled: bool = False
@@ -627,6 +671,16 @@ class Settings(BaseSettings):
             return None
         efforts = self.reasoning_efforts()
         return efforts[0] if depth == "quick" else efforts[-1]
+
+    @field_validator("read_whole_libraries", "read_whole_companions")
+    @classmethod
+    def _read_whole_names(cls, value: str, info: ValidationInfo) -> str:
+        """Empty, or the comma-separated names its grammar takes (READ_WHOLE_NAME_RULES)."""
+        pattern, _ = READ_WHOLE_NAME_RULES[str(info.field_name)]
+        if value and (not pattern.fullmatch(value) or any(
+                len(name.partition("(")[0]) > READ_WHOLE_DOC_ID_MAX_CHARS for name in value.split(","))):
+            raise ValueError(f"{str(info.field_name).upper()} is not a list of names it takes")
+        return value
 
     @field_validator("ingest_alias_publish")
     @classmethod

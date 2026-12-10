@@ -2959,6 +2959,96 @@ line is only as good as the header: run the book check before ingest
 ([install and ops](install_and_ops.md), "The site book check"). Going back:
 remove the line and re-run `airgap:deploy`.
 
+<a id="read-whole"></a>
+**Read whole.** Off by default. Eight optional `airgap.env` keys, all [site
+tunables](#site-tunables) of the agent. Unset (the default) renders no variable: manifests,
+release values, the output of validate and deploy, and every answer are unchanged.
+- **What it does.** With `READ_WHOLE_ENABLED=true`, an answer whose hits come from a text
+  document (a migrated Markdown or plain-text procedure) or from a member of a converted
+  library packs every chunk of that document or member, in document order, instead of the
+  hit and its near neighbours, and opens with a line such as `Documents read whole: 1 of 3;
+  too long: 1; not read in time: 0; not found or incomplete: 1.`
+  ([agent contract](agent.md#read-whole)). A document counts as read whole only when the
+  store's count of its chunks equals what was fetched and every section's chunk numbers run
+  unbroken (each occurrence of a repeated heading starts again at 0, as ingest writes it). A
+  Markdown file whose title is followed directly by a heading with no text and then by one of
+  the same or a higher level is not read whole: the agent contract says why. Manual sections are not read whole. Nothing changes at ingest; the stage needs no
+  re-embed, but text documents are recognised only in a generation built by a release with
+  text-document ingest (an older one offers library members only).
+- **The keys, with their ranges and why the ceilings are there.**
+  - `READ_WHOLE_TOKEN_BUDGET` (1024 to 786432, default 65536): prompt tokens all documents read
+    whole may take, by the packer's estimate. The ceiling is three quarters of the largest
+    window the answer path accepts (1,048,576), so the question, the other excerpts, the
+    history and the output reserves keep room; set it below the site's own
+    `LLM_MAX_MODEL_LEN` less those reserves, or the prompt's trim cuts the documents again
+    (the line then counts them as too long).
+  - `READ_WHOLE_MAX_DOCUMENTS` (1 to 16, default 4): documents among an answer's hits it tries,
+    companions apart; the rest count as too long and are never read (their length is not
+    measured). Each tried document is
+    counted and then fetched only when its count is within `READ_WHOLE_MAX_CHUNKS`, so this
+    bounds the store's load per answer; 16 documents at the chunk ceiling would be far past
+    any window.
+  - `READ_WHOLE_MAX_CHUNKS` (1 to 1024, default 256): chunks of one document; a longer one is
+    packed as before. 1024 chunks of about 1,000 tokens fill the largest window, and the
+    order proof reads at most 1,024 chunks per section.
+  - `READ_WHOLE_PAGE_SIZE` (8 to 256, default 64): points per Qdrant read. 256 points of
+    stored text are about 1 MB in one response; smaller pages mean more round trips.
+  - `READ_WHOLE_BUDGET_S` (1 to 60, default 10): seconds the stage may take before the
+    answer starts (latency the user waits through); see the arithmetic below.
+  - `READ_WHOLE_LIBRARIES` (up to 64 document ids, comma-separated): the `--name` values of
+    libraries converted with `text_to_pdf library` (each id at most 128 characters).
+    Nothing stored marks a converted library, so a library not listed is read as a manual (not
+    whole); a manual listed here is read by top-level section.
+  - `READ_WHOLE_COMPANIONS` (up to 16 names, comma-separated; `DOC_ID` for a text document,
+    `LIBRARY(MEMBER)` for a member, for example the members that define system symbols):
+    read after the hits' own documents when an answer read a member whole, from the budget left,
+    each once; one already read with a hit is not read or counted again. Unset: none.
+- **Store requests per answer, worst case.** One identity read, then for each document tried
+  (at most `READ_WHOLE_MAX_DOCUMENTS` among the hits plus one per companion) one count and at
+  most `ceil((READ_WHOLE_MAX_CHUNKS + 1) / READ_WHOLE_PAGE_SIZE)` scrolls: `1 + (D + C) x (1 +
+  ceil((K + 1) / P))`. At the defaults with no companions that is 1 + 4 x (1 + 5) = 25; at
+  every ceiling (16 documents, 16 companions, 1024 chunks, pages of 8) 1 + 32 x 130 = 4161, and
+  `READ_WHOLE_BUDGET_S` ends the stage first. Each fetched document holds at most
+  `READ_WHOLE_MAX_CHUNKS + 1` payloads.
+- **Time, against the request deadline.** The stage starts after retrieval, selection,
+  identifier lookups and expansion, at `t` seconds into the request, and ends by
+  `t + min(READ_WHOLE_BUDGET_S, (REQUEST_DEADLINE_S - t) / 2)`: the prompt build and the model
+  keep at least half of what was left, and at least `REQUEST_DEADLINE_S - t - 60` s at the
+  ceiling. At the chart's 270 s (under the 300 s route), with the default 10 s and a `t` of a
+  few seconds, the answer keeps about 250 s, and the stage can never run past the deadline.
+  With no request deadline set (`REQUEST_DEADLINE_S` unset or 0), `READ_WHOLE_BUDGET_S` alone
+  bounds the stage. The order proof is linear in a document's chunks (about 4 ms for 1,024 on
+  the build host), so the bound holds. What the stage cannot shorten is the model's own
+  reading of a longer prompt, which the probe below measures. A slow model still ends in
+  `deadline_exceeded` as before.
+- **What this host could not show.** Answer quality, and the time to the first token, with a
+  prompt of several hundred thousand tokens on the site model; and Qdrant's own speed on the
+  unindexed `heading_path` filter inside one `source_rev` (the local store has no index
+  behaviour to measure). The tests prove the packing, the order, the bounds and the line on
+  generated documents with a scripted model.
+- **The site probe (one document, read-only).** In the agent pod:
+  `python -m mainframe_rag.eval.read_whole_probe --document <doc id> [--member <MEMBER>]`;
+  from the operator host, `DOCUMENT=<doc id> [MEMBER=<MEMBER>] sh scripts/airgap/read_whole_probe.sh`
+  runs that once through `exec` (a Task entry is pending). It reads the serving generation with the pod's read-only key,
+  reads that one document (or member) whole with the pod's other `READ_WHOLE_*` values, asks
+  one fixed question and prints one JSON line: `chunks_stored` (the store's count),
+  `chunks_packed` and `read_whole` (of the named document or member alone),
+  `companions_read` and `companion_chunks` (what the pod's `READ_WHOLE_COMPANIONS` brought,
+  reported apart), `prompt_tokens`, `stage_ms`, `first_token_ms`, `total_ms`, `finish`, and
+  12-hex digests of the document name, the release (`IMAGE_SHA`) and the model id; then a
+  summary line. No question, answer or document text. Exit 0 when read whole and finished
+  `stop`, 1 otherwise, 2 for a refused name, 3 for a probe error.
+- **Trying it at a site.** The probe reads the pod's own `READ_WHOLE_*` values (only the
+  switch is forced on), and with the switch off no answer reads them. So first set the
+  budget, chunk ceiling and library list with `READ_WHOLE_ENABLED` unset, run
+  `airgap:validate` (it names them as measured keys away from their default) and
+  `airgap:deploy`: answers do not change. Then probe one long procedure, and only then set
+  `READ_WHOLE_ENABLED=true`, deploy again and ask questions whose answer sits far apart in
+  one procedure. Turning it on by default is a later decision, made
+  on site measurements of the probe and of answers.
+- **What to watch.** Spans carry `rag.read_whole_*` counts; `evidence_omitted` counts
+  excerpts the prompt trimmed. **Going back.** Remove the lines and re-run `airgap:deploy`.
+
 <a id="owui-tool-research"></a>
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured.
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode

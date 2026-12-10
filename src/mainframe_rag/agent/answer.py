@@ -895,6 +895,12 @@ def _priced_header(index: int, hit: SearchHit) -> str:
     return f"{EXCERPT_OPEN}\n{_excerpt_header(index, hit)}\n{EXCERPT_CLOSE}"
 
 
+def priced_excerpt_tokens(hit: SearchHit) -> int:
+    """The packer's estimate (`_plan_packed_excerpts`) of one whole excerpt: its framed
+    header and its whole stripped text, at a one-digit label."""
+    return estimate_tokens(f"{_priced_header(1, hit)}\n{hit.text.strip()}")
+
+
 def _compose_body(source: str, start: int, end: int) -> str:
     """Exact shipped text for source[start:end] with leading/truncation markers; the one rule
     producers and the verifier share, so recorded offsets reconstruct it."""
@@ -956,10 +962,10 @@ def supplied_evidence_max_chars(hit_limit: int) -> int:
 
 def _projection_hit_count(settings: Settings, offered: int) -> int:
     """`answer_hit_limit`, or the larger count offered to packing while a stage that appends
-    hits is on (neighbour expansion, research mode, tool research: one rule for the three), so
-    appended hits the prompt carried are not clipped from the response."""
+    hits is on (neighbour expansion, research mode, tool research, read whole: one rule for
+    the four), so appended hits the prompt carried are not clipped from the response."""
     if (settings.answer_expand_enabled or settings.research_mode_enabled
-            or settings.tool_research_enabled):
+            or settings.tool_research_enabled or settings.read_whole_enabled):
         return max(settings.answer_hit_limit, offered)
     return settings.answer_hit_limit
 
