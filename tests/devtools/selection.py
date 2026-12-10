@@ -185,7 +185,9 @@ class _Module:
                     if isinstance(child, ast.AST):
                         nodes.append((child, node))
                         stack.append(child)
-        assigned, imports, which = [], [], set()
+        assigned: list[tuple[str, ast.AST]] = []
+        imports: list[ast.ImportFrom] = []
+        which: set[str] = set()
         params = {node.arg for node, _ in nodes if isinstance(node, ast.arg)}
         for node, _ in nodes:
             if isinstance(node, ast.Assign) and len(node.targets) == 1 \
@@ -213,7 +215,7 @@ def _environment(module: _Module, imported: dict[str, str]) -> dict[str, str]:
         for name, value in assigned:
             values[name].add(paths.ev(value))
         new = {n: p for n, p in imported.items() if n not in values}
-        new.update({n: next(iter(v)) for n, v in values.items() if len(v) == 1 and None not in v})
+        new.update({n: p for n, v in values.items() if len(v) == 1 for p in v if p is not None})
         new = {n: p for n, p in new.items() if n not in module.params}
         if new == env:
             break
@@ -272,8 +274,8 @@ def _scans(node: ast.Call, paths: _Paths, owner: str) -> set[Reference]:
         if base is not None:
             found.add(Reference(owner, base, '*', True))
     else:
-        for base, pattern in _scan_of_git(node, paths):
-            found.add(Reference(owner, base, pattern, True))
+        for git_base, git_pattern in _scan_of_git(node, paths):
+            found.add(Reference(owner, git_base, git_pattern, True))
     return found
 
 
@@ -316,7 +318,7 @@ def tree_dirs(root: Path) -> frozenset[str]:
         if listed.returncode == 0 else []
     if not files:
         files = [p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()]
-    dirs = set()
+    dirs: set[str] = set()
     for f in files:
         parts = f.split('/')[:-1]
         dirs.update('/'.join(parts[:i]) for i in range(1, len(parts) + 1))
@@ -386,7 +388,7 @@ def words_of(path: str) -> list[str]:
 
 def _candidates(literal: str) -> set[str]:
     """Every substring a word could match at local_selection's word boundaries."""
-    found = set()
+    found: set[str] = set()
     for run in _RUN.finditer(literal):
         text = run.group()
         starts = [0] + [i + 1 for i, c in enumerate(text) if c == '/']
@@ -423,9 +425,10 @@ def build_index(root: Path = ROOT, graph: ls.Graph | None = None,
         for module, mod in modules.items():
             imported = {}
             for node in mod.imports:
-                for alias in node.names if node.module in envs else ():
-                    if alias.name in envs[node.module]:
-                        imported[alias.asname or alias.name] = envs[node.module][alias.name]
+                source = envs.get(node.module or '', {})
+                for alias in node.names:
+                    if alias.name in source:
+                        imported[alias.asname or alias.name] = source[alias.name]
             envs[module] = _environment(mod, imported)
     refs = set()
     for module, mod in modules.items():

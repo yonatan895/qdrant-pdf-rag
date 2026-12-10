@@ -182,7 +182,7 @@ def forward_files(graph: ls.Graph, test: str) -> set[str]:
     module = ls.module_name(test)
     seen, stack = {module}, [module]
     while stack:
-        for target in imports.get(stack.pop(), ()):
+        for target in imports.get(stack.pop() or '', ()):
             if target not in seen:
                 seen.add(target)
                 stack.append(target)
@@ -196,7 +196,8 @@ class Trees:
     """
 
     def __init__(self, work: Path):
-        self.work, self.cache = work, {}
+        self.work = work
+        self.cache: dict[str, tuple[sel.Index, float]] = {}
 
     def index(self, sha: str) -> tuple[sel.Index, float]:
         if sha not in self.cache:
@@ -284,23 +285,26 @@ def replay_pair(sha: str, base: str, test: str, trees: Trees,
     order = [r.test for r in result.ranked]
     position = order.index(test) if test in order else None
     seconds = [r.seconds * factor for r in result.ranked]
-    row = {'sha': sha[:12], 'base': base[:12], 'test': test, 'changed': len(changed),
-           'tier': result.selection.tier, 'rank': result.ranked[position].rank
-           if position is not None else None,
+    rank = result.ranked[position].rank if position is not None else None
+    budgets: dict[str, dict] = {}
+    classes: dict[str, dict] = {}
+    row: dict = {'sha': sha[:12], 'base': base[:12], 'test': test, 'changed': len(changed),
+           'tier': result.selection.tier, 'rank': rank,
            'stock': test in result.selection.tests, 'by_references': test in result.added_by_references,
            'at_min': round(sum(seconds[:position + 1]) / 60, 2) if position is not None else None,
-           'build_s': round(build_s, 2), 'select_s': result.select_s, 'budgets': {}, 'classes': {}}
+           'build_s': round(build_s, 2), 'select_s': result.select_s, 'budgets': budgets,
+           'classes': classes}
     for name, budget in BUDGETS.items():
         n = sel.cut(result.ranked, budget, factor)
-        row['budgets'][name] = {'caught': position is not None and position < n,
+        budgets[name] = {'caught': position is not None and position < n,
                                 'min': round(sum(seconds[:n]) / 60, 2)}
     for upto in 'ABCDE':
         items = [s for r, s in zip(result.ranked, seconds, strict=True) if r.rank <= upto]
-        row['classes'][upto] = {'caught': row['rank'] is not None and row['rank'] <= upto,
+        classes[upto] = {'caught': rank is not None and rank <= upto,
                                 'min': round(sum(items) / 60, 2)}
     stock_items = [s for r, s in zip(result.ranked, seconds, strict=True)
                    if r.test in result.selection.tests]
-    row['classes']['stock'] = {'caught': row['stock'], 'min': round(sum(stock_items) / 60, 2)}
+    classes['stock'] = {'caught': row['stock'], 'min': round(sum(stock_items) / 60, 2)}
     return row
 
 
@@ -317,7 +321,7 @@ def summarise(pairs: list[dict]) -> dict:
 
 def report(rows: list[dict], pairs: list[dict], interactions: list[dict], summary: dict,
            strict: dict, factor: float) -> str:
-    causes = defaultdict(int)
+    causes: dict[str, int] = defaultdict(int)
     for row in rows:
         causes[row['cause']] += 1
     stamp = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())
@@ -388,7 +392,8 @@ def main(argv: list[str] | None = None) -> int:
         when = int(git('show', '-s', '--format=%ct', sha) or 0)
         if key not in first or when < first[key]['when']:
             first[key] = {'sha': sha, 'when': when}
-    pairs, interactions = [], []
+    pairs: list[dict] = []
+    interactions: list[dict] = []
     for (branch, test), found in sorted(first.items()):
         pair = replay_pair(found['sha'], base_of(found['sha'], main_line), test, trees, recorded,
                            args.host_factor)
