@@ -1105,20 +1105,22 @@ async def _phrase_prefetch(
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
     timeout_s: float | None = None,
+    payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
 ) -> list[tuple[list[models.ScoredPoint], list[models.ScoredPoint]]] | None:
     """The dotted-name key's own prefetch: per leg, one batched dense + BM25 query under the
     query's filter AND the name phrase (docs/retrieval.md section 7c). None when the server
     errors, refuses it (a generation without the phrase index, say) or takes longer than
     `timeout_s` (RETRIEVE_NAME_PHRASE_TIMEOUT_MS): the search then runs as with the key off,
     and a text-free warning names only the error type. Tried once per search, never
-    retried."""
+    retried. It asks for the same payload as the ordinary request: a phrase hit replaces the
+    ordinary copy of its chunk, so it must carry what that copy would (the currency fields)."""
     named = phrase_flt if flt is None else models.Filter(must=[flt, phrase_flt])
 
     async def one_leg(
         dense_vec: list[float], sparse_idx: list[int], sparse_val: list[float]
     ) -> tuple[list[models.ScoredPoint], list[models.ScoredPoint]]:
         dense_req, sparse_req = _build_prefetch_requests(
-            dense_vec, sparse_idx, sparse_val, named, prefetch_limit, dense_params
+            dense_vec, sparse_idx, sparse_val, named, prefetch_limit, dense_params, payload_fields
         )
         responses = await client.query_batch_points(collection, requests=[dense_req, sparse_req])
         return responses[0].points, responses[1].points
@@ -1247,6 +1249,7 @@ async def async_search(
                         client, collection, leg_vecs, flt, phrase_flt, prefetch_limit,
                         _dense_search_params(settings),
                         settings.retrieve_name_phrase_timeout_ms / 1000 if settings else None,
+                        retrieve_payload_fields(settings),
                     )
                 )
                 try:

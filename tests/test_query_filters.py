@@ -1445,6 +1445,19 @@ def test_a_named_data_set_puts_the_chunk_that_holds_it_first(question, enabled, 
     assert hits[0].chunk_id == first
 
 
+def test_a_phrase_hit_carries_the_stored_header_the_currency_line_reads():
+    """The name-phrase request asks for the same payload as the ordinary one: the chunk the
+    phrase finds replaces its ordinary copy, so without the header fields the currency line
+    would silently leave that chunk's document out."""
+    client, embedder = _word_collection(_JCL, {2: [1.0, 0.0], 1: [0.6, 0.8]})
+    header = {"header_version": "3", "header_owner": "Ops", "header_status": "current"}
+    client.set_payload("c", payload=header, points=[1])
+    hits, _, _ = search(client, embedder, "c", "which job reads prod.pay.master", limit=3,
+                        settings=_settings(retrieve_name_phrase_enabled=True,
+                                           answer_currency_line_enabled=True))
+    assert hits[0].chunk_id == "1" and hits[0].stored_header() == header
+
+
 def test_a_name_written_with_a_member_keeps_the_member_chunk():
     """NAME(MEMBER) is left to the identifier lane: a member's own text does not name its
     library, so a phrase on the library would drop it for a manual chunk that names both."""
