@@ -519,7 +519,7 @@ async def run_tool_research(
             parent_span.set_attributes(ledger.span_attributes())
         return ledger
 
-    if any(screen_query(text) == "trap" for text in searched):
+    if any(screen_query(text, settings=settings) == "trap" for text in searched):
         return _finish("trap_query")
     if not hits:
         return _finish("no_hits")

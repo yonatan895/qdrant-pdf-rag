@@ -127,12 +127,12 @@ def neutralize_observation_markers(text: str) -> str:
     return _OBS_BOUNDARY_RE.sub("[neutralized-observation-marker]", text)
 
 
-def classify_live_need(query: str) -> str:
+def classify_live_need(query: str, *, settings: Settings | None = None) -> str:
     """Route manual/live/hybrid; unknown phrasing and traps stay manual.
 
     Only job/dataset/USS/spool/JES signals or _LIVE_NOUNS phrases imply live.
     """
-    if screen_query(query) == "trap":
+    if screen_query(query, settings=settings) == "trap":
         return "manual"
     lowered = query.lower()
     has_job = bool(_JOB_ID_RE.search(query))
@@ -636,10 +636,10 @@ def cut_short_read(target: str) -> ZosObservation:
     return ZosObservation(target=target, outcome="unavailable", code="timeout")
 
 
-def docs_question_target(question: str) -> str | None:
+def docs_question_target(question: str, *, settings: Settings | None = None) -> str | None:
     """The dataset `observe_docs_question` would read for `question`; None when it would
     make no bridge call (no dataset named, a refused name, or a trap)."""
-    if screen_query(question) == "trap":
+    if screen_query(question, settings=settings) == "trap":
         return None
     return _docs_target(question)[0]
 
@@ -691,10 +691,10 @@ def observe_docs_question(
 
     `question` must be the user's own latest message, never derived or model text.
     """
-    if screen_query(question) == "trap":
+    if screen_query(question, settings=settings) == "trap":
         return None
     target, refused = _docs_target(question)
-    route = "hybrid" if classify_live_need(question) == "hybrid" else "live"
+    route = "hybrid" if classify_live_need(question, settings=settings) == "hybrid" else "live"
     if refused is not None:
         # The refused token is user text: shown only if short printable ASCII, never logged.
         _audit(request_id, route, [], 0, "invalid_request", audit_tag=audit_tag,

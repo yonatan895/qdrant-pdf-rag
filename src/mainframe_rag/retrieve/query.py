@@ -667,11 +667,13 @@ def _reranker_config_key(settings: Settings) -> tuple[object, ...]:
     )
 
 
-def _rerank_bypass_reason(query: str, has_identifiers: bool) -> str | None:
+def _rerank_bypass_reason(
+    query: str, has_identifiers: bool, settings: Settings | None = None
+) -> str | None:
     """Shared bypass classification for both twins (one rule, one helper —
     the reason string lands on the trace and must never diverge between
     search() and async_search())."""
-    if screen_query(query) == "trap":
+    if screen_query(query, settings=settings) == "trap":
         return "trap"
     if has_identifiers:
         return "identifier"
@@ -711,7 +713,7 @@ def _resolve_active_reranker(
 
             _memoized_reranker = (key, build_reranker(settings))
         active_reranker = _memoized_reranker[1]
-    bypass_reason = _rerank_bypass_reason(query, has_identifiers)
+    bypass_reason = _rerank_bypass_reason(query, has_identifiers, settings=settings)
     if active_reranker is not None and bypass_reason is not None:
         active_reranker = None
     return active_reranker, active_reranker is not None, bypass_reason
@@ -721,8 +723,8 @@ def _effective_query(settings: Settings | None, query: str) -> str:
     """Deterministic acronym expansion (issue #82) feeds both retrieval legs
     (and rerank scoring below). Identifiers, filters, and the returned
     query_kind stay on the operator's original query."""
-    if settings and settings.acronym_expansion_enabled and should_rewrite(query):
-        return expand_query(query)
+    if settings and settings.acronym_expansion_enabled and should_rewrite(query, settings=settings):
+        return expand_query(query, settings=settings)
     return query
 
 
@@ -759,6 +761,7 @@ def _split_paths_for(settings: Settings | None, query: str) -> tuple[list[str], 
         comparative_enabled=settings.comparative_split_enabled,
         diagnostic_enabled=settings.diagnostic_dualpath_enabled,
         hebrew_prefixes=marker_prefixes(settings),
+        settings=settings,
     )
 
 

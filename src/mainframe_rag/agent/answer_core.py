@@ -244,14 +244,14 @@ def _anchor_query(input_data: AnswerCoreInput, settings: Settings) -> str | None
     if not (input_data.is_chat and settings.chat_followup_anchor_enabled and len(messages) > 1):
         return None
     literal = derive_retrieval_query(input_data.query, settings)
-    if names_identifier(literal) or screen_query(literal) == "trap":
+    if names_identifier(literal) or screen_query(literal, settings=settings) == "trap":
         return None
     earlier = next((m.content for m in reversed(messages[:-1]) if m.role == "user"), "")
     if is_unsearchable_query(earlier):
         return None
     earlier = earlier.strip()
     anchor = derive_retrieval_query(earlier, settings)
-    if anchor == literal or screen_query(anchor) == "trap":
+    if anchor == literal or screen_query(anchor, settings=settings) == "trap":
         return None
     return anchor
 
@@ -411,7 +411,7 @@ async def _retrieve_selected(
         if settings.research_mode_enabled and source.research_mode
         else "tool_research"
         if settings.tool_research_enabled and source.tool_research
-        else answer_select.bypass_reason(plan.query, plan.anchor)
+        else answer_select.bypass_reason(plan.query, plan.anchor, settings=settings)
     )
     if reason is None and settings.answer_select_candidates <= settings.answer_hit_limit:
         reason = "few_candidates"

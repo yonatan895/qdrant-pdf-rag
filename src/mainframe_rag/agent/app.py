@@ -208,7 +208,6 @@ from mainframe_rag.retrieve.name_sweep import sweep as name_sweep
 from mainframe_rag.retrieve.query import SearchHit, embedded_texts
 from mainframe_rag.retrieve.query import async_search as retrieve_search
 from mainframe_rag.retrieve.rerank import build_reranker, probe_reranker
-from mainframe_rag.retrieve.screen import set_hebrew_traps
 from mainframe_rag.tracing import (
     bind_module_tracer,
     parent_context,
@@ -993,7 +992,7 @@ async def _attach_zos_observation(
     if getattr(request.state, "zos_history", False):
         core_input.answer_notice = ZOS_HISTORY_NOTICE
     if core_input.hits and (timeout_s is None or timeout_s > 0):
-        say = on_step if docs_question_target(question) is not None else None
+        say = on_step if docs_question_target(question, settings=settings) is not None else None
         if say is not None:
             say("read", "started")
         with use_span(owner.span, end_on_exit=False):
@@ -1006,7 +1005,7 @@ async def _attach_zos_observation(
             if timeout_s is None:
                 observation = await reading
             else:
-                target = docs_question_target(question)
+                target = docs_question_target(question, settings=settings)
                 try:
                     async with asyncio.timeout(timeout_s):
                         observation = await reading
@@ -1251,7 +1250,6 @@ async def lifespan(_app: FastAPI):
     settings = load_settings()
     configure_logging(settings.log_level)
     # The trap screen's Hebrew shapes: one process-wide switch, set before any request.
-    set_hebrew_traps(settings.query_hebrew_trap_screen_enabled)
     log.info(json_log("lifespan", "settings_away_from_default", settings=settings.away_from_default()))
     # Startup fail-fast on a misconfigured embed path; hash mode is CI/dev only and opt-in.
     if settings.embed_mode not in ("hash", "vllm"):

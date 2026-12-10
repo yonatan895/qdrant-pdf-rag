@@ -847,7 +847,8 @@ attached (`retrieve/hebrew.py`), never substrings: roots (`אבחון`, `לאב�
 message-id question as an English root does; configuration phrasing (`איך
 להגדיר` / `מגדירים` / `להקים` / `ליצור` / `להתקין`, `שלב אחר שלב`,
 `השלבים ל...`, `נוהל הגדרה`); comparisons (`לעומת`, `הבדל(ים) בין`, `מול`
-between two Latin words); and `איך` / `כיצד` / `נוהל` / `תהליך` with an
+between two Latin words; the comparison words are the split's own, defined
+once in `retrieve/hebrew.py`); and `איך` / `כיצד` / `נוהל` / `תהליך` with an
 operational noun (`כלל`, `חוק`, `מרווח`, `פרמטר`, `מדיניות`, `סף`,
 `ג'ורנל`, or one of the English nouns). A question the key lifts gets
 everything `complex` gives: `llm_reasoning_effort_complex`, the complex
@@ -1547,7 +1548,7 @@ readers:
 | `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 / `true` / 2.0 (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (`retrieval.md` §2; measured in `records/2026-10-22-search-params.md`) |
 | `acronym_expansion_enabled` / `comparative_split_enabled` / `diagnostic_dualpath_enabled` | `false` / `true` / `false` | rewrite + multipath (see `retrieval.md` §§3b,7) |
 | `query_hebrew_prefix_variants_enabled` / `query_hebrew_prefixes` / `query_hebrew_variant_max_terms` | `false` / the 20 measured prefixes / 1024 (1-4096) | Hebrew prefix variants on the sparse query (`retrieval.md` §7b); the prefix list is also read by the Hebrew comparison and complexity words. Agent only; measured site tunables `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES`, `QUERY_HEBREW_VARIANT_MAX_TERMS` |
-| `query_hebrew_markers_enabled` / `query_hebrew_trap_screen_enabled` | `false` / `false` | Hebrew comparison words in the split (`retrieval.md` §3b) and Hebrew complexity words ([complexity](#query-complexity)); Hebrew trap shapes in the injection screen (`retrieval.md` §5, applied once at agent start). Agent only; measured site tunables `QUERY_HEBREW_MARKERS_ENABLED`, `QUERY_HEBREW_TRAP_SCREEN_ENABLED` |
+| `query_hebrew_markers_enabled` / `query_hebrew_trap_screen_enabled` | `false` / `false` | Hebrew comparison words in the split (`retrieval.md` §3b) and Hebrew complexity words ([complexity](#query-complexity)); Hebrew trap shapes in the injection screen (`retrieval.md` §5, read from the settings each screen caller holds). Agent only; measured site tunables `QUERY_HEBREW_MARKERS_ENABLED`, `QUERY_HEBREW_TRAP_SCREEN_ENABLED` |
 | `name_sweep_enabled` / `name_sweep_max_chunks` / `name_sweep_max_pages` / `name_sweep_timeout_s` | `false` / 2000 (1-5000) / 16 (1-200) / 10.0 (1-120 as a site key) | `POST /v1/where-used` and its ceilings (`retrieval.md` §7d). Agent only; operational site tunables `NAME_SWEEP_ENABLED`, `NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_MAX_PAGES`, `NAME_SWEEP_TIMEOUT_S` |
 | `retrieve_name_phrase_enabled` / `retrieve_name_phrase_timeout_ms` / `ingest_text_phrase_index_enabled` | `false` / 2000 (100-10000) / `false` | dotted data set names as a phrase on stored text, the phrase request's own time limit, and the full-text index ingest builds for it (`retrieval.md` §7c, `ingest.md` §8). Site tunables `RETRIEVE_NAME_PHRASE_ENABLED`, `RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (agent, measured) and `INGEST_TEXT_PHRASE_INDEX_ENABLED` (ingest Job, operational) |
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9) |

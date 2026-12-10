@@ -198,7 +198,7 @@ def derive_retrieval_query(message: str, settings: Settings) -> str:
 
 def effective_retrieval_text(query: str, settings: Settings) -> str:
     """The text retrieval embeds for `query` (acronym-expanded when on)."""
-    return expand_query(query) if settings.acronym_expansion_enabled else query
+    return expand_query(query, settings=settings) if settings.acronym_expansion_enabled else query
 
 
 def _elide(message: str, keep: int) -> tuple[str, int]:

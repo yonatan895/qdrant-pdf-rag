@@ -225,10 +225,23 @@ def test_hebrew_comparison_words_split_like_the_english_ones(case: str) -> None:
         "איך לבדוק את החיבור מול DB2",  # "מול" as "against"
         "מה ההבדל בין גיבוי מלא לגיבוי חלקי",  # pair letter glued to a Hebrew word
         "מה ההבדל בין IEA500I ל-IEA501I?",  # exact anchors keep the exact-code path
+        "מה ההבדל בין ה-CSA שהוקצה ל-JOB1?",  # the ל of a later word is not the pair
     ],
 )
 def test_hebrew_forms_that_stay_single(query: str) -> None:
     assert _split_he(query) == ([query], "single")
+
+
+def test_hebrew_between_pairs_after_its_first_entity_or_at_a_pair_word() -> None:
+    # The pair letter counts only right after the first side (a name, with the numbers that
+    # follow it); a later ל belongs to its own phrase, and a later לבין is the pair.
+    assert _split_he("מה ההבדל בין גרסה 2.4 ל-2.5 של z/OS?")[1] == "comparative"
+    legs, mode = _split_he("מה ההבדל בין ה-CSA שהוקצה ל-JOB1 לבין זה של JOB2?")
+    assert mode == "comparative"
+    # Split at לבין, not at ל-JOB1: JOB1 stays with the first side. (Which context words each leg
+    # keeps is the English rules' leg building, shared, not this marker's.)
+    assert "ל-JOB1" in legs[0]
+    assert "JOB2" in legs[1] and "JOB1" not in legs[1]
 
 
 def test_hebrew_words_are_read_only_with_the_key_and_its_prefix_list() -> None:

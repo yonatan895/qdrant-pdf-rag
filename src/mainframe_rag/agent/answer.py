@@ -64,7 +64,15 @@ from mainframe_rag.ports import (
 )
 from mainframe_rag.regexes import find_message_ids, find_system_codes
 from mainframe_rag.retrieve.filters import parse_query
-from mainframe_rag.retrieve.hebrew import attached_re, has_hebrew, marker_prefixes
+from mainframe_rag.retrieve.hebrew import (
+    COMPARE_WORDS,
+    DIFFERENCE_WORDS,
+    FACING_WORDS,
+    VERSUS_WORDS,
+    attached_re,
+    has_hebrew,
+    marker_prefixes,
+)
 from mainframe_rag.retrieve.query import SearchHit
 
 FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)\n(.*?)```", re.DOTALL)
@@ -411,7 +419,7 @@ def verification_state_for(
 # read only for a question holding a Hebrew letter while the key is on.
 _HE_COMPLEX_ROOTS = (
     r"אבח(?:ון|ן|נה|נות)", r"שחזו?ר\w*", r"מ?התאושש\w*", r"אבנד\w*",  # diagnos, recover, abend
-    r"השוו(?:ה|אה|את|אות)?", "תשווה", "להשוות", r"משוו(?:ה|ים)",  # compar
+    *COMPARE_WORDS,  # compar (one definition with the split: retrieve/hebrew.py)
     r"כי?וונו?ן", "לכוונן", r"אופטימיז\w*", "ייעול", "לייעל", "מיטוב", "למטב",  # tuning, optimi
     r"טרייד[-־\s]?אוף", r"יתרונות\s+וחסרונות",  # tradeoff
 )
@@ -419,14 +427,14 @@ _HE_PROCEDURE = (  # how to configure / set up / create, step by step, steps to,
     r"(?:איך|כיצד)\s+(?:להגדיר|מגדירים|להקים|מקימים|ליצור|יוצרים|להתקין|מתקינים)",
     r"(?:שלב|צעד)\s+אחר\s+(?:שלב|צעד)", r"(?:שלבים|צעדים)\s+ל\S+", r"(?:נוהל|תהליך)\s+(?:ה)?הגדרה",
 )
-_HE_VERSUS = ("לעומת", r"הבדל(?:ים)?\s+בין")  # versus, difference between
+_HE_VERSUS = VERSUS_WORDS + DIFFERENCE_WORDS  # versus, difference between
 _HE_HOW = ("איך", "כיצד", "נוהל", "תהליך", "פרוצדורה")
 _HE_CONFIG_NOUNS = (
     r"כלל(?:ים)?", r"חוק(?:ים)?", r"מרווח(?:ים)?", "אינטרוול", r"פרמטר(?:ים)?", "מדיניות", "סף",
     "ספים", r"ג['׳]?ורנל",
 )
 # "X מול Y" is a comparison only between two entity-shaped (Latin) words, as in the split.
-_HE_FACING_RE = re.compile(r"[A-Za-z0-9]\S*\s+מול\s+[A-Za-z0-9]")
+_HE_FACING_RE = re.compile(r"[A-Za-z0-9]\S*\s+(?:" + "|".join(FACING_WORDS) + r")\s+[A-Za-z0-9]")
 _HOW_NOUNS = ("rule", "interval", "parameter", "parmlib", "jcl", "policy", "threshold", "journal")
 
 

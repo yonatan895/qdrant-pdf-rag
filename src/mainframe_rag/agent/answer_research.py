@@ -165,7 +165,7 @@ def screen_followup_query(
     (drop, no repair or retry) or None when it may be searched."""
     if is_unsearchable_query(query) or has_lone_surrogate(query):
         return "screen_unsearchable"
-    if screen_query(query) == "trap":
+    if screen_query(query, settings=settings) == "trap":
         return "screen_trap"
     effective = effective_retrieval_text(query, settings)
     if len(query) > settings.query_max_chars or len(effective) > retrieval_query_limit(settings):
@@ -311,7 +311,11 @@ async def run_research(
             parent_span.set_attributes(outcome.span_attributes())
         return RetrievalResult(hits, first.kind, timings), outcome
 
-    if any(screen_query(text) == "trap" for text in (plan.query, plan.anchor) if text is not None):
+    if any(
+        screen_query(text, settings=settings) == "trap"
+        for text in (plan.query, plan.anchor)
+        if text is not None
+    ):
         return _finish("trap_query")
 
     if not hits:

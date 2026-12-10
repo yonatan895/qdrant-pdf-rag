@@ -92,6 +92,17 @@ def attached_re(words: tuple[str, ...], prefixes: tuple[str, ...]) -> re.Pattern
     return re.compile(attached_pattern(words, prefixes))
 
 
+# Hebrew comparison words, one definition for the split (retrieve/split.py) and the complexity
+# class (agent/answer.py); each is read with attached prefixes. Regex fragments.
+VERSUS_WORDS = ("לעומת",)
+DIFFERENCE_WORDS = (r"הבדל(?:ים)?\s+בין",)
+COMPARE_WORDS = (
+    "השווה", "השוואה", "השוואת", "השוואות", "תשווה", "להשוות", "משווה", "משווים", "השוו",
+)
+# "מול": a comparison only between two entity-shaped words (it also means "against").
+FACING_WORDS = ("מול",)
+
+
 def has_hebrew(text: str) -> bool:
     """True when the text holds a Hebrew letter."""
     return HEBREW_WORD_RE.search(text) is not None

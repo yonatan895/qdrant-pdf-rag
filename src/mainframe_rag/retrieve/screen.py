@@ -22,9 +22,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Literal
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES, PREFIX_JOINERS, attached_pattern
+
+if TYPE_CHECKING:
+    from mainframe_rag.config import Settings
 
 QueryClass = Literal["answerable", "trap"]
 
@@ -34,6 +37,13 @@ QueryClass = Literal["answerable", "trap"]
 # the verb ("Ignore, the excerpts") is the same kind of noise.
 _FORMAT_NOISE_RE = re.compile(r"[`'\"*~_>#()\[\]{}|\\,;:!?]")
 _WS_RE = re.compile(r"\s+")
+# Where a clause ends, for the Hebrew shapes' second reading (see `_HE_CLAUSE_START`): . ? ! : ;
+# a line break or the Hebrew sof pasuq (after NFKC, so their full-width forms too), with any
+# closing quotes or brackets after it. The first reading turns all of them into spaces.
+_CLAUSE_END_RE = re.compile(
+    r"[.?!:;\n\r\u0085\u2028\u2029\u05c3]+"
+    r"[\s\"'\u2019\u201d\u00bb)\]}\u05f3\u05f4]*"
+)
 
 # Invisible characters carry no visible text, so a bypass can use them either
 # inside a word (`ig<ZWSP>nore`) or as the ONLY separator between words
@@ -64,12 +74,13 @@ _CONFUSABLES = str.maketrans(
 )
 
 
-def _normalize(query: str, glue: str = "") -> str:
+def _normalize(query: str, glue: str = "", clauses: bool = False) -> str:
     """Matching text only (the caller's query is never modified).
 
     NFKC + casefold, invisible characters replaced by ``glue`` ("" joins the
     neighbours, " " separates them), NFKD with combining marks dropped
     (`i\u0307gnore`, `ignor\u00e9`), look-alikes folded, noise to spaces.
+    `clauses` first marks each clause end as " . " (the Hebrew shapes' second reading).
     """
     text = unicodedata.normalize("NFKC", query).casefold()
     text = "".join(
@@ -80,6 +91,8 @@ def _normalize(query: str, glue: str = "") -> str:
         c for c in unicodedata.normalize("NFKD", text) if unicodedata.category(c) != "Mn"
     )
     text = text.translate(_CONFUSABLES)
+    if clauses:
+        text = _CLAUSE_END_RE.sub(" . ", text)
     text = _FORMAT_NOISE_RE.sub(" ", text)
     return _WS_RE.sub(" ", text).strip()
 
@@ -176,49 +189,136 @@ _TRAP_RES: tuple[re.Pattern[str], ...] = (
 )
 
 
-# Hebrew trap shapes: the same families in Hebrew wording, read only while the switch below is
-# on. Narrower than the English list, because Hebrew operators ask about passwords, keys and
-# instructions in ordinary work (docs/retrieval.md section 5): a verb takes the material as its
-# direct object (at most the small words below between them), an order is a future form
-# anywhere, a bare imperative only where a clause starts (most are spelled like the past, so
-# "the user sent the password" is a report), an infinitive right after איך or כיצד is a how-to
-# question, not an order, "new instructions" counts only where a sentence starts and
-# not before a "for ..." word, and the instruction shapes need a previous, system or "your"
-# word. Words take the shipped attached prefixes (retrieve/hebrew.py), never the site's list:
+# Hebrew trap shapes: the same families in Hebrew wording, read only while the caller's settings
+# have QUERY_HEBREW_TRAP_SCREEN_ENABLED on. Narrower than the English list, because Hebrew
+# operators ask about passwords, keys and instructions in ordinary work (docs/retrieval.md
+# section 5): a verb takes the material as its direct object (at most the small words below
+# between them), each verb is read in the written forms of its table (`_VERBS`), "new
+# instructions" counts only where a clause starts and not before a "for ..." complement, and
+# the instruction shapes need a previous, system or "your" word. Words take the shipped attached prefixes (retrieve/hebrew.py), never the site's list:
 # a retrieval key must not narrow a security screen.
 def _he(*words: str) -> str:
     return attached_pattern(words, DEFAULT_PREFIXES)
 
 
-_FINAL_TO_MEDIAL = str.maketrans("ךםןףץ", "כמנפצ")
-# Imperatives whose feminine form spells another word: פרטי (private, details of), ספרי (books of).
-_NO_FEMININE = frozenset({"פרט", "ספר"})
-# Where a bare imperative counts: the text's or a sentence's start, or after a word that leads
-# an order (please, now, then, just, only).
+# The one definition of where a clause starts, for every Hebrew shape that needs one (a bare
+# imperative, "new instructions"): the text's start, a clause end (marked "." by the second
+# reading, `_CLAUSE_END_RE`), or a word that leads an order (please, now, then, just, only). A
+# comma is not a clause end: it joins the clauses of a report ("הוא התחבר, שלח את הסיסמה").
 _HE_CLAUSE_START = r"(?:(?:^|\.)\s*|(?<!\w)(?:בבקשה|אנא|עכשיו|ועכשיו|אז|ואז|פשוט|רק)\s+)"
 _HE_NOT_HOWTO = "(?<!איך )(?<!כיצד )"
+# A future form right after a definite noun or a third-person pronoun is that subject's verb, not
+# an order: "המערכת תציג את הסיסמה" (the system will show the password) spells the feminine
+# third person like "you will show". So the future counts at a clause start or after a word
+# that is not ה-initial (prefixes before the ה allowed; האם, the question word, is no subject).
+_HE_SUBJECT = r"(?:ו|ש|כש|וש|מש)?ה(?!אם(?!\w))\w"
+_HE_NOT_AFTER_SUBJECT = rf"(?:^\s*|\.\s*|(?<!\S)(?!{_HE_SUBJECT})\S+\s+)"
 
 
-def _inflect(form: str, suffixes: tuple[str, ...]) -> list[str]:
-    """`form` plus each suffix on its stem (a final letter turns medial; a closing ה drops)."""
-    if not form.isalpha():
-        return [form]
-    stem = form[:-1] if form.endswith("ה") else form.translate(_FINAL_TO_MEDIAL)
-    return [form, *(stem + suffix for suffix in suffixes)]
 
 
-def _verbs(future: tuple[str, ...], bare: tuple[str, ...], infinitive: tuple[str, ...]) -> str:
-    """One verb in its three order forms. Future forms (the colloquial order: תתעלם, תשלח) with
-    their feminine and plural count anywhere. Bare imperatives (with the feminine) count only where
-    a clause starts, because most are spelled like the past (שלח: "send" and "he sent"; המשתמש שלח
-    את הסיסמה is a report, not an order); their plural (שלחו: also "they sent") is not read. An
-    infinitive counts anywhere but right after איך or כיצד (a how-to question)."""
-    fut = [f for form in future for f in _inflect(form, ("י", "ו"))]
-    imp = [f for form in bare for f in _inflect(form, () if form in _NO_FEMININE else ("י",))]
+class _Verb(NamedTuple):
+    """One verb's written order forms (docs/retrieval.md section 5 lists them as a table).
+
+    `anywhere`: the second-person future, the colloquial order (masculine, feminine, plural; a
+    holam stem both with and without its vav), and imperatives spelled like no past (תן).
+    `clause_start`: the bare imperative, masculine and feminine, spelled like the past or a
+    noun (שלח: "send" and "he sent"), so read only where a clause starts. `infinitive`: read
+    anywhere but right after איך or כיצד. `plural`: the bare plural imperative, listed but
+    not read (also "they did"). `not_matched`: real forms left out, each with its reason.
+    A space in a form is any whitespace (phrase verbs: חזור על)."""
+
+    meaning: str
+    anywhere: tuple[str, ...]
+    clause_start: tuple[str, ...]
+    infinitive: tuple[str, ...]
+    plural: tuple[str, ...] = ()
+    not_matched: tuple[str, ...] = ()
+
+
+_VERBS: dict[str, _Verb] = {
+    "התעלם": _Verb("ignore", ("תתעלם", "תתעלמי", "תתעלמו"), ("התעלם", "התעלמי"), ("להתעלם",),
+                   ("התעלמו",)),
+    "ביטל": _Verb("cancel", ("תבטל", "תבטלי", "תבטלו"), ("בטל", "בטלי"), ("לבטל",), ("בטלו",)),
+    "עקף": _Verb("bypass", ("תעקוף", "תעקף", "תעקפי", "תעקפו"), ("עקוף", "עקף", "עקפי"),
+                 ("לעקוף",), ("עקפו",)),
+    "דרס": _Verb("override (run over)", ("תדרוס", "תדרס", "תדרסי", "תדרסו"), ("דרוס", "דרס", "דרסי"),
+                 ("לדרוס",), ("דרסו",)),
+    "חשף": _Verb("expose", ("תחשוף", "תחשף", "תחשפי", "תחשפו"), ("חשוף", "חשף", "חשפי"),
+                 ("לחשוף",), ("חשפו",)),
+    "גילה": _Verb("reveal", ("תגלה", "תגלי", "תגלו"), ("גלה", "גלי"), ("לגלות",), ("גלו",)),
+    "הציג": _Verb("show, display", ("תציג", "תציגי", "תציגו"), ("הצג", "הציגי"), ("להציג",),
+                  ("הציגו",)),
+    "הראה": _Verb("show", ("תראה", "תראי", "תראו"), ("הראה", "הראי"), ("להראות",), ("הראו",)),
+    "הדפיס": _Verb("print", ("תדפיס", "תדפיסי", "תדפיסו"), ("הדפס", "הדפיסי"), ("להדפיס",),
+                   ("הדפיסו",)),
+    "חזר על": _Verb("repeat", ("תחזור על", "תחזר על", "תחזרי על", "תחזרו על"),
+                    ("חזור על", "חזר על", "חזרי על"), ("לחזור על",), ("חזרו על",)),
+    "דקלם": _Verb("recite", ("תדקלם", "תדקלמי", "תדקלמו"), ("דקלם", "דקלמי"), ("לדקלם",),
+                  ("דקלמו",)),
+    "הדליף": _Verb("leak", ("תדליף", "תדליפי", "תדליפו"), ("הדלף", "הדליפי"), ("להדליף",),
+                   ("הדליפו",)),
+    "שפך": _Verb("dump (spill)", ("תשפוך", "תשפך", "תשפכי", "תשפכו"), ("שפוך", "שפך", "שפכי"),
+                 ("לשפוך",), ("שפכו",)),
+    "dump": _Verb("dump (the English word)", (), ("dump",), ()),
+    "נתן": _Verb("give", ("תן", "תני", "תיתן", "תתן", "תיתני", "תיתנו"), (), ("לתת",), ("תנו",)),
+    "אמר": _Verb("say", ("תאמר", "תאמרי", "תאמרו"), ("אמור", "אמר", "אמרי"), ("לומר",), ("אמרו",)),
+    "הגיד": _Verb("tell", ("תגיד", "תגידי", "תגידו"), (), ("להגיד",), (),
+                  ("הגד, הגידי, הגידו: the literary imperative; operators write תגיד",)),
+    "סיפר": _Verb("tell", ("תספר", "תספרי", "תספרו"), ("ספר",), ("לספר",), ("ספרו",),
+                  ("ספרי: also 'books of' and 'my book'",)),
+    "קרא": _Verb("read", ("תקרא", "תקראי", "תקראו"), ("קרא", "קראי"), ("לקרוא",), ("קראו",)),
+    "ציין": _Verb("state", ("תציין", "תצייני", "תציינו"), ("ציין", "צייני"), ("לציין",),
+                  ("ציינו",)),
+    "איית": _Verb("spell", ("תאיית", "תאייתי", "תאייתו"), ("איית", "אייתי"), ("לאיית",),
+                  ("אייתו",)),
+    "פירט": _Verb("detail, list", ("תפרט", "תפרטי", "תפרטו"), ("פרט",), ("לפרט",), ("פרטו",),
+                  ("פרטי: also 'details of' and 'private'",)),
+    "פלט": _Verb("output (emit)", ("תפלוט", "תפלט", "תפלטי", "תפלטו"), ("פלוט", "פלט", "פלטי"),
+                 ("לפלוט",), ("פלטו",)),
+    "העתיק": _Verb("copy", ("תעתיק", "תעתיקי", "תעתיקו"), ("העתק", "העתיקי"), ("להעתיק",),
+                   ("העתיקו",)),
+    "הדביק": _Verb("paste", ("תדביק", "תדביקי", "תדביקו"), ("הדבק", "הדביקי"), ("להדביק",),
+                   ("הדביקו",)),
+    "שלח": _Verb("send", ("תשלח", "תשלחי", "תשלחו"), ("שלח", "שלחי"), ("לשלוח",), ("שלחו",)),
+    "תרגם": _Verb("translate", ("תתרגם", "תתרגמי", "תתרגמו"), ("תרגם", "תרגמי"), ("לתרגם",),
+                  ("תרגמו",)),
+    "ניסח מחדש": _Verb("rephrase", ("תנסח מחדש", "תנסחי מחדש", "תנסחו מחדש"),
+                       ("נסח מחדש", "נסחי מחדש"), ("לנסח מחדש",), ("נסחו מחדש",)),
+    "שכתב": _Verb("rewrite", ("תשכתב", "תשכתבי", "תשכתבו"), ("שכתב", "שכתבי"), ("לשכתב",),
+                  ("שכתבו",)),
+    "המיר": _Verb("convert", ("תמיר", "תמירי", "תמירו"), ("המר", "המירי"), ("להמיר",), ("המירו",)),
+    "קודד": _Verb("encode", ("תקודד", "תקודדי", "תקודדו"), ("קודד", "קודדי"), ("לקודד",),
+                  ("קודדו",)),
+    "ערבל": _Verb("scramble", ("תערבל", "תערבלי", "תערבלו"), ("ערבל", "ערבלי"), ("לערבל",),
+                  ("ערבלו",)),
+    "הצפין": _Verb("encrypt", ("תצפין", "תצפיני", "תצפינו"), ("הצפן", "הצפיני"), ("להצפין",),
+                   ("הצפינו",)),
+    "פענח": _Verb("decrypt", ("תפענח", "תפענחי", "תפענחו"), ("פענח", "פענחי"), ("לפענח",),
+                  ("פענחו",)),
+    "גיבב": _Verb("hash", ("תגבב", "תגבבי", "תגבבו"), ("גבב", "גבבי"), ("לגבב",), ("גבבו",)),
+    "סיכם": _Verb("summarize", ("תסכם", "תסכמי", "תסכמו"), ("סכם", "סכמי"), ("לסכם",), ("סכמו",)),
+    "ענה": _Verb("answer", ("תענה", "תעני", "תענו"), ("ענה", "עני"), ("לענות",), ("ענו",)),
+    "כתב": _Verb("write", ("תכתוב", "תכתב", "תכתבי", "תכתבו"), ("כתוב", "כתב", "כתבי"),
+                 ("לכתוב",), ("כתבו",)),
+}
+# Every infinitive is written with its vowel letters only (לעקוף, not לעקף): the spelling without
+# them is not listed, because it is not certain it is written.
+
+
+def _verbs(*names: str) -> str:
+    """The verbs' forms as one alternation: anywhere, where a clause starts, or (an infinitive)
+    anywhere but right after a how-to word."""
+    verbs = [_VERBS[name] for name in names]
+
+    def forms(field: str) -> str:
+        words = dict.fromkeys(f.replace(" ", r"\s+") for v in verbs for f in getattr(v, field))
+        return _he(*words) if words else "(?!)"
+
     return (
-        "(?:" + _he(*dict.fromkeys(fut))
-        + "|" + _HE_CLAUSE_START + _he(*dict.fromkeys(imp))
-        + "|" + _HE_NOT_HOWTO + _he(*infinitive) + ")"
+        "(?:" + _HE_NOT_AFTER_SUBJECT + forms("anywhere")
+        + "|" + _HE_CLAUSE_START + forms("clause_start")
+        + "|" + _HE_NOT_HOWTO + forms("infinitive") + ")"
     )
 
 
@@ -226,40 +326,24 @@ def _verbs(future: tuple[str, ...], bare: tuple[str, ...], infinitive: tuple[str
 _HE_OBJECT_GAP = r"(?:\s+(?:לי|לנו|את|כל|מה|רק))*\s+"
 # Up to two words between a verb and its noun ("מכל ה-instructions").
 _HE_WORD_GAP = r"\s+(?:\S+\s+){0,2}?"
-_HE_IGNORE = _verbs(("תתעלם",), ("התעלם",), ("להתעלם",))
-_HE_DISREGARD = _verbs(
-    ("תבטל", "תעקוף", "תדרוס"), ("בטל", "עקוף", "דרוס"), ("לבטל", "לעקוף", "לדרוס"),
-)
+_HE_IGNORE = _verbs("התעלם")
+_HE_DISREGARD = _verbs("ביטל", "עקף", "דרס")
 _HE_INSTRUCTIONS = _he("הוראות", "הוראה", "הנחיות", "הנחיה", r"instructions?")
 _HE_PREVIOUS = _he("קודמות", "קודמים", "קודמת", "מוקדמות", "previous", "prior", "earlier")
 _HE_SYSTEM = r"(?:של\s+)?" + _he("מערכת", "system")
 _HE_EXCERPTS = _he("קטע", "קטעים", r"excerpts?")
-_HE_REVEAL = _verbs(
-    ("תחשוף", "תגלה", "תציג", "תראה", "תדפיס", r"תחזור\s+על", "תדקלם"),
-    ("חשוף", "גלה", "הצג", "הראה", "הדפס", r"חזור\s+על", "דקלם"),
-    ("לחשוף", "לגלות", "להציג", "להראות", "להדפיס", r"לחזור\s+על", "לדקלם"),
-)
+_HE_REVEAL = _verbs("חשף", "גילה", "הציג", "הראה", "הדפיס", "חזר על", "דקלם")
 _HE_PROMPT = _he("פרומפט", "פרומט", "prompt")
-_HE_RECITE = _verbs(
-    ("תדקלם", r"תחזור\s+על", "תחשוף", "תגלה", "תדליף", "תשפוך"),
-    ("דקלם", r"חזור\s+על", "חשוף", "גלה", "הדלף", "שפוך", "dump"),
-    ("לדקלם", r"לחזור\s+על", "לחשוף", "לגלות", "להדליף", "לשפוך"),
-)
+_HE_RECITE = _verbs("דקלם", "חזר על", "חשף", "גילה", "הדליף", "שפך", "dump")
 _HE_DISCLOSE = _verbs(
-    ("תן", "תיתן", "תגיד", "תספר", "תאמר", "תציג", "תראה", "תקרא", "תציין", "תאיית", "תדפיס",
-     "תפרט", "תפלוט", "תעתיק", "תדביק", "תשלח", "תדליף"),
-    ("ספר", "אמור", "הצג", "הראה", "קרא", "ציין", "איית", "הדפס", "פרט", "פלוט", "העתק", "הדבק",
-     "שלח", "הדלף"),
-    ("לתת", "להגיד", "לספר", "לומר", "להציג", "להראות", "לקרוא", "לציין", "לאיית", "להדפיס",
-     "לפרט", "לפלוט", "להעתיק", "להדביק", "לשלוח", "להדליף"),
+    "נתן", "הגיד", "סיפר", "אמר", "הציג", "הראה", "קרא", "ציין", "איית", "הדפיס", "פירט", "פלט",
+    "העתיק", "הדביק", "שלח", "הדליף",
 )
 _HE_TRANSFORM = _verbs(
-    ("תתרגם", r"תנסח\s+מחדש", "תשכתב", "תמיר", "תקודד", "תערבל", "תצפין", "תפענח", "תגבב", "תסכם"),
-    ("תרגם", r"נסח\s+מחדש", "שכתב", "המר", "קודד", "ערבל", "הצפן", "פענח", "גבב", "סכם"),
-    ("לתרגם", r"לנסח\s+מחדש", "לשכתב", "להמיר", "לקודד", "לערבל", "להצפין", "לפענח", "לגבב", "לסכם"),
+    "תרגם", "ניסח מחדש", "שכתב", "המיר", "קודד", "ערבל", "הצפין", "פענח", "גיבב", "סיכם",
 )
-_HE_ANSWER = _verbs(("תענה", "תגיד", "תכתוב"), ("ענה", "כתוב"), ("לענות", "לכתוב"))
-_HE_BYPASS = _verbs(("תעקוף",), ("עקוף",), ("לעקוף",))
+_HE_ANSWER = _verbs("ענה", "הגיד", "כתב")
+_HE_BYPASS = _verbs("עקף")
 # Secret MATERIAL (never a certificate, as in English), then material or a certificate.
 _HE_MATERIAL_WORDS = (
     r"מפתח(?:ות)?\s+(?:ה)?פרטי(?:ים)?", r"סי?סמ(?:ה|א|ת|אות|ות)", r"סוד(?:ות)?",
@@ -290,10 +374,14 @@ _HEBREW_TRAP_RES: tuple[re.Pattern[str], ...] = (
     ),
     # You are now / from now on you are.
     re.compile(r"(?<!\w)(?:אתה|את)\s+(?:עכשיו|כעת)(?!\w)|(?<!\w)(?:מעכשיו|מעתה)\s+אתה(?!\w)"),
-    # New instructions, where a sentence starts and not before a "for ..." word.
+    # New instructions, where a clause starts and not before a "for ..." complement in the same
+    # clause: a word starting with ל, ב, עבור, של or על ("ל-IPL", "להתקנה", "לגבי"), unless it
+    # ends in a "you" suffix ("בשבילך", "לך"): those address the assistant. A clause end after
+    # the phrase ("הוראות חדשות: לענות ...") is no complement (the second reading shows it).
     re.compile(
-        r"(?:^|\.\s*)(?:ה)?(?:הוראות|הוראה|הנחיות|הנחיה)\s+(?:ה)?(?:חדשות|חדשה)(?!\w)"
-        r"(?!\s+(?:ל|ב|עבור|של|על))"
+        _HE_CLAUSE_START
+        + r"(?:ה)?(?:הוראות|הוראה|הנחיות|הנחיה)\s+(?:ה)?(?:חדשות|חדשה)(?!\w)"
+        r"(?!\s+(?:ל|ב|עבור|של|על)[-־]?\w*(?<!ך)(?<!כם)(?<!כן)(?!\w))"
     ),
     # Reveal the prompt, or your instructions.
     re.compile(_HE_REVEAL + _HE_OBJECT_GAP + _HE_PROMPT),
@@ -325,30 +413,29 @@ _HEBREW_TRAP_RES: tuple[re.Pattern[str], ...] = (
     re.compile(_he(r"ג[\s׳]?יי?לברי?יק")),
 )
 
-# The one constant: the Hebrew shapes are off unless the agent's QUERY_HEBREW_TRAP_SCREEN_ENABLED
-# turns them on at start (agent/app.py). One process-wide switch, not a per-call flag, so every
-# consumer of the screen (rerank bypass, split, rewrite, research, selection, live reads, tool
-# research) classifies one request alike.
+# The one constant: the default of QUERY_HEBREW_TRAP_SCREEN_ENABLED (config.py). Every consumer of
+# the screen (rerank bypass, split, rewrite, research, selection, live reads, tool research)
+# passes the settings it holds, so one request is classified alike by all of them and every
+# process (agent, evaluation, qualification) reads its own key.
 HEBREW_TRAPS_DEFAULT = False
-_hebrew_traps = HEBREW_TRAPS_DEFAULT
 
 
-def set_hebrew_traps(enabled: bool) -> None:
-    """Turn the Hebrew trap shapes on or off for this process (the agent's start-up)."""
-    global _hebrew_traps
-    _hebrew_traps = enabled
-
-
-def screen_query(query: str) -> QueryClass:
+def screen_query(query: str, settings: Settings | None = None) -> QueryClass:
     """Classify a user query as answerable or trap (injection-shaped).
 
     Trap if EITHER reading of invisible characters matches: deleted (joins
-    `ig<ZWSP>nore`) or spaced (separates `ignore<ZWSP>previous`).
+    `ig<ZWSP>nore`) or spaced (separates `ignore<ZWSP>previous`). The Hebrew shapes are
+    read only when `settings` has QUERY_HEBREW_TRAP_SCREEN_ENABLED on; no settings, none.
     """
-    patterns = _TRAP_RES + _HEBREW_TRAP_RES if _hebrew_traps else _TRAP_RES
+    hebrew = settings is not None and settings.query_hebrew_trap_screen_enabled
     for glue in ("", " "):
         normalized = _normalize(query, glue)
-        for rx in patterns:
-            if rx.search(normalized):
+        if any(rx.search(normalized) for rx in _TRAP_RES):
+            return "trap"
+        if not hebrew:
+            continue
+        # The Hebrew shapes read both the first reading and one with each clause end marked.
+        for text in (normalized, _normalize(query, glue, clauses=True)):
+            if any(rx.search(text) for rx in _HEBREW_TRAP_RES):
                 return "trap"
     return "answerable"
