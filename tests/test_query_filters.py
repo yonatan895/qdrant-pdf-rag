@@ -1415,6 +1415,62 @@ def test_which_dotted_tokens_are_data_set_names(question, names):
     assert dataset_names(question) == names
 
 
+def _scored(pid: int, doc: str, page: int) -> models.ScoredPoint:
+    return models.ScoredPoint(id=pid, version=0, score=1.0, payload={
+        "doc_id": doc, "page_start": page, "page_label": str(page), "text": "t",
+        "heading_path": "h", "chunk_type": "narrative"})
+
+
+class _Pools:
+    """Phrase requests get `named`, every other request `ordinary`, in the same order on
+    both legs (so fusion keeps the order); a phrase request first waits `delay` seconds."""
+
+    def __init__(self, named, ordinary, delay: float = 0.0):
+        self.named, self.ordinary, self.delay, self.phrase_calls = named, ordinary, delay, 0
+
+    async def query_batch_points(self, collection_name, *, requests):
+        phrase = any("MatchPhrase" in repr(r.filter) for r in requests)
+        if phrase:
+            self.phrase_calls += 1
+            await asyncio.sleep(self.delay)
+        return [SimpleNamespace(points=list(self.named if phrase else self.ordinary)) for _ in requests]
+
+
+# One document D: name chunks 1-3 (pages 1-3), topic chunks 4-6 (pages 4-6), chunk 7 on
+# page 1 again; twenty other documents of one chunk each (101-120).
+_NAME_CHUNKS = [_scored(pid, "SITE-D", pid) for pid in (1, 2, 3)]
+_OTHERS = [_scored(100 + n, f"SITE-O{n}", 1) for n in range(1, 21)]
+
+
+@pytest.mark.parametrize(("named", "ordinary", "per_doc", "limit", "expected"), [
+    (_NAME_CHUNKS, [_scored(pid, "SITE-D", pid) for pid in (4, 5, 6)] + _OTHERS, 1, 4,
+     ["1", "101", "102", "103"]),
+    (_NAME_CHUNKS, [_scored(pid, "SITE-D", pid) for pid in (4, 5, 6)] + _OTHERS, 2, 8,
+     ["1", "2", "101", "102", "103", "104", "105", "106"]),
+    (_NAME_CHUNKS[:1], [_scored(7, "SITE-D", 1)] + _OTHERS, 5, 8,
+     ["1", "101", "102", "103", "104", "105", "106", "107"]),
+], ids=["per-document cap 1", "per-document cap 2", "same page"])
+def test_the_phrase_first_result_keeps_the_diversification_caps(named, ordinary, per_doc, limit, expected):
+    from mainframe_rag.retrieve.query import async_search
+
+    settings = _settings(retrieve_name_phrase_enabled=True, retrieve_max_chunks_per_doc=per_doc)
+    hits, _, _ = asyncio.run(async_search(_Pools(named, ordinary), FakeEmbedder(), "c",
+                                          "which job reads PROD.PAY.MASTER", limit=limit, settings=settings))
+    assert [h.chunk_id for h in hits] == expected
+
+
+def test_a_phrase_request_past_its_time_limit_falls_back_to_the_ordinary_search():
+    from mainframe_rag.retrieve.query import async_search
+
+    question = "which job reads PROD.PAY.MASTER"
+    slow = _Pools(_NAME_CHUNKS, _OTHERS, delay=30.0)
+    on, _, _ = asyncio.run(async_search(slow, FakeEmbedder(), "c", question, limit=4, settings=_settings(
+        retrieve_name_phrase_enabled=True, retrieve_name_phrase_timeout_ms=100)))
+    off, _, _ = asyncio.run(async_search(_Pools([], _OTHERS), FakeEmbedder(), "c", question, limit=4,
+                                         settings=_settings()))
+    assert [h.chunk_id for h in on] == [h.chunk_id for h in off] and slow.phrase_calls == 1
+
+
 def test_a_name_no_chunk_holds_falls_back_to_the_ordinary_search():
     client, embedder = _word_collection(_JCL, {2: [1.0, 0.0], 1: [0.6, 0.8]})
     question = "which job reads PROD.PAY.NOSUCH"

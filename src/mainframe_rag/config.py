@@ -230,6 +230,8 @@ class Settings(BaseSettings):
     # Dotted data set names as a phrase on stored text (retrieve/name_phrase.py, docs/retrieval.md
     # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).
     retrieve_name_phrase_enabled: bool = False
+    # The phrase request's own time limit; on expiry the search is the ordinary one.
+    retrieve_name_phrase_timeout_ms: int = Field(default=2000, ge=100, le=10000)
     ingest_text_phrase_index_enabled: bool = False
 
     # Comparative split on (holdout 2026-09-12: comparative r@1 0.286->0.429); diagnostic

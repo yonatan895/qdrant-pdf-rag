@@ -599,7 +599,9 @@ in upper case only; this read also takes lower-case ones, so it skips host and p
 names: a token after `://` in the same word (a URL, in any case), and a token written all
 in lower case whose first qualifier is `www` or whose first or last qualifier is `com`,
 `org`, `net`, `edu`, `gov`, `mil`, `int` or `io` (`www.ibm.com`, `com.ibm.mq`). The same
-token in upper case is read as a name. A two-qualifier name (`SYS1.PARMLIB`) is not taken, as on the docs
+token in upper case is read as a name. So a real data set written in lower case whose first
+or last qualifier is one of those labels (`net.prod.data`, `prod.pay.com`) is not read as a
+name and gets the ordinary search; written in upper or mixed case it is read. A two-qualifier name (`SYS1.PARMLIB`) is not taken, as on the docs
 path. A name written with a member (`SYS1.PARMLIB(IEASYS00)`) is not taken either: the
 member already filters through the identifier lane (§2), and a member's own text rarely
 holds its library's name, so a phrase on the library would drop the member's chunks for a
@@ -613,10 +615,16 @@ Hebrew variants are on: the server's word tokenizer is expected to read a letter
 touches the name and its first qualifier as one token, so the bare phrase would miss a
 Hebrew line that writes the prefix against the name (a prefix with a hyphen is tokenized
 apart and found). At most four names times 41 phrases. Known miss: a letter written
-straight after the name (`PROD.PAY.MASTERב`), or a glued prefix not on the list. Each pool is fused, reranked when the reranker is on, and
-diversified on its own. The chunks of the phrase pool come first, in their own rank order,
-at most half of the result (`phrase_slots`: half of `limit`, rounded up, at least one);
-the ordinary result fills the rest, in its own order, without the chunks already taken. A
+straight after the name (`PROD.PAY.MASTERב`), or a glued prefix not on the list. Each pool
+is fused and reranked (when the reranker is on) on its own. The chunks of the phrase pool
+come first, in their own rank order, at most half of the result (`phrase_slots`: half of
+`limit`, rounded up, at least one); the ordinary result fills the rest, in its own order,
+without the chunks already taken. The merged result keeps the diversification caps of §8
+as the ordinary result does: the phrase hits are taken within `RETRIEVE_MAX_CHUNKS_PER_PAGE`
+and `RETRIEVE_MAX_CHUNKS_PER_DOC` on their own, and the ordinary fill counts them against
+both (`_phrase_candidates`, then `diversify_hits` over the whole list), so a name held by
+ten chunks of one document yields at most the per-document cap from it. Scores need not
+decrease down the result: rank, not score, is the order. A
 chunk that holds the name mentions it; that is no proof the chunk uses the data set, and
 the question's topic (a procedure step, say) comes from the ordinary half. Half is a
 constant, not a key: the named chunk was within the phrase pool's first four in every
@@ -626,9 +634,13 @@ ordinary one. No model is called and the query text is unchanged. This is not co
 retrieval (ROADMAP PR-12), which would judge a result by a confidence signal and search
 again: both prefetches always run once and both are always used.
 
-When the phrase request fails (an error, or the server refusing it, as it may for a
-generation without the index) the search is the ordinary one, as with the key off. The
-phrase request is not retried; the search span carries `rag.name_phrase=error` (else
+When the phrase request fails (an error, the server refusing it, as it may for a
+generation without the index, or no answer within `RETRIEVE_NAME_PHRASE_TIMEOUT_MS`) the
+search is the ordinary one, as with the key off. The time limit (default 2000 ms, 100 to
+10000)
+runs beside the ordinary prefetch, so a server that scans instead of using an index costs
+at most that much per named question rather than the Qdrant client's 30 s. The phrase
+request is not retried; the search span carries `rag.name_phrase=error` (else
 `hits` or `none`) and the agent logs a `name_phrase_fallback` warning holding only the
 error type, never the name or the question.
 
@@ -644,8 +656,9 @@ check each candidate's payload for the exact substring (case-sensitive, slow on 
 collection) or to refuse, which the rule above turns into the ordinary search. The sim
 test records which as its `phrase_without_index` property, and whether the bare phrase
 finds a glued-prefix line as `glued_prefix_bare_phrase`. Each pool is reranked on its own,
-so with the reranker on a named question scores two pools; the phrase request has no
-time limit of its own. Set the agent key only after
+one after the other, so with the reranker on a question that names a data set adds at most
+one more rerank call, `RERANK_TIMEOUT_S` (5 s by default) in the worst case, which the
+research validator's per-search overrun does not count. Set the agent key only after
 an ingest run logged `action: text_phrase_index` with `index: present`
 ([deploy](deploy.md#search-fixes-rollout)). Local mode builds no index and always uses the
 substring form.
@@ -653,23 +666,27 @@ substring form.
 Measured on generated documents on a dev host (sparse leg only, Qdrant local mode, i.e.
 the substring form; 395 generated jobs and 5 PARMLIB members, 406 chunks on either path;
 150 names; top 1 / top 8 / top 40; top 1 and top 8 of an 8-place result, top 40 of a
-40-place one). "Replace" is the first rule (a phrase hit replaced the result); "phrase
-first" is the rule above:
+40-place one). "Key off" is the raw ranking; "diversified" applies the §8 caps at their
+defaults (one per page, five per document); "replace" is the first rule (a phrase hit
+replaced the result); "phrase first" is the rule above without the caps, "capped" with
+them:
 
-| Question | Path | Key off | Key on, replace | Key on, phrase first |
-|---|---|---|---|---|
-| Full name | Converter PDF | 60 / 126 / 146 | 132 / 150 / 150 | 132 / 150 / 150 |
-| Full name, lower case | Converter PDF | 60 / 126 / 146 | 132 / 150 / 150 | 132 / 150 / 150 |
-| Name inside a question | Converter PDF | 58 / 126 / 146 | 132 / 150 / 150 | 132 / 150 / 150 |
-| Last two qualifiers | Converter PDF | 21 / 87 / 131 | 39 / 130 / 143 | 39 / 122 / 143 |
-| Full name | As text | 80 / 139 / 150 | 135 / 150 / 150 | 135 / 150 / 150 |
-| Full name, lower case | As text | 80 / 139 / 150 | 135 / 150 / 150 | 135 / 150 / 150 |
-| Name inside a question | As text | 80 / 140 / 150 | 135 / 150 / 150 | 135 / 150 / 150 |
-| Last two qualifiers | As text | 21 / 96 / 135 | 47 / 135 / 146 | 47 / 124 / 146 |
+| Question | Path | Key off | Key off, diversified | Replace | Phrase first | Phrase first, capped |
+|---|---|---|---|---|---|---|
+| Full name | Converter PDF | 60 / 126 / 146 | 60 / 124 / 146 | 132 / 150 / 150 | 132 / 150 / 150 | 132 / 150 / 150 |
+| Full name, lower case | Converter PDF | 60 / 126 / 146 | 60 / 124 / 146 | 132 / 150 / 150 | 132 / 150 / 150 | 132 / 150 / 150 |
+| Name inside a question | Converter PDF | 58 / 126 / 146 | 58 / 125 / 146 | 132 / 150 / 150 | 132 / 150 / 150 | 132 / 150 / 150 |
+| Last two qualifiers | Converter PDF | 21 / 87 / 131 | 21 / 83 / 131 | 39 / 130 / 143 | 39 / 122 / 143 | 39 / 120 / 139 |
+| Full name | As text | 80 / 139 / 150 | 80 / 139 / 150 | 135 / 150 / 150 | 135 / 150 / 150 | 135 / 150 / 150 |
+| Full name, lower case | As text | 80 / 139 / 150 | 80 / 139 / 150 | 135 / 150 / 150 | 135 / 150 / 150 | 135 / 150 / 150 |
+| Name inside a question | As text | 80 / 140 / 150 | 80 / 140 / 150 | 135 / 150 / 150 | 135 / 150 / 150 | 135 / 150 / 150 |
+| Last two qualifiers | As text | 21 / 96 / 135 | 21 / 96 / 135 | 47 / 135 / 146 | 47 / 124 / 146 | 47 / 124 / 146 |
 
 The last rows gain where the shortened name still has three qualifiers; there the named
 chunk sits lower in the phrase pool, and half the places keep fewer of them than
-replacing did. For 30 names built from held qualifiers in an order no chunk holds, the
+replacing did. The caps cost only the converter path's last row (122 to 120 at top 8, 143
+to 139 at top 40): that path holds every job in one document, so five per document stops
+the fill earlier; full names lose nothing. For 30 names built from held qualifiers in an order no chunk holds, the
 result equals the key-off result, and is not empty. The measurement scores only whether
 the named chunk ranks, not whether the topic passage survives; that is what the rule
 above adds (`tests/test_query_filters.py`, a Hebrew question naming a data set keeps its

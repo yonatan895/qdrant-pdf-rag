@@ -614,7 +614,9 @@ class _WordVectors:
 
 def _phrase_probe_collection(client, *, indexed: bool) -> None:
     """Generated chunks: one holds PROD.PAY.MASTER, one holds its qualifiers apart, one
-    holds nothing of it, and a Hebrew line holds it with a prefix letter glued on."""
+    holds nothing of it, a Hebrew line holds it with a prefix letter glued on; one holds a
+    name in lower case, four hold names with $, #, @ and a hyphen, and one holds their
+    qualifiers apart."""
     from qdrant_client import models
 
     from mainframe_rag.ingest.qdrant_io import TEXT_PHRASE_FIELD, TEXT_PHRASE_INDEX
@@ -634,6 +636,13 @@ def _phrase_probe_collection(client, *, indexed: bool) -> None:
         2: "//STEP020 DD DSN=PROD.GL.MASTER,DISP=SHR\n//STEP030 DD DSN=TEST.PAY.HIST,DISP=OLD",
         3: "//STEP050 EXEC PGM=SORT\n//SORTIN DD DSN=TEST.GL.DAILY,DISP=SHR",
         4: "מעתיקים את בPROD.PAY.MASTER לסרט",  # a Hebrew prefix letter glued to the name
+        5: "//SYSUT2 DD DSN=prod.pay.lower,DISP=SHR",  # a name stored in lower case
+        6: "//SYSUT3 DD DSN=SYS1.PAY$X.MASTER,DISP=SHR",
+        7: "//SYSUT4 DD DSN=SYS1.PAY#Y.MASTER,DISP=SHR",
+        8: "//SYSUT5 DD DSN=SYS1.PAY@Z.MASTER,DISP=SHR",
+        9: "//SYSUT6 DD DSN=SYS1.PAY-W.MASTER,DISP=SHR",
+        # The qualifiers of those names apart.
+        10: "//SYSUT7 DD DSN=SYS1.PAY.HIST,DISP=SHR\n//SYSUT8 DD DSN=X.MASTER.LIST,DISP=SHR",
     }
     client.upsert(PHRASE_PROBE, [
         models.PointStruct(
@@ -668,7 +677,7 @@ def test_the_text_phrase_index_on_the_pinned_server(
         text_phrase_index_state,
     )
     from mainframe_rag.retrieve.hebrew import parse_prefixes
-    from mainframe_rag.retrieve.name_phrase import phrase_filter
+    from mainframe_rag.retrieve.name_phrase import dataset_names, phrase_filter
     from mainframe_rag.retrieve.query import search
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
@@ -739,6 +748,12 @@ def test_the_text_phrase_index_on_the_pinned_server(
         found, _ = client.scroll(PHRASE_PROBE, limit=10, scroll_filter=phrase_filter(
             ["PROD.PAY.MASTER"], parse_prefixes(on.query_hebrew_prefixes)))
         assert sorted(p.id for p in found) == [1, 4]
+        for question, holder in (("prod.pay.lower", 5), ("SYS1.PAY$X.MASTER", 6),
+                                 ("SYS1.PAY#Y.MASTER", 7), ("SYS1.PAY@Z.MASTER", 8),
+                                 ("SYS1.PAY-W.MASTER", 9)):
+            names = dataset_names(question)
+            held, _ = client.scroll(PHRASE_PROBE, scroll_filter=phrase_filter(names), limit=20)
+            assert names and holder in {p.id for p in held} and 10 not in {p.id for p in held}, question
         hits, _, _ = search(client, _WordVectors(), PHRASE_PROBE, "which job reads prod.pay.master",
                             limit=3, settings=on)
         assert hits[0].chunk_id == "1"

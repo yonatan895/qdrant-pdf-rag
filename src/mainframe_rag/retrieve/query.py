@@ -45,7 +45,6 @@ from mainframe_rag.retrieve.hebrew import parse_prefixes, sparse_variant_text
 from mainframe_rag.retrieve.name_phrase import (
     dataset_names,
     phrase_filter,
-    phrase_first,
     phrase_slots,
 )
 from mainframe_rag.retrieve.rewrite import expand_query, should_rewrite
@@ -593,6 +592,33 @@ def diversify_hits(
     return selected
 
 
+def _phrase_candidates(
+    named: list[SearchHit],
+    ordinary: list[SearchHit],
+    limit: int,
+    max_per_page: int,
+    max_per_doc: int,
+) -> list[SearchHit]:
+    """The dotted-name rule's candidate order (docs/retrieval.md section 7c): the phrase
+    pool's hits first, in their own order, at most phrase_slots(limit) of them and within
+    both diversification caps on their own (no backfill), then the ordinary hits without
+    those. diversify_hits then runs over the whole list as it does over the ordinary one,
+    so the ordinary fill counts the phrase hits' pages and documents."""
+    head: list[SearchHit] = []
+    pages: dict[tuple[str, str], int] = {}
+    docs: dict[str, int] = {}
+    for hit in named:
+        if len(head) >= phrase_slots(limit):
+            break
+        page, doc = _page_key(hit), hit.doc_id
+        if pages.get(page, 0) < max_per_page and docs.get(doc, 0) < max_per_doc:
+            pages[page] = pages.get(page, 0) + 1
+            docs[doc] = docs.get(doc, 0) + 1
+            head.append(hit)
+    taken = {hit.chunk_id for hit in head}
+    return head + [hit for hit in ordinary if hit.chunk_id not in taken]
+
+
 _memoized_reranker: tuple[tuple[object, ...], Reranker | None] | None = None
 
 
@@ -1046,12 +1072,14 @@ async def _phrase_prefetch(
     phrase_flt: models.Filter,
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
+    timeout_s: float | None = None,
 ) -> list[tuple[list[models.ScoredPoint], list[models.ScoredPoint]]] | None:
     """The dotted-name key's own prefetch: per leg, one batched dense + BM25 query under the
     query's filter AND the name phrase (docs/retrieval.md section 7c). None when the server
-    errors or refuses it (a generation without the phrase index, say): the search then
-    runs as with the key off, and a text-free warning names only the error type. Tried
-    once per search, never retried."""
+    errors, refuses it (a generation without the phrase index, say) or takes longer than
+    `timeout_s` (RETRIEVE_NAME_PHRASE_TIMEOUT_MS): the search then runs as with the key off,
+    and a text-free warning names only the error type. Tried once per search, never
+    retried."""
     named = phrase_flt if flt is None else models.Filter(must=[flt, phrase_flt])
 
     async def one_leg(
@@ -1064,7 +1092,9 @@ async def _phrase_prefetch(
         return responses[0].points, responses[1].points
 
     try:
-        return await _gather_fail_fast(*(one_leg(*leg) for leg in leg_vecs))
+        return await asyncio.wait_for(
+            _gather_fail_fast(*(one_leg(*leg) for leg in leg_vecs)), timeout_s
+        )
     except Exception as exc:  # noqa: BLE001 - any failure falls back to the ordinary search
         log.warning(json_log("retrieve", "name_phrase_fallback", error=error_type(exc)))
         return None
@@ -1183,6 +1213,7 @@ async def async_search(
                     _phrase_prefetch(
                         client, collection, leg_vecs, flt, phrase_flt, prefetch_limit,
                         _dense_search_params(settings),
+                        settings.retrieve_name_phrase_timeout_ms / 1000 if settings else None,
                     )
                 )
                 try:
@@ -1219,9 +1250,8 @@ async def async_search(
         async def _ranked(
             leg_dense_points: list[list[models.ScoredPoint]],
             leg_sparse_points: list[list[models.ScoredPoint]],
-            n: int,
         ) -> list[SearchHit]:
-            """One prefetched pool fused, reranked when active, and diversified to `n`."""
+            """One prefetched pool fused and reranked when active (not yet diversified)."""
             if rerank_active and active_reranker is not None:
                 from mainframe_rag.retrieve.rerank import rerank_candidates
 
@@ -1279,21 +1309,22 @@ async def async_search(
                     fused = interleave_split_hits(fused_lists, k, fuse_limit)
                 else:
                     fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, fuse_limit)
-            return _diversify_with_span(fused, n, max_per_page, max_per_doc)
+            return fused
 
         # The dotted-name rule (section 7c): phrase hits first, at most half of the result,
-        # then the ordinary hits; the ordinary pool alone when the key is off, the question
-        # names no data set, no chunk holds the name, or the phrase request failed.
+        # then the ordinary hits, all under the same diversification caps; the ordinary pool
+        # alone when the key is off, the question names no data set, no chunk holds the
+        # name, or the phrase request failed.
         named_hits: list[SearchHit] = []
         if phrase_prefetched and any(dense or sparse for dense, sparse in phrase_prefetched):
             named_hits = await _ranked(
                 [dense for dense, _ in phrase_prefetched],
                 [sparse for _, sparse in phrase_prefetched],
-                phrase_slots(limit),
             )
-        hits = await _ranked(leg_dense_points, leg_sparse_points, limit + len(named_hits))
+        fused = await _ranked(leg_dense_points, leg_sparse_points)
         if named_hits:
-            hits = phrase_first(named_hits, hits, limit, key=lambda hit: hit.chunk_id)
+            fused = _phrase_candidates(named_hits, fused, limit, max_per_page, max_per_doc)
+        hits = _diversify_with_span(fused, limit, max_per_page, max_per_doc)
         if phrase_flt is not None:
             span.set_attribute(
                 "rag.name_phrase",

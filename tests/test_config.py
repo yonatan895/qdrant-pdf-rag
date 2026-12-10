@@ -309,6 +309,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "query_hebrew_prefixes": "ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
     "query_hebrew_variant_max_terms": 1024,
     "retrieve_name_phrase_enabled": False,
+    "retrieve_name_phrase_timeout_ms": 2000,
     "ingest_text_phrase_index_enabled": False,
     "comparative_split_enabled": True,
     "diagnostic_dualpath_enabled": False,
