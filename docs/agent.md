@@ -1390,9 +1390,11 @@ immediate 503 (row in `docs/eval.md` section 10).
   stage's reserve arithmetic, the stream's sends and the fixed 504 or terminal error
   frame, whether it is above or below `request_deadline_s`. Every other request,
   research mode included, keeps `request_deadline_s`; unset, a mode turn does too.
-  The Setting is refused at 300 s or more (`config.TOOL_RESEARCH_DEADLINE_CEILING_S`,
-  exclusive, pinned against the chart's `route.timeoutSeconds`): a value above the
-  route timeout waits for the recorded paced slow-model check and its own approval.
+  Without the recorded paced check the Setting is refused at 300 s or more
+  (`config.TOOL_RESEARCH_DEADLINE_CEILING_S`, exclusive, pinned against the chart's
+  `route.timeoutSeconds`); with it, at 3600 s or more
+  (`config.TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S`), and validate and the chart hold it
+  below the route timeout.
   A site that sets [`ROUTE_TIMEOUT_S`](deploy.md#route-timeout) has validate refuse this
   key at or above it, and, with this key unset, a request deadline of 300 s or more while
   the mode is on (ADR-0017 D6's interim rule is not lifted by a longer route, only by the

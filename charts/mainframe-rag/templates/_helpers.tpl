@@ -747,7 +747,8 @@ Docs path). Renders nothing.
 {{- end -}}
 {{- /* ADR-0017 D6 and D10 step 5: no Splunk tool is offered before the paced check and an
      approved operation deadline. The operation deadline is the agent's TOOL_RESEARCH_DEADLINE_S
-     tunable when set, else requestDeadlineSeconds; it must exceed the 300 s route timeout. */ -}}
+     tunable when set, else requestDeadlineSeconds; it must exceed 300 s (and lie below
+     route.timeoutSeconds: mainframe-rag.toolResearchPaced). */ -}}
 {{- $own := float64 (dig "agent" "TOOL_RESEARCH_DEADLINE_S" 0 (.Values.tunables | default dict)) -}}
 {{- $operation := ternary $own (float64 (.Values.requestDeadlineSeconds | default 0)) (gt $own 0.0) -}}
 {{- if not (and (eq ($s.pacedCheck | toString) "true") (gt $operation 300.0)) -}}

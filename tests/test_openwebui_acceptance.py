@@ -2165,7 +2165,7 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
     assert probe.LEDGER_HEADER == answer_tools.LEDGER_HEADER
     # The lane lists every tool of the catalogue but one, named here: the operator path the lane
     # deploys through refuses splunk_search until ADR-0017 D6's precondition holds (the paced check
-    # and an operation deadline above the 300 s route timeout, which no deadline key can set yet).
+    # and an operation deadline above 300 s and below the route timeout, which the lane does not set).
     lane_cannot_list = ("splunk_search",)
     assert checks.TOOL_RESEARCH_TOOLS + lane_cannot_list == config.TOOL_RESEARCH_TOOL_NAMES
     assert set(checks.TOOL_STOP_REASONS) < set(typing.get_args(answer_tools.ToolStopReason.__value__))
