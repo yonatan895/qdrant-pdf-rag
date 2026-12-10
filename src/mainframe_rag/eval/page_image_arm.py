@@ -293,7 +293,8 @@ class _ArmModel:
 def arm_failures(entry: dict[str, Any], answer: str, script: str | None) -> tuple[bool, bool]:
     """(gold strings missing, forbidden string present): case-folded literals over the
     answer body plus the extracted script, the answer eval's rules."""
-    from mainframe_rag.eval.answers import gold_text, missing_gold
+    from mainframe_rag.eval.answers import missing_gold
+    from mainframe_rag.eval.judging import gold_text
 
     content = gold_text(answer.strip(), script)
     forbidden = any(str(s).lower() in content.lower()

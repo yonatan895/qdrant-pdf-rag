@@ -27,6 +27,13 @@ class JudgeError(RuntimeError):
     """Judge output could not be parsed into a label — structural FAIL."""
 
 
+def gold_text(body: str, script: object) -> str:
+    """The body plus the extracted script: where a parser puts a code fence never changes gold."""
+    if isinstance(script, str) and script.strip():
+        return f"{body}\n{script.strip()}"
+    return body
+
+
 def judge_chat(client: Any, messages: list[ChatMessage]) -> Any:
     """The one judge call shape (temperature 0, bounded effort) for every judge leg."""
     return client.chat(messages, temperature=0.0, reasoning_effort=JUDGE_REASONING_EFFORT)

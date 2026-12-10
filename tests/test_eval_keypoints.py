@@ -10,6 +10,8 @@ import hashlib
 import json
 import os
 import socket
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -297,6 +299,9 @@ def _reply(*items: tuple[str, str, str | None]) -> str:
      {"K1": "missing", "K2": "missing"}, {"span_too_long": 1, "span_not_in_answer": 1}),
     (_reply(("K1", "contradicted", "first clause here"), ("K9", "missing", None)), SHOWN,
      {"K1": "contradicted", "K2": "missing"}, {"unknown_point": 1, "point_omitted": 1}),
+    # With a script, the whole body and the whole script are each "the whole answer".
+    (_reply(("K1", "covered", "first clause here"), ("K2", "covered", "second clause there")),
+     ("first clause here", "second clause there"), {"K1": "missing", "K2": "missing"}, {"span_whole_answer": 2}),
     # A repeated point is a fault and the worst status wins, in either order.
     (_reply(("K1", "covered", "first clause here"), ("K1", "contradicted", "second clause there"),
             ("K2", "missing", None)), SHOWN, {"K1": "contradicted", "K2": "missing"}, {"duplicate_point": 1}),
@@ -522,3 +527,43 @@ def test_the_graded_text_is_the_body_plus_the_extracted_script(tmp_path, judge):
     entry = json.loads(out.read_text(encoding="utf-8"))["answers"][0]
     assert entry["script"] == {"present": True, "chars": len(script.strip())}
     assert "SENTINELSCRIPT" not in (tmp_path / "s.json").read_text(encoding="utf-8")
+
+
+def test_importing_the_grader_does_not_load_onnxruntime():
+    code = "import sys, mainframe_rag.eval.keypoints; print('onnxruntime' in sys.modules)"
+    env = {**os.environ, "ORT_DISABLE_TELEMETRY": "1"}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
+    assert out.stdout.strip() == "False"
+
+
+def _edit_grading_sha(s: dict[str, Any]) -> None:
+    s["grading_identity"] = {**s["grading_identity"], "sha256": "0" * 64}
+
+
+def _drop_grading(s: dict[str, Any]) -> None:
+    del s["grading_identity"]
+
+
+def _edit_prompt(s: dict[str, Any]) -> None:
+    s["judge"]["identity"] = {**s["judge"]["identity"], "prompt_sha256": "0" * 64}
+
+
+@pytest.mark.parametrize(("edit", "code"), [
+    (_edit_grading_sha, "compare_identity"), (_drop_grading, "compare_unversioned"),
+    (_edit_prompt, "compare_identity")])
+def test_compare_refuses_another_or_a_missing_grading_or_prompt_identity(tmp_path, judge, capsys, edit, code):
+    # A grading rule change (graded text, lexical or span rule) or a judge prompt or assembly
+    # change must never read as a difference between two configurations.
+    recs = []
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        paths = build(tmp_path / name)
+        recs.append(paths["dir"] / "g.json")
+        kp.main(grade_argv(paths, recs[-1]) + ["--judge-url", judge.url, "--judge-model", "m"])
+    record = json.loads(recs[1].read_text(encoding="utf-8"))
+    assert record["summary"]["grading_identity"]["version"] == kp.GRADING_RULE_VERSION
+    edit(record["summary"])
+    recs[1].write_text(json.dumps(record), encoding="utf-8")
+    capsys.readouterr()
+    assert kp.main(["compare", "--a", str(recs[0]), "--b", str(recs[1])]) == 2
+    assert kp.REFUSALS[code] in capsys.readouterr().err

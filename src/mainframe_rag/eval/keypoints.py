@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -26,7 +27,6 @@ from urllib.parse import urlsplit
 import httpx2
 
 from mainframe_rag.eval import gold_candidates
-from mainframe_rag.eval.answers import gold_text
 from mainframe_rag.eval.datasets import (
     DEV,
     DEV_GOLDEN_PATH,
@@ -36,7 +36,7 @@ from mainframe_rag.eval.datasets import (
     read_dev_only_bytes,
     require_rc_for_golden,
 )
-from mainframe_rag.eval.judging import INLINE_CITE_RE, JSON_BLOCK_RE, JudgeError
+from mainframe_rag.eval.judging import INLINE_CITE_RE, JSON_BLOCK_RE, JudgeError, gold_text
 from mainframe_rag.eval.release_kit import DEFAULT_PRIVATE_DIR as RELEASE_SET_DIR
 from mainframe_rag.eval.statistics import DEFAULT_RESAMPLES, DEFAULT_SEED, ci95_paired
 from mainframe_rag.feedback.exchange import FORMAT as FEEDBACK_FORMAT
@@ -94,7 +94,10 @@ REFUSALS = {
     "output": ("refused: the grade record must be a new file outside any git work tree, "
                "not named like the holdout or the release set"),
     "record": "refused: the file is not a key-point grade record",
-    "compare_identity": "refused: the grade records differ in graded set, lexical rule or judge identity",
+    "compare_identity": ("refused: the grade records differ in graded set, grading rule, lexical rule "
+                         "or judge identity"),
+    "compare_unversioned": ("refused: a grade record has no grading identity (written before the grading "
+                            "rule was versioned); grade its report again"),
 }
 
 JUDGE_SYSTEM = (
@@ -114,10 +117,6 @@ JUDGE_POINT_TEMPLATE = "{kp_id} [{tier}] {text}"
 JUDGE_CUE_TEMPLATE = "- {cue}"
 JUDGE_POINT_CUE_TEMPLATE = "{kp_id}: {cue}"
 JUDGE_NO_CUES = "none"
-# Every literal byte of the prompt is in the hash, so the judge identity changes with any of them.
-PROMPT_SHA256 = hashlib.sha256(json.dumps(
-    [JUDGE_SYSTEM, JUDGE_USER_TEMPLATE, JUDGE_POINT_TEMPLATE, JUDGE_CUE_TEMPLATE,
-     JUDGE_POINT_CUE_TEMPLATE, JUDGE_NO_CUES]).encode("utf-8")).hexdigest()
 
 _PIN_RE = re.compile(r"([0-9a-fA-F]{64}) [ *]([^\r\n]+)\n?")
 _HEX64_RE = re.compile(r"[0-9a-fA-F]{64}")
@@ -541,7 +540,7 @@ def _span_fault(span: str, parts: Sequence[str]) -> str | None:
         return "span_too_long"
     if not any(shown in _ws(part) for part in parts):
         return "span_not_in_answer"
-    if shown == _ws("\n".join(parts)):
+    if any(shown == _ws(part) for part in parts):
         return "span_whole_answer"
     return None
 
@@ -731,6 +730,7 @@ def summarize(graded: GradedSet, report: Report, answers: list[dict[str, Any]],
     seen = {a["id"] for a in answers}
     summary: dict[str, Any] = {
         "kind": SUMMARY_KIND, "version": 1,
+        "grading_identity": dict(GRADING_IDENTITY),
         "graded_set": {"basename": graded.basename, "sha256": graded.sha256, "set_id": graded.set_id,
                        "version": graded.version, "rows": len(graded.rows),
                        "status": dict(sorted(Counter(r.status or "unset" for r in graded.rows.values()).items()))},
@@ -845,21 +845,50 @@ def compare(a: dict[str, Any], b: dict[str, Any], *, seed: int = DEFAULT_SEED,
     """Paired statistics of B minus A by row id; refuses unlike graded sets or judges."""
     sa, sb = a.get("summary") or {}, b.get("summary") or {}
 
-    def identity(s: dict[str, Any]) -> tuple[Any, Any, Any]:
-        return ((s.get("graded_set") or {}).get("sha256"), (s.get("lexical") or {}).get("identity"),
-                (s.get("judge") or {}).get("identity"))
+    def identity(s: dict[str, Any]) -> tuple[Any, Any, Any, Any]:
+        return ((s.get("graded_set") or {}).get("sha256"), s.get("grading_identity"),
+                (s.get("lexical") or {}).get("identity"), (s.get("judge") or {}).get("identity"))
 
+    # A record without a grading identity predates it: its graded text or rules may differ.
+    if not sa.get("grading_identity") or not sb.get("grading_identity"):
+        raise Refusal("compare_unversioned")
     if identity(sa) != identity(sb) or identity(sa)[0] is None:
         raise Refusal("compare_identity")
     judged = sa.get("judge") is not None
     return {
         "kind": COMPARE_KIND, "version": 1, "graded_set_sha256": identity(sa)[0],
-        "judge_identity": identity(sa)[2], "seed": seed, "resamples": resamples,
+        "grading_identity": identity(sa)[1], "judge_identity": identity(sa)[3], "seed": seed, "resamples": resamples,
         "delta": "b minus a, essential coverage per row (mean over repeats)",
         "metrics": {"lexical": _paired(a, b, "lexical", seed, resamples),
                     "judge": _paired(a, b, "judge", seed, resamples) if judged else None},
         "note": "statistics only; the rule that reads them is registered separately",
     }
+
+
+# --- identities -------------------------------------------------------------------------
+
+
+def source_digest(*parts: object) -> str:
+    """sha256 over strings and constants as written and functions by their source text, so an
+    edit to any part (a joiner, an order, a comment) changes the digest."""
+    chunks = [inspect.getsource(p) if callable(p) else repr(p) for p in parts]
+    return hashlib.sha256(json.dumps(chunks).encode("utf-8")).hexdigest()
+
+
+# The judge identity's prompt digest: every literal prompt byte and the code that assembles the
+# text the judge sees (graded-text parts, citation-marker removal, the gold_text join).
+PROMPT_SHA256 = source_digest(
+    JUDGE_SYSTEM, JUDGE_USER_TEMPLATE, JUDGE_POINT_TEMPLATE, JUDGE_CUE_TEMPLATE,
+    JUDGE_POINT_CUE_TEMPLATE, JUDGE_NO_CUES, INLINE_CITE_RE.pattern,
+    judge_messages, judge_answer_parts, answer_parts, gold_text)
+
+# The grading rule's identity, apart from any judge: the graded text, the lexical rule, the
+# span rule, the gates and the per-answer scores. Version 1 was the body-only text (no field).
+GRADING_RULE_VERSION = "2"
+GRADING_IDENTITY = {"version": GRADING_RULE_VERSION, "sha256": source_digest(
+    GRADING_RULE_VERSION, LEXICAL_RULE, SPAN_MIN_NONSPACE, SPAN_MAX_CHARS, _STATUS_RANK,
+    INLINE_CITE_RE.pattern, _norm, _ws, gold_text, answer_parts, judge_answer_parts, lexical_covered,
+    report_gate, _span_fault, parse_judge_reply, _lexical, _judged)}
 
 
 # --- command line -------------------------------------------------------------------------

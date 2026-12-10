@@ -24,6 +24,8 @@ from urllib.parse import urlsplit
 
 import httpx2
 
+from mainframe_rag.eval.judging import gold_text
+
 # The agent's fixed zero-hits response (agent/answer_core.py), quoted so pure helpers import
 # without the fastapi/qdrant stack; it must change with the production string.
 ZERO_HITS_ANSWER = "No supporting manual excerpts were found for this question."
@@ -258,13 +260,6 @@ def judge(
                 failures.append(f"identifier not cited or mentioned: {ident!r}")
 
     return ("fail" if failures else "pass"), failures, warns
-
-
-def gold_text(body: str, script: object) -> str:
-    """The body plus the extracted script: where a parser puts a code fence never changes gold."""
-    if isinstance(script, str) and script.strip():
-        return f"{body}\n{script.strip()}"
-    return body
 
 
 def missing_gold(entry: dict[str, Any], body: str) -> list[str]:

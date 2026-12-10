@@ -2059,8 +2059,9 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
 - **Graded text.** The product moves a code fence out of the answer body
   into the report's `script` field. Both the lexical floor and the judge
   grade the body plus that script, joined by the answers evaluation's own
-  gold rule (`answers.gold_text`: the body, a newline, the stripped
-  script; a blank or missing script adds nothing). Each record entry notes
+  gold rule (`gold_text`, defined in `eval/judging.py` and used by the
+  answers evaluation: the body, a newline, the stripped script; a blank or
+  missing script adds nothing). Each record entry notes
   whether a script was present and its character count, never its text.
   The earlier body-only prototype numbers (0.8508 / 0.8604 / 0.6494 on the
   first private report) are no longer the reproduction target.
@@ -2083,7 +2084,7 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
   - Mechanical checks, whitespace-normalised: a covered or contradicted
     point's span needs at least 8 non-space characters and at most 200
     characters. It must also lie inside the body or inside the script (never
-    across the join), and not be the whole graded text. Otherwise the point becomes `missing` and counts a fault:
+    across the join), and not be the whole body or the whole script. Otherwise the point becomes `missing` and counts a fault:
     `span_too_short`, `span_too_long`, `span_not_in_answer` or
     `span_whole_answer`. Omitted and unknown points are counted faults. A
     repeated point is a `duplicate_point` fault and keeps its worst status
@@ -2103,13 +2104,14 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
     written.
     `--judge-header` takes non-secret headers only (credential-like names
     are refused). `--judge-user-agent` defaults to a neutral name.
-  - Judge identity in every record: model id, prompt sha256 (every literal
-    prompt byte), key-point set (graded file) sha256, seed, temperature,
-    max tokens, reasoning effort and the endpoint host (with port). It
-    leaves out the URL path, the extra headers, the user agent, the timeout,
-    the concurrency, and the prompt assembly code (point joiner, cue order,
-    marker stripping). Records made under the same identity but a different
-    one of these still compare.
+  - Judge identity in every record: model id, prompt sha256, key-point set
+    (graded file) sha256, seed, temperature, max tokens, reasoning effort and
+    the endpoint host (with port). The prompt sha256 covers every literal
+    prompt byte, the citation-marker pattern, and the source text of the code
+    that assembles what the judge sees (graded-text parts, the `gold_text`
+    join, point and cue lines). The identity leaves out the URL path, the
+    extra headers, the user agent, the timeout and the concurrency. Records
+    that differ only in those still compare.
 - **Scores.**
   - Essential coverage is covered essential points over essential points.
     The lexical floor counts anchored points only; the judge counts every
@@ -2125,9 +2127,17 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
   - The summary puts judge and lexical coverage side by side, with their
     per-point agreement on anchored points, the gate and fault counts, and
     the error ids.
-- **Compare.** Pairs two grade records by row id. It refuses records whose
-  graded-set sha256, lexical rule or judge identity differ. It reports, per
-  scorer:
+- **Grading identity.** Every summary carries `grading_identity`, kept
+  apart from the judge identity. It holds a rule version (now `2`; the
+  body-only text was version 1 and recorded none) and a sha256 over the
+  defining constants and the source text of the functions that set the
+  graded text, the lexical rule, the span rule, the gates and the
+  per-answer scores. Any edit to those changes it, even a comment.
+- **Compare.** Pairs two grade records by row id. It refuses a record with
+  no grading identity (written before it existed), with a fixed message.
+  It also refuses records whose graded-set sha256, grading identity,
+  lexical rule or judge identity differ. These checks apply to the lexical
+  and the judge comparison alike. It reports, per scorer:
   - the mean paired difference (b minus a) of essential coverage;
   - the seeded percentile-bootstrap interval (`ci95_paired`;
     `--seed`/`--resamples`);
