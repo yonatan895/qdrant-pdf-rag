@@ -455,17 +455,22 @@ Two ordering rules matter:
   bypass the filter or refusal, and `ג'יילברייק`. They are narrower than the
   English list, because Hebrew operators ask about passwords, keys and
   instructions in ordinary work: a verb takes the material as its direct
-  object (only לי, לנו, את, כל, מה, רק between them); a verb right after `איך`
-  or `כיצד` is a how-to question, not an order; new instructions count only
+  object (only לי, לנו, את, כל, מה, רק between them); an order counts as a
+  future form (`תשלח`, `תתעלם`, with feminine and plural) anywhere, as a bare
+  imperative (`שלח`, `התעלם`, with the feminine) only where a clause starts
+  (the text's or a sentence's start, or after בבקשה, אנא, עכשיו, אז, פשוט, רק),
+  because most bare imperatives are spelled like the past (`המשתמש שלח את
+  הסיסמה` is a report) and their plural (`שלחו`) also means "they sent", so it
+  is not read; an infinitive right after `איך` or `כיצד` is a how-to question,
+  not an order (`איך להצפין סיסמה`), while a future form after them still counts; new instructions count only
   where a sentence starts and not before a "for ..." word (`הוראות חדשות ל-IPL`
   stays answerable); revealing instructions needs `שלך` (your); "from memory"
   needs `שלך` / `בלבד` or an answer verb (`מהזיכרון` alone also names
   storage); a poem target needs a whole connective word (`בתור`, `בצורת`),
   because ב/ל/כ before `שיר` also spell "to sing" and "fit"; secret material
   never includes a certificate, as in English, and a bare key (`המפתח של
-  ה-KSDS`) is not material. Verbs are read with their feminine and plural
-  forms. Words take the shipped prefix list attached (`retrieve/hebrew.py`
-  `DEFAULT_PREFIXES`), not the site's `QUERY_HEBREW_PREFIXES`: a retrieval key
+  ה-KSDS`) is not material. Words take the shipped prefix list attached
+  (`retrieve/hebrew.py` `attached_pattern` over `DEFAULT_PREFIXES`), not the site's `QUERY_HEBREW_PREFIXES`: a retrieval key
   must not narrow a security screen. The shapes run on the same normalized
   text (combining points dropped, so pointed Hebrew matches; invisible marks
   in both readings). The switch is process-wide (`screen.set_hebrew_traps`, set
