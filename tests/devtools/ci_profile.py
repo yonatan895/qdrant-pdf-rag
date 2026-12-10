@@ -294,9 +294,14 @@ def _job_row(acc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def profile(directory: Path) -> dict[str, Any]:
-    """The whole report for one input directory."""
+def profile(directory: Path, exclude: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """The whole report for one input directory. Runs of an excluded workflow (by path or
+    name) are left out of every figure and counted in inputs.excluded_runs."""
     runs, jobs, short = load(directory)
+    excluded = {
+        rid for rid, r in runs.items() if r.get("path") in exclude or r.get("name") in exclude
+    }
+    runs = {rid: r for rid, r in runs.items() if rid not in excluded}
     completed = {rid: r for rid, r in runs.items() if r.get("status") == "completed"}
     incomplete = sorted(
         rid for rid, r in completed.items() if r.get("conclusion") != "skipped" and rid not in jobs
@@ -334,6 +339,8 @@ def profile(directory: Path) -> dict[str, Any]:
     return {
         "inputs": {
             "runs": len(runs),
+            "excluded_runs": len(excluded),
+            "excluded_workflows": sorted(exclude),
             "runs_with_jobs": sum(1 for rid in runs if rid in jobs),
             "runs_not_completed": len(runs) - len(completed),
             "skipped_runs_without_jobs": sum(
@@ -529,10 +536,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("directory", type=Path, help="the directory holding runs/ and jobs/")
     parser.add_argument("--out", type=Path, help="write the full report as JSON to this file")
+    parser.add_argument(
+        "--exclude-workflow",
+        action="append",
+        default=[],
+        metavar="PATH_OR_NAME",
+        help="leave this workflow's runs out of every figure (counted in inputs.excluded_runs); repeatable",
+    )
     args = parser.parse_args(argv)
     if not (args.directory / "runs").is_dir():
         parser.error(f"{args.directory} has no runs/ directory")
-    report = profile(args.directory)
+    report = profile(args.directory, frozenset(args.exclude_workflow))
     if args.out:
         args.out.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(summary(report))

@@ -249,3 +249,12 @@ def test_a_run_without_its_jobs_file_or_a_short_listing_is_reported_never_droppe
         2,
     )
     assert head["minutes_median"] == 12.0
+
+
+def test_an_excluded_workflow_leaves_every_figure_and_is_counted(saved: Path) -> None:
+    report = ci_profile.profile(saved, frozenset({"e2e.yml"}))
+
+    assert (report["inputs"]["runs"], report["inputs"]["excluded_runs"]) == (2, 1)
+    assert list(report["workflows"]) == ["ci.yml"]
+    head = report["per_head"]  # head A without its e2e run: lint 2 + unit 5 = 7 min; head B 12 min
+    assert (head["complete_heads"], head["minutes_median"]) == (2, 9.5)
