@@ -2255,6 +2255,21 @@ def test_openwebui_research_switch_follows_the_agents_switch(owui_chart):
     assert env_map(docs["Deployment", "rag-agent"])["RESEARCH_MODE_ENABLED"]["value"] == "true"
 
 
+def test_openwebui_state_of_play_entry_follows_the_agents_tunable(owui_chart):
+    """One site tunable sets the agent's STATE_OF_PLAY_ENABLED and the Pipe's
+    RAG_STATE_OF_PLAY; unset or false, the Open WebUI objects render exactly as before."""
+    default = _owui(owui_chart)
+    plain = env_map(default["Deployment", "rag-openwebui"], "openwebui")
+    assert "RAG_STATE_OF_PLAY" not in plain
+    off = _owui(owui_chart, {"tunables": {"agent": {"STATE_OF_PLAY_ENABLED": False}}})
+    assert off["Deployment", "rag-openwebui"] == default["Deployment", "rag-openwebui"]
+    on = _owui(owui_chart, {"tunables": {"agent": {"STATE_OF_PLAY_ENABLED": True}}})
+    shown = env_map(on["Deployment", "rag-openwebui"], "openwebui")
+    assert set(shown) == set(plain) | {"RAG_STATE_OF_PLAY"}
+    assert shown["RAG_STATE_OF_PLAY"]["value"] == "true"
+    assert env_map(on["Deployment", "rag-agent"])["STATE_OF_PLAY_ENABLED"]["value"] == "true"
+
+
 def test_openwebui_retention_defaults_to_30_days_and_cannot_be_unset(owui_chart):
     """A 30-day window, enforced by the purge
     sidecar. Omitting it keeps 30; an explicit null fails the render."""

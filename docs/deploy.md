@@ -2841,6 +2841,30 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   ordinary answer under the default entry (ADR-0013 point 13 accepts this fallback). The grant row
   stays unused.
 
+<a id="state-of-play"></a>
+**State of play.** Off by default. One site tunable, `STATE_OF_PLAY_ENABLED=true` in
+`airgap.env` (chart `tunables.agent.STATE_OF_PLAY_ENABLED`, [site tunables](#site-tunables)),
+sets both sides: the agent's switch for the `state_of_play` field ([agent
+contract](agent.md#state-of-play)) and, with Open WebUI on, `RAG_STATE_OF_PLAY=true` on the Open
+WebUI pod, which makes the docs Pipe list one more entry, `mainframe_rag_docs.state_of_play`
+"State of play", last. Unset or `false` renders no Open WebUI variable, so the Open WebUI objects
+and every Pipe request are unchanged; `false` renders the agent variable as `"false"`.
+- **Grant the entry.** As for the other entries, an admin grants
+  `mainframe_rag_docs.state_of_play` to the docs group after the deploy.
+- **Answer length.** `STATE_OF_PLAY_MAX_TOKENS` (200..4000, unset 900, the rehearsed value)
+  caps the draft's text; the thinking reserve is added to it. It stops a runaway draft; the
+  draft's length is the prompt's job.
+- **z/OS readings.** `STATE_OF_PLAY_ZOS_STRIP_ENABLED` (unset: off). Off, a chat that holds a
+  z/OS observation gets the fixed refusal and no draft. On, each answer that read from z/OS is
+  replaced, before the model call, by a line naming what was read and when; what a later answer
+  quoted from a reading is not taken out and can reach the draft, and a person may commit the
+  draft to the team's repository. Turn it on only while every reader of that repository may read
+  every allowlisted library ([ADR-0012](adr/0012-zos-dataset-read-pilot.md), amendment of
+  2026-12-10). The lines it writes are proposed, pending the maintainer.
+- **Sharing a draft.** The entry does not share anything. Sharing a chat, the draft included, is
+  the separate chart value `openwebui.chats.share` ("Share links and temporary chats" above),
+  off by default.
+
 <a id="research-packed-cap"></a>
 **Packed-excerpt cap of research mode and tool research (ADR-0013 D4; ADR-0017 D2).** One
 optional `airgap.env` key, `RESEARCH_MAX_PACKED_EXCERPTS` (an integer from 1 to 64; a

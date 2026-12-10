@@ -1266,7 +1266,7 @@ def test_open_webui_pin_and_install_header():
     assert fields["title"] == "Rosetta"
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
-    # `os` reads only the chart's switches (research mode and tool research among them), the
+    # `os` reads only the chart's switches (research mode, tool research and state of play), the
     # audit keys, the read secret and the tool-research entry's secret; `hashlib` and `hmac`
     # compute the audit tag.
     assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
@@ -1274,7 +1274,7 @@ def test_open_webui_pin_and_install_header():
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
-        "TOOL_RESEARCH_AUDIT_KEY_ENV"}
+        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
 
@@ -3164,3 +3164,105 @@ def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_
         assert "keepalive" not in content + json.dumps(events)
         runs.append((content, statuses, terminal["tool_research"]))
     assert runs[0] == runs[1]
+
+
+
+# --- State of play (docs/agent.md#state-of-play) ------------------------------
+# One entry beyond the others, listed only with RAG_STATE_OF_PLAY=true; it never trims.
+
+SOP_ENTRY = {"id": "state_of_play", "name": "State of play"}
+SOP_MODEL = f"{FUNCTION_ID}.state_of_play"
+
+
+@pytest.fixture
+def sop_on(monkeypatch):
+    monkeypatch.setenv("RAG_STATE_OF_PLAY", "true")
+
+
+def test_state_of_play_entry_is_listed_last_only_while_the_switch_is_exactly_true(monkeypatch):
+    monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
+    monkeypatch.delenv("RAG_TOOL_RESEARCH", raising=False)
+    for value in (None, "TRUE", "1"):
+        if value is None:
+            monkeypatch.delenv("RAG_STATE_OF_PLAY", raising=False)
+        else:
+            monkeypatch.setenv("RAG_STATE_OF_PLAY", value)
+        assert docs_pipe.Pipe().pipes() == DEPTH_ENTRIES, value
+    monkeypatch.setenv("RAG_STATE_OF_PLAY", "true")
+    assert docs_pipe.Pipe().pipes() == [*DEPTH_ENTRIES, SOP_ENTRY]
+
+
+def test_state_of_play_sends_the_whole_chat_and_passes_the_agents_text_unchanged(
+        sop_on, chat_request, monkeypatch):
+    """The field at the standard depth, every turn, no searching status; the label, the
+    coverage line and the carried-over block pass the citations filter unchanged, and a draft
+    gets no answer reference (it cannot be rated)."""
+    from mainframe_rag.agent import state_of_play
+
+    monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
+    closing = ("Latest state: ok (Noa).\n\nEstablished\n- p. 3 of the listing (Noa)\n\n"
+               "Read: all 3 messages of this chat.\n\n"
+               f"{state_of_play.CITED_HEADING}\n- SA22-0000-00 Synthetic Reference, Chapter 2, p. 1-6")
+    chunk = "chatcmpl-0123456789ab"  # an id the reference line would name
+    frames = [format_openai_chunk(chunk, "m", delta_content=f"{state_of_play.LABEL}\n\n"),
+              format_openai_chunk(chunk, "m", delta_content=closing),
+              format_openai_chunk(chunk, "m", finish_reason="stop",
+                                  extra=state_of_play.final_fields()),
+              format_openai_done()]
+    fake = FakeAgent(frames)
+    turns = _messages(("user", "Noa: job failed"), ("assistant", "An answer."),
+                      ("user", "State of play"))
+    content, events = run_pipe(fake, messages=turns, body_extra={"model": SOP_MODEL})
+    (body,) = fake.bodies()
+    assert body["state_of_play"] is True and body["reasoning_depth"] == "standard"
+    assert body["messages"] == turns
+    assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
+    assert content == f"{state_of_play.LABEL}\n\n{closing}"
+    assert _statuses(events) == [
+        {"description": "Unverified draft — no eligible citation", "done": True}]
+
+
+def test_state_of_play_over_the_cap_is_one_fixed_line_where_another_entry_trims(sop_on):
+    """A z/OS observation in an early message of a chat near the cap: the default entry drops
+    it to fit; this entry sends it whole, or nothing at all, so the agent's check sees it."""
+    marked = "[z/OS observation] A.B.C(D): read from z/OS, outcome: complete."
+    turns = _messages(("user", "q " + "x" * 1000), ("assistant", marked), ("user", "y" * 3000),
+                      ("assistant", "an answer"), ("user", "State of play"))
+    small, large = docs_pipe.Pipe(), docs_pipe.Pipe()
+    small.valves.MAX_BODY_CHARS, large.valves.MAX_BODY_CHARS = 4000, 6000
+    trimmed, kept, refused = FakeAgent(), FakeAgent(), FakeAgent()
+    run_pipe(trimmed, messages=turns, pipe=small)
+    run_pipe(kept, messages=turns, pipe=large, body_extra={"model": SOP_MODEL})
+    content, _ = run_pipe(refused, messages=turns, pipe=small,
+                          body_extra={"model": SOP_MODEL})
+    assert marked not in json.dumps(trimmed.bodies())
+    assert kept.bodies()[0]["messages"] == turns
+    assert refused.requests == []
+    assert content == ("This chat is longer than the entry can read (4000 characters), so no "
+                       "state of play was written.")
+
+
+@pytest.mark.parametrize(("code", "text"), [
+    ("state_of_play_disabled", "State of play is not available in this deployment."),
+    ("state_of_play_observation_chat",
+     ("State of play is not available in this chat, because an answer in it read from z/OS. A "
+      "summary would repeat that reading as if it were still true. Look at the system again "
+      "instead.")),
+])
+def test_state_of_play_refusals_are_the_fixed_lines(sop_on, code, text):
+    fake = FakeAgent(status=422, body=json.dumps({"code": code, "message": "agent text"}).encode())
+    content, _ = run_pipe(fake, body_extra={"model": SOP_MODEL})
+    assert content == text and len(fake.requests) == 1
+
+
+def test_the_state_of_play_switch_never_changes_another_entrys_request(monkeypatch):
+    sent: list[bytes] = []
+    for value in (None, "true"):
+        if value is None:
+            monkeypatch.delenv("RAG_STATE_OF_PLAY", raising=False)
+        else:
+            monkeypatch.setenv("RAG_STATE_OF_PLAY", value)
+        fake = FakeAgent()
+        run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.standard"})
+        sent.append(fake.requests[0].content)
+    assert sent[0] == sent[1] and b"state_of_play" not in sent[0]

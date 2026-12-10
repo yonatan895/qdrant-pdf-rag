@@ -273,6 +273,13 @@ class Settings(BaseSettings):
     # keepalive comments whatever this says, and a tool-research stream states its steps by its
     # own mode switch.
     chat_stream_progress_enabled: bool = False
+    # State of play (docs/agent.md#state-of-play): one model call over the chat the request
+    # carries; off refuses the field with 422. The cap is the draft's output tokens beyond the
+    # thinking reserve. The strip key lets a chat that read from z/OS be summarised with each
+    # reading's answer replaced by a name-and-time line (ADR-0012, amended 2026-12-10).
+    state_of_play_enabled: bool = False
+    state_of_play_max_tokens: int = Field(default=900, ge=32, le=16384)
+    state_of_play_zos_strip_enabled: bool = False
     # Bounded model-directed read stage (ADR-0017); off refuses the field with 422. A tool
     # runs only when the operator lists it here (comma-separated; closed set, see
     # TOOL_RESEARCH_TOOL_NAMES) and, for a z/OS tool, the bridge registers it. The limits can
