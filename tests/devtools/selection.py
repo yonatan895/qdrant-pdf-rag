@@ -586,16 +586,16 @@ def host_factor(explicit: float | None) -> tuple[float, str]:
     folder = state_dir() / 'selection'
     for item in sorted(folder.glob('*.json'), reverse=True)[:50] if folder.is_dir() else ():
         try:
-            factor = json.loads(item.read_text(encoding='utf-8')).get('run', {}).get('host_factor')
+            run = json.loads(item.read_text(encoding='utf-8')).get('run', {})
         except (OSError, ValueError):
             continue
-        if factor:
-            found.append(factor)
+        if run.get('host_factor') and not run.get('loaded'):
+            found.append(run['host_factor'])
         if len(found) == 5:
             break
     if found:
         return statistics.median(found), f'measured: median of the last {len(found)} recorded runs'
-    return DEFAULT_HOST_FACTOR, 'default 1/1.6, no recorded run'
+    return DEFAULT_HOST_FACTOR, 'default 1/1.6, no recorded run on a quiet host'
 
 
 def catch_rate(rates: Path, budget: str) -> str:
@@ -832,7 +832,7 @@ def _report_run(outcome: dict) -> None:
 
 
 def _run(root: Path, index: Index, files: list[str], recorded: dict[str, float],
-         work: Path) -> dict:
+         work: Path, host_load_start: dict) -> dict:
     if not files:
         raise Refused('refused: the budget holds no test file; widen --budget')
     preflight_tools(root, index)
@@ -847,6 +847,8 @@ def _run(root: Path, index: Index, files: list[str], recorded: dict[str, float],
     complete = not outcome['incomplete'] and not outcome['could_not_rerun']
     outcome['host_factor'] = round(actual / estimate, 3) if estimate and complete else None
     outcome['load_end'] = host_load()
+    busiest = max(float(outcome['load_end']['loadavg'][0]), float(host_load_start['loadavg'][0]))
+    outcome['loaded'] = busiest > (os.cpu_count() or 1) / 2   # a loaded run never sets the factor
     return outcome
 
 
@@ -902,7 +904,8 @@ def main(argv: list[str] | None = None) -> int:
     code = 0
     if args.run:
         try:
-            record['run'] = _run(root, index, files, recorded[0], out_dir / f'{stamp}-run')
+            record['run'] = _run(root, index, files, recorded[0], out_dir / f'{stamp}-run',
+                                 host_load())
         except Refused as error:
             print(f'selection: {error}')
             record['run'] = {'refused': str(error)}
