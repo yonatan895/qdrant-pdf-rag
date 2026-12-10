@@ -1001,7 +1001,7 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   collections: keywords `vendor, product, version, doc_id, chunk_type,
   message_ids, members, system_codes, sha256, source_rev` plus integer `page_start`. An unindexed
   filter becomes a scan.
-- With `INGEST_TEXT_PHRASE_INDEX_ENABLED=true` (`ingest_text_phrase_index_enabled`, default
+- <a id="dotted-name-phrase-index"></a>With `INGEST_TEXT_PHRASE_INDEX_ENABLED=true` (`ingest_text_phrase_index_enabled`, default
   off) the same step adds a full-text index on `text` (`qdrant_io.TEXT_PHRASE_INDEX`: word
   tokenizer, lower case, phrase matching, memory `cold`), which the dotted-name phrase match
   reads, and so does the name sweep ([retrieval](retrieval.md#dotted-name-phrase),
@@ -1017,8 +1017,14 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   index, and `clone_collection` recreates a full-text index with its own parameters (any
   other index from its type, as before). Creating it is a writer action of the ingest Job;
   serving credentials only read it. Local mode builds no payload index and reads as
-  `unknown`. Not run against a pinned server; its memory and build time on a production-size
-  collection are not measured.
+  `unknown`. The server's read-back of the index, the clone keeping its parameters and the
+  phrase match are expected from the pinned client and proved by the sim lane
+  (`tests/test_integration_sim.py::test_the_text_phrase_index_on_the_pinned_server`), not
+  observed on the dev host; its memory and build time on a production-size collection are
+  not measured. A crash while the carried generation is being copied makes the next run
+  re-parse and re-embed every document, as any interrupted clone does; deleting the
+  partial generation, its `__completions` control collection and the publish state file
+  before the rerun lets it carry again.
 - `ensure_collection` verifies the stored dim against settings on both the
   named-vector and single-vector schemas, raising `DimMismatchError`.
 - Bulk indexing raises the threshold to 2³⁰ KB vs the 20000 default — and

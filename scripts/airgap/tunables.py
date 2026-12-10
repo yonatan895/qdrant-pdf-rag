@@ -243,14 +243,16 @@ TUNABLES: tuple[Tunable, ...] = (
             "QUERY_HEBREW_PREFIX_VARIANTS_ENABLED is true.",
             pattern="^[\u05d0-\u05ea]{1,2}(?:,[\u05d0-\u05ea]{1,2}){0,39}$",
             shape="one to 40 prefixes of one or two Hebrew letters, separated by commas"),
-    Tunable("QUERY_HEBREW_VARIANT_MAX_TERMS", "int", 256, _AGENT, "measured",
-            "Terms the Hebrew prefix variants add to one sparse query; the rest are dropped, stripped "
-            "forms first, and the question itself is always kept whole.",
+    Tunable("QUERY_HEBREW_VARIANT_MAX_TERMS", "int", 1024, _AGENT, "measured",
+            "Terms the Hebrew prefix variants add to one sparse query (every stripped form first, then "
+            "the prefixed forms word by word); the rest are dropped and the question itself is always "
+            "kept whole. 1024 holds a question of 17 Hebrew words at the measured 59 terms a word.",
             minimum=1, maximum=4096),
     Tunable("RETRIEVE_NAME_PHRASE_ENABLED", "bool", False, _AGENT, "measured",
-            "A question naming a data set (three or more qualifiers, no member) is searched first with "
-            "the name as a phrase on stored text, then as before when no chunk holds it. Set it after an "
-            "ingest run with INGEST_TEXT_PHRASE_INDEX_ENABLED has published (docs/retrieval.md section 7c)."),
+            "A question naming a data set (three or more qualifiers, no member) gets the chunks that hold "
+            "the name as a phrase first, at most half of the result, and the ordinary search fills the "
+            "rest. Set it after an ingest run with INGEST_TEXT_PHRASE_INDEX_ENABLED logged the index as "
+            "present (docs/retrieval.md section 7c)."),
     # Where-used by exact name (docs/retrieval.md section 7d): a read-only agent route, no model.
     Tunable("NAME_SWEEP_ENABLED", "bool", False, _AGENT, "operational",
             "The agent serves POST /v1/where-used: every stored chunk whose text holds one exact name, "

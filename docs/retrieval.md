@@ -542,16 +542,21 @@ The list is `QUERY_HEBREW_PREFIXES` (comma-separated, one or two Hebrew letters 
 most 40), by default the 20 forms the measurement used: ה ב ל מ ש ו כ and וה שה מה וב ול
 ומ וש וכ שב של שמ כש מש. Both directions are needed: on the measurement below, the strip
 direction alone leaves the bare-noun question at its pinned 110 of 200, because a bare
-question only meets a prefixed section through the add direction. The study stripped any
-one or two of the seven single letters; this strips listed prefixes only, and reproduces
-the study's numbers exactly.
+question only meets a prefixed section through the add direction. The measurement's own
+script stripped any one or two of the seven single letters; this strips listed prefixes
+only, and reproduces its numbers exactly.
 
-`QUERY_HEBREW_VARIANT_MAX_TERMS` (default 256, 1 to 4096) bounds the added terms per leg.
+`QUERY_HEBREW_VARIANT_MAX_TERMS` (default 1024, 1 to 4096) bounds the added terms per leg.
 Terms are added in a fixed order (every stripped form, then the prefixed forms word by
 word, a term the question already holds skipped) and those past the ceiling are dropped:
-never an error, and the question itself always stays whole. The measured questions add at
-most 249 terms (two to eight Hebrew words); a longer question loses the prefixed forms of
-its last words first.
+never an error, and the question itself always stays whole; a longer question loses the
+prefixed forms of its last words first. A Hebrew word adds 43 terms on average and at most
+59 (the 426 distinct words of the generated procedures, default list), so 1024 holds a
+question of 17 distinct Hebrew words at the worst and about 23 on average. A ceiling of 256
+cut 2,135 of the generated procedures' 3,840 sentences read as questions (all but 9 of the
+2,144 with nine or more distinct Hebrew words) and none of the measured questions (two to
+eight words, at most 249 terms); 1024 cut none of them. An independent review measured the BM25 encoder at about 3 ms for 4,096 added terms on a
+dev host; the server's cost of a sparse query that long is not measured.
 
 What does not change: the dense leg, the identifiers and filters, `query_kind`, the rerank
 text and `embedded_texts` (the embed-input bound is a dense-leg bound; the BM25 encoder is
@@ -587,49 +592,90 @@ holds the name. With `RETRIEVE_NAME_PHRASE_ENABLED=true` (`retrieve_name_phrase_
 operator's question, in the ADR-0012 grammar the docs-path read uses
 (`mainframe_rag/zos_names.py`): ASCII letters folded to upper case (only ASCII, so no other
 character becomes a name letter), three or more qualifiers, at most 44 characters,
-standing alone (a full stop, comma or quote ends it; `&HLQ..X` is not a name), at most
-four per question. A two-qualifier name (`SYS1.PARMLIB`) is not taken, as on the docs
+standing alone (a full stop, comma or quote ends it; `&HLQ..X` is not a name; a hyphen
+before it ends it only after a Hebrew letter, so `ב-PROD.PAY.MASTER` is read, the junction
+rule identifiers use), at most four per question. The docs-path read takes names written
+in upper case only; this read also takes lower-case ones, so it skips host and package
+names: a token after `://` in the same word (a URL, in any case), and a token written all
+in lower case whose first qualifier is `www` or whose first or last qualifier is `com`,
+`org`, `net`, `edu`, `gov`, `mil`, `int` or `io` (`www.ibm.com`, `com.ibm.mq`). The same
+token in upper case is read as a name. A two-qualifier name (`SYS1.PARMLIB`) is not taken, as on the docs
 path. A name written with a member (`SYS1.PARMLIB(IEASYS00)`) is not taken either: the
 member already filters through the identifier lane (§2), and a member's own text rarely
 holds its library's name, so a phrase on the library would drop the member's chunks for a
 manual chunk that names both.
 
-Each leg's prefetch then runs first under the query's own filter AND "the stored `text`
-holds one of the names as a phrase" (`models.MatchPhrase`). When both legs come back
-empty, the ordinary prefetch runs unchanged (its own identifier retry included), so a name
-no chunk holds never empties the result: it costs one extra batch. When the phrase batch
-returns anything, that is the result: chunks that do not hold the name are not mixed in.
-No model is called and the query text is unchanged. The empty-result step is the same
-kind of rule as the identifier filter's relaxed retry (§2): a filter that matched nothing
-is dropped. It is not corrective retrieval (ROADMAP PR-12), which would judge a non-empty
-result by a confidence signal and search again; here a non-empty phrase result is always
-kept.
+The search then runs two prefetches side by side: the ordinary one, unchanged, and one per
+leg under the query's own filter AND "the stored `text` holds one of the names as a
+phrase" (`models.MatchPhrase`). Each name is also asked with every prefix of
+`QUERY_HEBREW_PREFIXES` glued to its first qualifier (`בPROD.PAY.MASTER`), whether or not the
+Hebrew variants are on: the server's word tokenizer is expected to read a letter that
+touches the name and its first qualifier as one token, so the bare phrase would miss a
+Hebrew line that writes the prefix against the name (a prefix with a hyphen is tokenized
+apart and found). At most four names times 41 phrases. Known miss: a letter written
+straight after the name (`PROD.PAY.MASTERב`), or a glued prefix not on the list. Each pool is fused, reranked when the reranker is on, and
+diversified on its own. The chunks of the phrase pool come first, in their own rank order,
+at most half of the result (`phrase_slots`: half of `limit`, rounded up, at least one);
+the ordinary result fills the rest, in its own order, without the chunks already taken. A
+chunk that holds the name mentions it; that is no proof the chunk uses the data set, and
+the question's topic (a procedure step, say) comes from the ordinary half. Half is a
+constant, not a key: the named chunk was within the phrase pool's first four in every
+full-name question measured below, and a smaller share lost some (a quarter of eight
+places kept 148 and 150 of 150 at top 8). When no chunk holds the name the result is the
+ordinary one. No model is called and the query text is unchanged. This is not corrective
+retrieval (ROADMAP PR-12), which would judge a result by a confidence signal and search
+again: both prefetches always run once and both are always used.
+
+When the phrase request fails (an error, or the server refusing it, as it may for a
+generation without the index) the search is the ordinary one, as with the key off. The
+phrase request is not retried; the search span carries `rag.name_phrase=error` (else
+`hits` or `none`) and the agent logs a `name_phrase_fallback` warning holding only the
+error type, never the name or the question.
 
 The server needs the full-text index that `INGEST_TEXT_PHRASE_INDEX_ENABLED` builds
-([ingest.md](ingest.md) §8): word tokenizer, lower case, phrase matching. Read from the
-pinned client (qdrant-client 1.19.0: `TextIndexParams.phrase_matching`, `MatchPhrase`, and
-its local-mode notes), not run against a pinned server: with the index, the phrase is the
-name's word tokens in a row, case-insensitively, so `PROD.PAY.MASTER` also matches
-`PROD.PAY.MASTER.OLD` and `prod pay master`; without one, the server checks each
-candidate's payload for the exact substring (case-sensitive, and expected to be slow on a
-large collection). Set the agent key only after an ingest run with the index key has
-published. Local mode builds no index and always uses the substring form.
+([ingest.md](ingest.md) §8): word tokenizer, lower case, phrase matching. What the pinned
+server does is expected from the pinned client (qdrant-client 1.19.0:
+`TextIndexParams.phrase_matching`, `MatchPhrase`, and its local-mode notes) and proved by
+the sim lane (`tests/test_integration_sim.py::test_the_text_phrase_index_on_the_pinned_server`),
+not observed on the dev host: with the index, the phrase is expected to be the name's word
+tokens in a row, case-insensitively, so `PROD.PAY.MASTER` would also match
+`PROD.PAY.MASTER.OLD` and `prod pay master`; without one, the server is expected to
+check each candidate's payload for the exact substring (case-sensitive, slow on a large
+collection) or to refuse, which the rule above turns into the ordinary search. The sim
+test records which as its `phrase_without_index` property, and whether the bare phrase
+finds a glued-prefix line as `glued_prefix_bare_phrase`. Each pool is reranked on its own,
+so with the reranker on a named question scores two pools; the phrase request has no
+time limit of its own. Set the agent key only after
+an ingest run logged `action: text_phrase_index` with `index: present`
+([deploy](deploy.md#search-fixes-rollout)). Local mode builds no index and always uses the
+substring form.
 
 Measured on generated documents on a dev host (sparse leg only, Qdrant local mode, i.e.
 the substring form; 395 generated jobs and 5 PARMLIB members, 406 chunks on either path;
-150 names; top 1 / top 8 / top 40):
+150 names; top 1 / top 8 / top 40; top 1 and top 8 of an 8-place result, top 40 of a
+40-place one). "Replace" is the first rule (a phrase hit replaced the result); "phrase
+first" is the rule above:
 
-| Question | Converter PDF: key off | key on | As text: key off | key on |
+| Question | Path | Key off | Key on, replace | Key on, phrase first |
 |---|---|---|---|---|
-| Full name | 60 / 126 / 146 | 132 / 150 / 150 | 80 / 139 / 150 | 135 / 150 / 150 |
-| Full name, lower case | 60 / 126 / 146 | 132 / 150 / 150 | 80 / 139 / 150 | 135 / 150 / 150 |
-| Name inside a question | 58 / 126 / 146 | 132 / 150 / 150 | 80 / 140 / 150 | 135 / 150 / 150 |
-| Last two qualifiers | 21 / 87 / 131 | 39 / 130 / 143 | 21 / 96 / 135 | 47 / 135 / 146 |
+| Full name | Converter PDF | 60 / 126 / 146 | 132 / 150 / 150 | 132 / 150 / 150 |
+| Full name, lower case | Converter PDF | 60 / 126 / 146 | 132 / 150 / 150 | 132 / 150 / 150 |
+| Name inside a question | Converter PDF | 58 / 126 / 146 | 132 / 150 / 150 | 132 / 150 / 150 |
+| Last two qualifiers | Converter PDF | 21 / 87 / 131 | 39 / 130 / 143 | 39 / 122 / 143 |
+| Full name | As text | 80 / 139 / 150 | 135 / 150 / 150 | 135 / 150 / 150 |
+| Full name, lower case | As text | 80 / 139 / 150 | 135 / 150 / 150 | 135 / 150 / 150 |
+| Name inside a question | As text | 80 / 140 / 150 | 135 / 150 / 150 | 135 / 150 / 150 |
+| Last two qualifiers | As text | 21 / 96 / 135 | 47 / 135 / 146 | 47 / 124 / 146 |
 
-The last row gains where the shortened name still has three qualifiers. For 30 names
-built from held qualifiers in an order no chunk holds, the result equals the key-off
-result, and is not empty. Not measured: the server's tokenized phrase match, the index's
-memory and build time on a production-size collection, and the dense leg.
+The last rows gain where the shortened name still has three qualifiers; there the named
+chunk sits lower in the phrase pool, and half the places keep fewer of them than
+replacing did. For 30 names built from held qualifiers in an order no chunk holds, the
+result equals the key-off result, and is not empty. The measurement scores only whether
+the named chunk ranks, not whether the topic passage survives; that is what the rule
+above adds (`tests/test_query_filters.py`, a Hebrew question naming a data set keeps its
+procedure chunk). Not measured: the server's tokenized phrase match, the index's memory
+and build time on a production-size collection, and the dense leg. `scripts/capture_pool.py`
+captures the ordinary pool only, so a replay with the key on measures the ordinary search.
 
 <a id="name-sweep"></a>
 ## 7d. Where-used by exact name: the name sweep (default off)
@@ -655,7 +701,8 @@ character that is not a letter or digit of any script, so a Hebrew prefix writte
 onto the name (`בPROD.PAY.MASTER`) is one token with the name's first part: the same filter
 therefore also holds the name with each prefix of `QUERY_HEBREW_PREFIXES` written before it
 (the list search's prefix variants use, §7b; 20 by default, at most 40), as alternatives of
-one condition, so they add no scroll and share the ceilings. Code then keeps a candidate only
+one condition built by search's own `name_phrase.phrase_filter` (§7c), so they add no scroll
+and share the ceilings. Code then keeps a candidate only
 when `name_pattern` finds the name whole in its text, ASCII case folded: no ASCII name
 character or `&` on either side (a Hebrew letter does not lengthen the name); for a data set
 name also no dot before it, no name character and hyphen before it, and no hyphen or dot

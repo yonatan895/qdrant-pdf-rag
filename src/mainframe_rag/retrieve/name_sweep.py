@@ -36,14 +36,13 @@ from typing import TYPE_CHECKING, Any, Literal
 from qdrant_client import models
 
 from mainframe_rag.ports import maybe_await
+from mainframe_rag.retrieve.name_phrase import phrase_filter
 from mainframe_rag.retrieve.query import hit_from_payload
 from mainframe_rag.zos_names import MVS_DSN_MAX, MVS_MEMBER, MVS_NAME_RE
 
 if TYPE_CHECKING:
     from mainframe_rag.ports import AsyncQdrantReader, QdrantReader
 
-# The payload field the phrase index is built on (ingest/qdrant_io.py TEXT_PHRASE_FIELD).
-PHRASE_FIELD = "text"
 # Points one scroll page asks for; the registered ceilings bound the pages and the points.
 SCROLL_PAGE = 128
 # What a sweep reads of each candidate: the text it checks and the fields a hit shows.
@@ -131,12 +130,10 @@ def sweep_filter(
     name: str, scope: models.Filter | None = None, prefixes: tuple[str, ...] = ()
 ) -> models.Filter:
     """The scroll filter, within the scope: the name as a phrase on the stored text, or the
-    name with one of `prefixes` written straight before it (one token with its first part)."""
-    phrases: list[models.Condition] = [
-        models.FieldCondition(key=PHRASE_FIELD, match=models.MatchPhrase(phrase=prefix + name))
-        for prefix in ("", *prefixes)
-    ]
-    held = phrases[0] if len(phrases) == 1 else models.Filter(should=phrases)
+    name with one of `prefixes` written straight before it (one token with its first part),
+    built by search's own phrase filter (retrieve/name_phrase.py)."""
+    held = phrase_filter([name], prefixes)
+    assert held is not None  # one name always gives a filter
     return models.Filter(must=[held] if scope is None else [scope, held])
 
 

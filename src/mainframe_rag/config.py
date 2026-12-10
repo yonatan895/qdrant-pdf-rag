@@ -226,7 +226,7 @@ class Settings(BaseSettings):
         default="ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
         pattern=HEBREW_PREFIX_LIST_PATTERN,
     )
-    query_hebrew_variant_max_terms: int = Field(default=256, ge=1, le=4096)
+    query_hebrew_variant_max_terms: int = Field(default=1024, ge=1, le=4096)
     # Dotted data set names as a phrase on stored text (retrieve/name_phrase.py, docs/retrieval.md
     # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).
     retrieve_name_phrase_enabled: bool = False
