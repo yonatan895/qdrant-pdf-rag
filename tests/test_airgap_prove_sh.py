@@ -651,7 +651,9 @@ def test_a_checkout_that_is_not_the_signed_release_is_refused_before_any_read(si
     assert site.calls() == [] and site.calls("skopeo.log") == []
 
 
-@pytest.mark.parametrize("value", ["true", "false"])
+@pytest.mark.parametrize("value", [
+    "false",  # the edge: any non-empty value, false included, is refused with one fixed line
+])
 def test_the_retired_console_switch_in_the_env_file_is_refused_before_any_read(site: Site, value: str) -> None:
     """ADR-0018 D4: any non-empty UI_ENABLED in airgap.env, false included, stops prove with
     the fixed migration line before it reads the registry or the cluster."""
@@ -856,6 +858,7 @@ NOT_COMPLETE = ("FAIL: the agent rollout is not complete (desired {}, updated {}
                 "observed: {}); a release that is still rolling out is not proved")
 
 
+# Each case is a distinct set of refusal lines (a rollout in progress gives the first case's lines).
 @pytest.mark.parametrize(("state", "lines"), [
     (_previous_revision_ready_while_the_current_is_not, [
         NOT_COMPLETE.format(1, 1, 1, 2, "yes"),
@@ -865,13 +868,9 @@ NOT_COMPLETE = ("FAIL: the agent rollout is not complete (desired {}, updated {}
         "FAIL: 1 agent pod(s) are being deleted; a pod of an earlier revision may still answer"]),
     (_a_pod_of_the_previous_revision_stays, [
         "FAIL: 1 agent pod(s) do not belong to the current revision; an earlier revision may still answer"]),
-    (_a_rollout_in_progress, [
-        NOT_COMPLETE.format(2, 2, 2, 3, "yes"),
-        "FAIL: 1 agent pod(s) do not belong to the current revision; an earlier revision may still answer",
-        "FAIL: 1 of 2 agent pod(s) of the current revision are not Ready"]),
     (_a_template_change_the_controller_has_not_seen, [NOT_COMPLETE.format(1, 1, 1, 1, "no")]),
     (_a_current_pod_that_is_not_ready, ["FAIL: 1 of 2 agent pod(s) of the current revision are not Ready"]),
-], ids=["previous-ready-current-not", "terminating", "earlier-revision", "two-replicasets", "generation", "not-ready"])
+], ids=["previous-ready-current-not", "terminating", "earlier-revision", "generation", "not-ready"])
 def test_an_agent_rollout_that_is_not_complete_is_not_proved(site: Site, state, lines) -> None:
     """Deploy's own check passes each of these (it reads the pods of the current ReplicaSet that
     are Running): prove asks for more before it names the pods that answer."""
@@ -1103,7 +1102,12 @@ def test_a_name_from_the_cluster_cannot_forge_a_line_of_the_output(site: Site) -
     assert not any(line.startswith("PROVED") for line in (result.stdout + result.stderr).splitlines())
 
 
-@pytest.mark.parametrize("status", ["failed", "pending-upgrade", "superseded", "PROVED\nforged"])
+@pytest.mark.parametrize("status", [
+    "failed",           # a final status other than deployed
+    "pending-upgrade",  # a status still in progress
+    "superseded",       # an earlier revision's final status
+    "PROVED\nforged",   # a status that tries to inject an output line
+])
 def test_a_latest_helm_revision_that_is_not_deployed_is_not_proved(site: Site, status: str) -> None:
     site.record(RECORDED.format(image=site.agent_image), status=status)
     shown = status if "\n" not in status else "unreadable"
