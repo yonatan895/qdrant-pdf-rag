@@ -1427,7 +1427,8 @@ def test_feedback_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
 
 def test_site_eval_unset_maps_nothing_and_set_keys_map_alone(monkeypatch, mapper_env):
     """Unset renders nothing (no siteEval block, the chart default applies); each set key maps
-    to its own chart value and nothing else, whatever the switch says."""
+    to its own chart value and nothing else, whatever the switch says. The arms reach the
+    release values as typed, and only those: the ingest and generations values carry none."""
     default = mapped(mapper_env)
     assert "siteEval" not in default and "site_eval" not in json.dumps(default).lower()
     monkeypatch.setenv("SITE_EVAL_START", "08:09")
@@ -1438,9 +1439,9 @@ def test_site_eval_unset_maps_nothing_and_set_keys_map_alone(monkeypatch, mapper
         monkeypatch.setenv(key, value)
     values = mapped(mapper_env)
     assert values["siteEval"] == {"enabled": True, "start": "08:09", "windowMinutes": 30, "maxCalls": 102,
-                                  "pauseSeconds": 0.5, "rows": 400, "concurrency": 2, "stopAfterFailures": 5,
-                                  "arms": "ANSWER_HIT_LIMIT:32"}
+                                  "pauseSeconds": 0.5, "rows": 400, "concurrency": 2, "stopAfterFailures": 5}
     assert {k: v for k, v in values.items() if k != "siteEval"} == default
+    assert mapped(mapper_env, "--without-ingest-job")["siteEval"]["arms"] == "ANSWER_HIT_LIMIT:032"
     monkeypatch.setenv("SITE_EVAL_ENABLED", "no")
     monkeypatch.setenv("SITE_EVAL_PAUSE_S", "60")
     assert mapped(mapper_env)["siteEval"]["enabled"] is False

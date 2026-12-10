@@ -2292,6 +2292,8 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
             candidate = Settings()
         expected: tuple[str, ...] | None = tuple(candidate.away_from_default())
     except ValidationError:
+        # Not applicable: a value the grammar admits but the key's own form refuses (a word for
+        # a number) shows in no kind either.
         candidate, expected = settings, None
     flags = (research and bool(settings.research_mode_enabled),
              research and bool(candidate.research_mode_enabled))
@@ -2299,7 +2301,7 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
         expected = None        # a research tunable with research mode off changes no answer
     kinds: dict[str, int] = {}
     switch = dict(keys).get(site_arms.RESEARCH_SWITCH)
-    for key, value in keys:
+    for key, value in keys if candidate is not settings else ():
         kind = site_arms.ARM_KEYS[key]
         if kind == site_arms.UNSEEN or (
                 kind in (site_arms.RESEARCH_LIMIT, site_arms.RESEARCH_PACKED) and switch is not None):

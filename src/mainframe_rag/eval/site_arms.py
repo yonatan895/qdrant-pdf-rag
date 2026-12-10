@@ -7,7 +7,7 @@ allow-list: one entry per key, with the kind of row field that shows the arm. A 
 by one entry. Tool research, z/OS reads, feedback and every other integration have no entry
 and never will: an arm changes how an answer is retrieved, packed or reasoned, nothing else.
 
-Stdlib only and loadable as a file: validate (scripts/airgap/model_config.py, `python3 -I` on
+Stdlib only and loadable as a file: validate (scripts/airgap/site_eval_arms.py, `python3 -I` on
 the bastion, which cannot import the package) loads this file by its path; the night imports
 it. Written for the bastion's oldest python3: no syntax newer than 3.9 runs here.
 """
@@ -73,29 +73,32 @@ RELEASE_LIST = "default"
 MAX_ARMS = 12
 MAX_KEYS_PER_ARM = 4
 
-# THE GRAMMAR, defined once here: validate (scripts/airgap/model_config.py) and the night parse
-# with parse_arms; the chart schema's pattern and the registry description mirror PATTERN and
-# FORM, and tests/test_airgap_site_eval_sh.py holds both to it. One arm is KEY:value pairs
+# THE GRAMMAR, defined once here: validate (scripts/airgap/site_eval_arms.py) and the night
+# parse with parse_arms; the chart schema's pattern and the registry description mirror PATTERN
+# and FORM, and tests/test_airgap_site_eval_sh.py holds both to it. One arm is KEY:value pairs
 # joined by '+'; arms are joined by ','; or one of the words none and default. The value lives
-# in airgap.env, which sh sources: ALPHABET (letters, digits and _ : + , exactly the characters
-# PATTERN admits) holds no character sh treats specially in an
+# in airgap.env, which sh sources: ALPHABET (letters, digits and _ : + ,; PATTERN admits no
+# other character) holds no character sh treats specially in an
 # assignment word, so however the line is quoted the value is one word that sets this key
 # and nothing else, runs nothing and expands nothing.
 ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:+,")
 ARM_SEP = ","
 PAIR_SEP = "+"
 KEY_SEP = ":"
-_PAIR = r"[A-Z][A-Z0-9_]*:[a-z0-9]+"
-_ARM = _PAIR + r"(\+" + _PAIR + r")*"
-# The whole value (empty: unset): its alphabet and shape. The chart schema's siteEval.arms
-# pattern is this string; parse_arms narrows further (the allow-list, each key's value words,
-# at most MAX_ARMS arms of MAX_KEYS_PER_ARM keys), and validate refuses what it refuses.
+_KEY_FORM = r"[A-Z][A-Z0-9_]{0,63}"
+# Every value an allow-listed key can take is digits or a closed word: nothing else is read.
+_VALUE_FORM = r"[0-9]{1,6}|true|false|low|medium|high|xhigh"
+_PAIR = _KEY_FORM + r":(" + _VALUE_FORM + r")"
+_ARM = _PAIR + r"(\+" + _PAIR + r"){0," + str(MAX_KEYS_PER_ARM - 1) + r"}"
+# The whole value (empty: unset): its alphabet and shape, as typed (a padded integer and pairs
+# in any order included). The chart schema's siteEval.arms pattern is this string; parse_arms
+# narrows further (the allow-list, a key twice in an arm, a repeated arm, at most MAX_ARMS
+# arms), and validate refuses what it refuses.
 PATTERN = r"^(|none|default|" + _ARM + r"(," + _ARM + r")*)$"
 FORM = "KEY:value pairs joined by '+', arms joined by ','"
 
-_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-# Every value an allow-listed key can take is digits or a closed word: nothing else is read.
-_VALUE = re.compile(r"[0-9]{1,6}|true|false|low|medium|high|xhigh")
+_KEY = re.compile(_KEY_FORM)
+_VALUE = re.compile(_VALUE_FORM)
 
 GRAMMAR = ("SITE_EVAL_ARMS must be none, default, or arms of one to four " + FORM
            + ", for example ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false+ANSWER_HIT_LIMIT:24")

@@ -878,7 +878,8 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
     registry key: the grammar; a key that is not an operator key, or not one an arm may set; a
     value outside its key's range or equal to the serving value; a reranker the site does not
     configure, a research tunable with research mode off, research mode without a request
-    deadline, an effort the served template does not list. A valid list maps canonical."""
+    deadline, an effort the served template does not list. A valid list reaches the chart as
+    typed (the night reads it the same way)."""
     from scripts.airgap import model_config
     from scripts.airgap.config_tool import check_config
 
@@ -910,8 +911,9 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
         errors = site_errors({"SITE_EVAL_ARMS": arms, **extra})
         assert errors == [rule], (arms, errors)
         assert "CANARY" not in errors[0] and "99999" not in errors[0]
+    assert site_errors({"SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false"}) == []
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false"}) == {
-        "arms": "ANSWER_EXPAND_ENABLED:false+ANSWER_HIT_LIMIT:32"}
+        "arms": "ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false"}
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "none"}) == {"arms": "none"}
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "default"}) == {"arms": "default"}
     assert site_errors({"SITE_EVAL_ARMS": "RERANK_ENABLED:true", "RERANK_BASE_URL": "http://rerank.invalid"}) == []

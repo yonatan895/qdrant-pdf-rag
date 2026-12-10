@@ -2937,6 +2937,33 @@ def test_unset_and_none_run_no_arm_and_default_runs_the_release_list() -> None:
         sn.arm_plans({**env, "SITE_EVAL_ARMS": " ANSWER_HIT_LIMIT:32"}, serving)
 
 
+def _plans(arms: str) -> tuple[Any, ...]:
+    from mainframe_rag.config import Settings
+
+    env = {"PATH": os.environ.get("PATH", ""), "LLM_BASE_URL": "http://gateway.invalid/v1",
+           "LLM_MODEL_REASONING": "m"}
+    with sn._environ(sn.child_env(env)):
+        serving = Settings()
+    return sn.arm_plans({**env, "SITE_EVAL_ARMS": arms}, serving)
+
+
+def test_an_arm_typed_with_a_padded_integer_and_pairs_out_of_order_is_its_canonical_arm() -> None:
+    """The value reaches the pod as the operator typed it: the same arm, under the same ledger
+    name, as its canonical spelling; a repeat in another spelling is still refused."""
+    typed = _plans("ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false")
+    assert typed == _plans("ANSWER_EXPAND_ENABLED:false+ANSWER_HIT_LIMIT:32")
+    assert [sn.site_arms.label(plan.keys) for plan in typed] == ["ANSWER_EXPAND_ENABLED:false+ANSWER_HIT_LIMIT:32"]
+    with pytest.raises(sn.PlanError):
+        _plans("ANSWER_HIT_LIMIT:32,ANSWER_HIT_LIMIT:032")
+
+
+def test_a_word_where_the_key_takes_a_number_is_an_arm_the_site_cannot_run() -> None:
+    """The grammar admits the word; the key's own form refuses it, so the arm closes as not
+    applicable instead of stopping the night."""
+    [plan] = _plans("ANSWER_HIT_LIMIT:low")
+    assert (plan.expected, plan.kinds) == (None, ())
+
+
 def test_an_arm_whose_candidate_answers_nothing_on_three_nights_is_not_runnable_and_the_list_moves_on(
         tmp_path: Path) -> None:
     world = World()
