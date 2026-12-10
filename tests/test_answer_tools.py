@@ -793,6 +793,31 @@ async def test_cancelling_the_stage_cancels_the_call_in_flight_and_starts_no_oth
 # --- start-up validation (ADR-0017 D2, D10) -------------------------------------------------
 
 
+@pytest.mark.parametrize(("overrides", "starts"), [
+    ({"tool_research_splunk_paced_check": True, "request_deadline_s": 301.0}, True),
+    # The paced check not recorded.
+    ({"tool_research_splunk_paced_check": False, "request_deadline_s": 301.0}, False),
+    # The operation deadline at the route timeout, not above it.
+    ({"tool_research_splunk_paced_check": True, "request_deadline_s": 300.0}, False),
+    # The mode's own deadline, when set, is the operation deadline, and it stays below 300 s.
+    ({"tool_research_splunk_paced_check": True, "request_deadline_s": 400.0, "tool_research_deadline_s": 299.0},
+     False),
+])
+def test_the_splunk_search_starts_only_after_the_paced_check_and_a_deadline_above_the_route_timeout(
+    overrides: dict[str, object], starts: bool,
+):
+    """ADR-0017 D6, D10 step 5: no Splunk tool before the paced check and an approved operation
+    deadline; the agent refuses to start with splunk_search listed otherwise."""
+    settings = dict(tool_research_tools="splunk_search", zowe_mcp_enabled=False,
+                    tool_research_splunk_url="http://gw:8080", tool_research_splunk_secret="k" * 32, **overrides)
+    if starts:
+        assert _settings(**settings).tool_research_tool_names() == ("splunk_search",)
+        return
+    with pytest.raises(ValidationError, match=r"TOOL_RESEARCH_SPLUNK_PACED_CHECK=true and an operation deadline "
+                                              r"above the 300 s route timeout \(ADR-0017 D6, D10 step 5\)"):
+        _settings(**settings)
+
+
 def test_a_tool_needs_the_mode_its_source_and_room_inside_the_request_deadline():
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_ENABLED"):
         Settings(_env_file=None, tool_research_tools="dataset_read", zowe_mcp_enabled=True)
@@ -806,8 +831,9 @@ def test_a_tool_needs_the_mode_its_source_and_room_inside_the_request_deadline()
             _settings(tool_research_tools="splunk_search", zowe_mcp_enabled=False,
                       tool_research_splunk_url=url, tool_research_splunk_secret=secret)
     assert _settings(tool_research_tools="splunk_search", zowe_mcp_enabled=False,
-                     tool_research_splunk_url="http://gw:8080",
-                     tool_research_splunk_secret="k" * 32).tool_research_tool_names() == ("splunk_search",)
+                     tool_research_splunk_url="http://gw:8080", tool_research_splunk_secret="k" * 32,
+                     tool_research_splunk_paced_check=True,
+                     request_deadline_s=301.0).tool_research_tool_names() == ("splunk_search",)
     with pytest.raises(ValidationError, match="ZOWE_MCP_ENABLED"):
         _settings(zowe_mcp_enabled=False)
     with pytest.raises(ValidationError, match="REQUEST_DEADLINE_S"):
@@ -1861,9 +1887,11 @@ async def test_any_other_splunk_action_is_refused_before_any_call(tmp_path: Path
 
 
 def _splunk_settings(**overrides: object) -> Settings:
+    """The Splunk search listed past ADR-0017 D6's start-up rule: the paced check recorded and an
+    operation deadline above the route timeout."""
     return _settings(**{"tool_research_tools": "dataset_read,splunk_search",
                         "tool_research_splunk_url": "http://gw", "tool_research_splunk_secret": AGENT_SECRET,
-                        **overrides})
+                        "tool_research_splunk_paced_check": True, "request_deadline_s": 301.0, **overrides})
 
 
 @pytest.mark.parametrize(("template", "parameters"), [
@@ -1915,8 +1943,10 @@ async def test_rows_past_the_agents_byte_ceiling_are_cut_and_stated(tmp_path: Pa
     smf = await _Smf(tmp_path).start()
     obs = await smf.search("failed-steps", days=1)  # two rows of about 135 bytes each
     kept, marker = obs.body.split("\n")
-    assert (obs.outcome, obs.rows, marker) == ("truncated", 2, splunk_tool.ROWS_CUT_MARKER)
+    assert (obs.outcome, obs.rows, obs.received, marker) == ("truncated", 1, 2, splunk_tool.ROWS_CUT_MARKER)
     assert '"host": "web-00"' in kept and len(kept.encode()) < 200
+    # The ledger counts the rows the model was shown, and the rows received.
+    assert "outcome: truncated (rows: 1 of 2 received). Only part of the result was used." in obs.ledger_line()
 
 
 @pytest.mark.parametrize(("break_it", "outcome", "code"), [
@@ -1926,6 +1956,9 @@ async def test_rows_past_the_agents_byte_ceiling_are_cut_and_stated(tmp_path: Pa
     (lambda smf: setattr(smf.client, "_secret", "b" * 40), "unavailable", "unauthorized"),
     # The gateway does not answer in time: the client's timeout, at once.
     (lambda smf: setattr(smf.client, "_transport", httpx2.MockTransport(_timeout)), "unavailable", "timeout"),
+    # The gateway's answer limit: a result too large to use has its own outcome code and text.
+    (lambda smf: setattr(smf.client, "_transport", httpx2.MockTransport(_too_large)), "unavailable",
+     "upstream_too_large"),
 ])
 async def test_a_failed_search_is_its_fixed_outcome_with_no_rows_and_no_upstream_text(
     tmp_path: Path, break_it: Callable[[_Smf], None], outcome: str, code: str,
@@ -1935,12 +1968,18 @@ async def test_a_failed_search_is_its_fixed_outcome_with_no_rows_and_no_upstream
     obs = await smf.search("job-steps", job="PAY01", days=1)
     assert (obs.outcome, obs.code, obs.body, obs.has_content) == (outcome, code, "", False)
     line = obs.ledger_line()
-    assert line.startswith("Splunk search job-steps job=PAY01 days=1 not used")
+    assert line.startswith("Splunk search job-steps job=PAY01 days=1: the search gave no answer, acquired_at ")
     assert splunk_tool.SPLUNK_OBSERVATION_MARKER not in line and "CANARY" not in line
 
 
 def _timeout(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ReadTimeout("timed out", request=request)
+
+
+def _too_large(request: httpx2.Request) -> httpx2.Response:
+    error = {"code": "upstream_too_large", "message": "the backend answer is too large"}
+    return httpx2.Response(200, json={"jsonrpc": "2.0", "id": json.loads(request.content)["id"], "result": {
+        "isError": True, "content": [{"type": "text", "text": json.dumps(error)}]}})
 
 
 async def test_a_search_the_stage_stops_waiting_for_is_a_timeout_that_counts():

@@ -912,13 +912,11 @@ def _messages_carry_zos_observation(messages: Sequence[ChatMessage]) -> bool:
 def _mark_observation_history(request: Request, messages: Sequence[ChatMessage]) -> None:
     """A chat that carries an observation citation stays out of the feedback store; one that
     carries a z/OS citation also opens a z/OS read's answer with the history notice. The
-    Splunk citation is looked for only while this process offers the Splunk search."""
+    Splunk citation is looked for whatever the tool switch says, as the z/OS one is."""
     if _messages_carry_zos_observation(messages):
         request.state.feedback_suppressed = True
         request.state.zos_history = True
-    elif splunk_gateway is not None and any(
-        SPLUNK_OBSERVATION_MARKER in (msg.content or "") for msg in messages
-    ):
+    elif any(SPLUNK_OBSERVATION_MARKER in (msg.content or "") for msg in messages):
         request.state.feedback_suppressed = True
 
 
@@ -1155,7 +1153,7 @@ def _record_feedback(
         return
     if getattr(request.state, "feedback_suppressed", False) or ZOS_OBSERVATION_MARKER in output.answer:
         return
-    if splunk_gateway is not None and SPLUNK_OBSERVATION_MARKER in output.answer:
+    if SPLUNK_OBSERVATION_MARKER in output.answer:
         return
     request_id = request.state.request_id
     try:

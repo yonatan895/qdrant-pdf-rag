@@ -45,12 +45,6 @@ MAX_RETENTION_DAYS: Final = 366
 DAY_S: Final = 86400
 _INDEX_RE: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
 _SOURCETYPE_RE: Final = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
-_FIELD_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
-# Words a field name may not be: the gateway's own terms, SPL keywords and operators.
-RESERVED_FIELDS: Final = frozenset({
-    "index", "earliest", "latest", "source", "sourcetype", "host", "splunk_server", "as", "by",
-    "or", "and", "not", "xor", "in", "like", "true", "false", "null",
-})
 _SLOT_RE: Final = re.compile(r"<<([a-z0-9_*]+)\.([a-z_]+)>>")
 # The fixed line after the rows when the search returned as many rows as its cap.
 ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
@@ -95,12 +89,46 @@ def load_templates(path: Path = DATA_FILE) -> tuple[Mapping[str, tuple[str, ...]
     return sources, templates
 
 
+@dataclass(frozen=True)
+class FieldRule:
+    """The data file's one rule for a site field name (`site_field_names`), which validate and
+    the deploy mapper read too (scripts/airgap/model_config.py)."""
+
+    pattern: re.Pattern[str]
+    reserved: frozenset[str]
+    reserved_pattern: re.Pattern[str]
+    template_names: frozenset[str]
+    own_names: Mapping[str, str]
+
+    def admits(self, field: str, value: object) -> bool:
+        """Whether `value` may name the site field `field`."""
+        if not isinstance(value, str) or not self.pattern.fullmatch(value):
+            return False
+        lower = value.lower()
+        if lower in self.reserved or self.reserved_pattern.fullmatch(lower):
+            return False
+        return lower not in self.template_names or lower == self.own_names.get(field)
+
+
+def load_field_rule(path: Path = DATA_FILE) -> FieldRule:
+    """The site field-name rule of the data file."""
+    rule = json.loads(path.read_text(encoding="utf-8"))["site_field_names"]
+    return FieldRule(
+        pattern=re.compile(rule["pattern"]),
+        reserved=frozenset(rule["reserved"]),
+        reserved_pattern=re.compile(rule["reserved_pattern"]),
+        template_names=frozenset(rule["template_names"]),
+        own_names=dict(rule["own_names"]),
+    )
+
+
 def site_names_from_doc(
     doc: object, sources: Mapping[str, tuple[str, ...]], allowed_indexes: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
     """The site names per source, checked. Each source present needs exactly its keys; a
     source absent leaves its templates unavailable. Messages name the source and the key,
     never a value."""
+    rule = load_field_rule()
     if not isinstance(doc, dict):
         raise GatewayConfigError(f"{NAMES_FILE_ENV} must hold one JSON object")
     unknown = sorted(set(doc) - set(sources))
@@ -122,12 +150,7 @@ def site_names_from_doc(
         if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_RETENTION_DAYS:
             raise GatewayConfigError(f"{where}.retention_days must be an integer in [1, {MAX_RETENTION_DAYS}]")
         for field in sources[source]:
-            value = names[field]
-            if (
-                not isinstance(value, str)
-                or not _FIELD_RE.fullmatch(value)
-                or value.lower() in RESERVED_FIELDS
-            ):
+            if not rule.admits(field, names[field]):
                 raise GatewayConfigError(f"{where}.{field} must be a plain field name")
         checked[source] = dict(names)
     return checked

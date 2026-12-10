@@ -1596,6 +1596,38 @@ def test_site_names_are_checked_and_errors_name_keys_never_values(tmp_path: Path
     assert "secret_idx" not in str(caught.value) and "OR index" not in str(caught.value)
 
 
+@pytest.mark.parametrize(("field", "name", "admitted"), [
+    ("abend", "F_ABEND", True),
+    # A field may carry the name the templates give that same field.
+    ("abend", "abend_code", True),
+    ("job", "job", True),
+    # Names the template lint reads as an index or time bound, in any case.
+    ("abend", "DaysAgo", False),
+    ("abend", "starttime", False),
+    ("abend", "eventtype", False),
+    ("abend", "searchtimespanhours", False),
+    # A search keyword or scope field.
+    ("abend", "splunk_server_group", False),
+    # A name a template itself assigns, for another field.
+    ("abend", "mfr_cc", False),
+    ("step", "program", False),
+])
+def test_the_mapper_and_the_gateway_admit_exactly_the_same_site_field_names(
+    tmp_path: Path, field: str, name: str, admitted: bool
+):
+    """One rule (site_field_names in the data file): the deploy mapper admits a site field name
+    exactly when the gateway builds its templates with it, so a deploy never stops the gateway."""
+    from scripts.airgap import model_config
+
+    names = {"smf30": {**SMF_NAMES["smf30"], field: name}}
+    try:
+        splunk.build_gateway(_agent_env(tmp_path, names=names), transport=FakeSplunkMcp().transport())
+        built = True
+    except common.GatewayConfigError:
+        built = False
+    assert (built, model_config.smf_field_name_ok(field, name)) == (admitted, admitted)
+
+
 @pytest.mark.parametrize(("change", "message"), [
     ({"SPLUNK_GATEWAY_AGENT_SECRET": BEARER}, "must differ from the bearer secret"),
     ({"SPLUNK_SMF_NAMES_FILE": ""}, "set together or not at all"),

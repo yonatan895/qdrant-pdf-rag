@@ -30,6 +30,56 @@
       ]
     }
   },
+  "site_field_names": {
+    "about": "The one rule for a site field name in the sources' slots, read by the gateway and by validate and the deploy mapper: the pattern, then refused (compared in lower case) a search keyword or a field the gateway's own terms set, a name the gateway's template lint reads as an index or time bound, and a name the templates themselves assign, unless it is the name the template assigns to that same field.",
+    "pattern": "[A-Za-z][A-Za-z0-9_]{0,63}",
+    "reserved": [
+      "index",
+      "earliest",
+      "latest",
+      "source",
+      "sourcetype",
+      "host",
+      "splunk_server",
+      "splunk_server_group",
+      "as",
+      "by",
+      "or",
+      "and",
+      "not",
+      "xor",
+      "in",
+      "like",
+      "true",
+      "false",
+      "null"
+    ],
+    "reserved_pattern": "index|earliest|latest|_index_earliest|_index_latest|starttime|endtime|starttimeu|endtimeu|timeformat|searchtimespan[a-z]*|(?:start|end)?(?:days|hours|minutes|months)ago|savedsearch|eventtype",
+    "template_names": [
+      "job",
+      "step",
+      "proc_step",
+      "program",
+      "completion_code",
+      "abend_code",
+      "ended",
+      "steps",
+      "records",
+      "first_seen",
+      "last_seen",
+      "use",
+      "mfr_cc",
+      "mfr_type"
+    ],
+    "own_names": {
+      "job": "job",
+      "step": "step",
+      "procstep": "proc_step",
+      "program": "program",
+      "completion": "completion_code",
+      "abend": "abend_code"
+    }
+  },
   "templates": [
     {
       "name": "jobs-by-program",

@@ -36,9 +36,15 @@
   guards (b) and (c) refused at render and deploy), with the
   ADR-0001 and ADR-0015 amendments (C4, C22a, C23) and the
   `docs/architecture.md` update. D6's precondition, the paced check and an
-  approved operation deadline before a Splunk tool is offered, is not met by
-  the build and is not enforced in code: listing the tool remains the site's
-  step after them (D8). No decision of this record changes.
+  approved operation deadline before a Splunk tool is offered, is enforced in
+  code: the agent's start-up, the chart and validate/deploy refuse
+  `splunk_search` unless `TOOL_RESEARCH_SPLUNK_PACED_CHECK` is true (D8 names
+  a receipt recorded with the qualification run but no form code can read, so
+  the operator's key records it) and the operation deadline exceeds the 300 s
+  route timeout. Both deadline keys stay below it under D6's interim rule, so
+  the tool cannot be listed through the operator path until a deadline above
+  the route timeout can be set, an approved change of its own. No decision of
+  this record changes.
   It **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
   "context in, not crawl", for one caller), [ADR-0003](0003-zowe-mcp-read.md)
   (decisions 1 and 7 and two rejected alternatives),

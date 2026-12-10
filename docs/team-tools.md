@@ -582,8 +582,11 @@ text with slots for site names; `gateways/smf.py` fills them at start-up from
 subtype 4 step ends: `job`, `step`, `procstep`, `program`, `completion`,
 `abend`, `subtype`), `smf14_15` and `smf62_64` (`job`, `dataset`,
 `record_type`), each with `index` (one of `backend.allowed_indexes`),
-`sourcetype` and `retention_days` (1..366). Field names are plain Splunk field
-names, never a reserved word; a block with any other key, value or type refuses
+`sourcetype` and `retention_days` (1..366). Field names follow the data file's one
+rule, `site_field_names`, which validate and the deploy mapper read too: plain Splunk
+field names, never a search keyword, a name the template lint reads as an index or
+time bound, or a name the templates assign (except a field's own output name, such
+as `job` for `job`); a block with any other key, value or type refuses
 start-up, naming the key and never its value. A template whose blocks are absent
 is not served, so the agent does not offer it. Parameters are typed (`mvs_name`:
 1 to 8 of A-Z 0-9 # $ @, not starting with a digit; `mvs_dataset`: two or more

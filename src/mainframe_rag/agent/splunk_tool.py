@@ -68,6 +68,9 @@ _OUTCOMES: Final[Mapping[str, tuple[str, str]]] = {
     "search_refused": ("unavailable", "Splunk refused or could not finish the search"),
     "timeout": ("unavailable", "the Splunk search timed out"),
     "unauthorized": ("unavailable", "the Splunk gateway refused the agent"),
+    "upstream_too_large": ("unavailable", "the search result was too large to use"),
+    "upstream_unavailable": ("unavailable", "Splunk is unavailable"),
+    "upstream_refused": ("unavailable", "Splunk refused the gateway"),
     "upstream_error": ("unavailable", "the Splunk gateway call failed"),
 }
 
@@ -213,6 +216,7 @@ class SplunkObservation:
     body: str = ""
     byte_count: int = 0
     rows: int = 0
+    received: int = 0
 
     @property
     def has_content(self) -> bool:
@@ -247,7 +251,7 @@ class SplunkObservation:
             kept = kept.rstrip("\n") + "\n" + PROMPT_CUT_MARKER
         header = (
             "Splunk observation (untrusted rows from a fixed search of the site's Splunk SMF "
-            f"records; search: {self.target}; window: the last {self.days} days; "
+            f"records; search: {self.target}; window: {window_text(self.days)}; "
             f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
         )
         return f"{header}\n{self._framed(kept, escape)}", omitted
@@ -259,27 +263,37 @@ class SplunkObservation:
             head = (head[:newline] if newline > 0 else head).rstrip("\n") + "\n" + PROMPT_CUT_MARKER
         return self._framed(head, escape)
 
+    def shown_rows(self, omitted_chars: int = 0) -> int:
+        """The rows the model is shown: the block's rows less those the prompt cut."""
+        if omitted_chars <= 0:
+            return self.rows
+        kept = self.body[: max(0, len(self.body) - omitted_chars)]
+        return sum(1 for line in kept.split("\n")[: self.rows] if line and line != ROWS_CUT_MARKER)
+
     def ledger_line(self, omitted_chars: int = 0) -> str:
         """The fixed line stating this search: the observation citation with its window when it
-        answered, else the outcome and its fixed text without the marker."""
+        answered, else the outcome and its fixed text without the marker. The row count is the
+        rows the model was shown, with the rows received when fewer were shown."""
         outcome = self.final_outcome(omitted_chars)
         when = f", acquired_at {self.acquired_at}" if self.acquired_at else ""
-        window = f"the last {self.days} days"
+        window = window_text(self.days)
         if self.has_content:
-            if self.rows == 0:
+            if self.received == 0:
                 return (
                     f"{SPLUNK_OBSERVATION_MARKER} {self.target}: searched Splunk over {window}{when}, "
                     f"outcome: {outcome}: not seen in the window."
                 )
+            shown = self.shown_rows(omitted_chars)
+            count = str(shown) if shown == self.received else f"{shown} of {self.received} received"
             cut = " Only part of the result was used." if outcome == "truncated" else ""
             return (
                 f"{SPLUNK_OBSERVATION_MARKER} {self.target}: searched Splunk over {window}{when}, "
-                f"outcome: {outcome} (rows: {self.rows}).{cut}"
+                f"outcome: {outcome} (rows: {count}).{cut}"
             )
         message = _OUTCOMES.get(self.code or "", _OUTCOMES["upstream_error"])[1]
         return (
-            f"Splunk search {self.target} not used{when}, outcome: {outcome} ({self.code}): "
-            f"{message}."
+            f"Splunk search {self.target}: the search gave no answer{when}, outcome: {outcome} "
+            f"({self.code}): {message}."
         )
 
     def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
@@ -294,7 +308,8 @@ class SplunkObservation:
             "truncated": outcome == "truncated",
             "bytes": self.byte_count,
             "window_days": self.days,
-            "rows": self.rows,
+            "rows": self.shown_rows(omitted_chars),
+            "rows_received": self.received,
         }
 
 
@@ -304,6 +319,11 @@ def failed(target: str, days: int, code: str, acquired_at: str | None = None) ->
     return SplunkObservation(
         target=target, days=days, outcome=_OUTCOMES[known][0], code=known, acquired_at=acquired_at
     )
+
+
+def window_text(days: int) -> str:
+    """The stated window of a search: the last N days, or the last day."""
+    return "the last day" if days == 1 else f"the last {days} days"
 
 
 def target_days(target: str) -> int:
@@ -356,11 +376,11 @@ def observation_from_result(target: str, days: int, result: Mapping[str, Any]) -
         used += size
     cut = capped or len(lines) < len(rows)
     if not rows:
-        shown = f"No rows: not seen in the window (the last {days} days)."
+        shown = f"No rows: not seen in the window ({window_text(days)})."
     else:
         shown = "\n".join([*lines, *([ROWS_CUT_MARKER] if cut else [])])
     return SplunkObservation(
         target=target, days=days, outcome="truncated" if cut else "complete",
         code="row_cap" if cut else None, acquired_at=acquired, body=shown,
-        byte_count=len(shown.encode("utf-8")), rows=len(rows),
+        byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
     )

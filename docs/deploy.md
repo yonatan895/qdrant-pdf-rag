@@ -2955,7 +2955,16 @@ release value or script output changes, whatever the keys below hold.
   site name is shown. The call ceiling and timeout are site tunables
   (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). The gateway-wide caps now
   count both callers: size them for both. ADR-0017 D6 offers no Splunk tool before the paced
-  check and an approved operation deadline; list it only after them. The agent reads the
+  check and an approved operation deadline, and validate, deploy, the chart and the agent's
+  start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
+  `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)
+  and an operation deadline above the 300 s route timeout. `TOOL_RESEARCH_DEADLINE_S` and
+  `REQUEST_DEADLINE_S` are both refused at 300 s or more, so **`splunk_search` cannot be listed
+  yet**: the keys above can be set and are written, and render nothing, until a deadline above the
+  route timeout can be set. Field names in the SMF keys follow the gateway's one rule
+  (`site_field_names` in `src/mainframe_rag/gateways/smf_templates.json`): validate and deploy
+  refuse exactly the names the gateway refuses (search keywords, index and time modifiers, the
+  templates' own names except a field's own output name); the chart checks the shape only. The agent reads the
   gateway's template list once at start-up: restart the agent after the gateway is Ready (as for
   the z/OS bridge), or the mode starts with an empty catalogue and is refused. Rotation: change
   the Secret, then restart the agent and the gateway.

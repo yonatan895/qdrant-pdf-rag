@@ -2333,6 +2333,10 @@ def _splunk_validate(tree, kubectl=SPLUNK_KUBECTL, indexes=(), **env):
     import json
 
     _openwebui_tree(tree)
+    # The gateway's data file, whose site field-name rule the mapper reads from the checkout.
+    data = tree / "src" / "mainframe_rag" / "gateways"
+    data.mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "src" / "mainframe_rag" / "gateways" / "smf_templates.json", data)
     config = tree / "site-splunk-gateway.json"
     backend = {"ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}
     if indexes:
@@ -3146,10 +3150,10 @@ _SPLUNK_TOOL_KUBECTL = SPLUNK_KUBECTL.replace("""  *'get secret splunk-gw '*'jso
 
 @pytest.mark.parametrize(("env", "message"), [
     ({}, None),
-    # Named but not listed: nothing of it is read.
-    ({"TOOL_RESEARCH_TOOLS": "manuals_search", "TS_SECRET": "notfound", "MISSING_KEY": "agent-secret"}, None),
+    # Not named: nothing of it is read.
+    ({"TOOL_RESEARCH_SPLUNK_SECRET": "", "TS_SECRET": "notfound", "MISSING_KEY": "agent-secret"}, None),
     ({"TS_SECRET": "notfound"}, ("Secret 'tools-splunk' not found in namespace 'mainframe-rag' — create it (key "
-                                 "agent-secret) before TOOL_RESEARCH_TOOLS lists splunk_search")),
+                                 "agent-secret), or unset TOOL_RESEARCH_SPLUNK_SECRET")),
     ({"MISSING_KEY": "agent-secret"}, "required Secret key is missing or empty: agent-secret"),
     ({"AGENT_B64": _b64(b"short-agent-7731")},
      ("E_TOOL_RESEARCH_SPLUNK_SECRET: Secret tools-splunk key agent-secret must be at least 32 characters, each A-Z, "
@@ -3159,11 +3163,13 @@ _SPLUNK_TOOL_KUBECTL = SPLUNK_KUBECTL.replace("""  *'get secret splunk-gw '*'jso
       "key bearer-secret: the agent's bearer at the Splunk gateway is its own, never Open WebUI's (ADR-0017 D4); "
       "neither value is shown")),
 ])
-def test_validate_live_checks_the_agents_splunk_secret_only_with_splunk_search_listed(tree, env, message):
-    """With splunk_search listed validate reads the agent's gateway Secret before any change: it
-    exists, has its key, has the accepted shape and is not Open WebUI's bearer. No value is shown."""
+def test_validate_live_checks_the_agents_splunk_secret_whenever_it_is_named(tree, env, message):
+    """With the agent's gateway Secret named validate reads it before any change: it exists, has
+    its key, has the accepted shape and is not Open WebUI's bearer. No value is shown. The tool is
+    not listed: the mapper refuses the listing until ADR-0017 D6's deadline can be set, and a
+    site prepares the Secret first."""
     r = _splunk_validate(tree, _SPLUNK_TOOL_KUBECTL, ("idx_a",), AIRGAP_DRYRUN="0", **{
-        "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search,splunk_search",
+        "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search",
         "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
         "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk",
         "TOOL_RESEARCH_SPLUNK_SMF30": ("index=idx_a,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,"

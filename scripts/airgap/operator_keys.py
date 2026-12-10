@@ -1123,6 +1123,14 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "sourcetype, retention_days, job, dataset, record_type (unset: no SMF 62/64 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf62_64",
     ),
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_PACED_CHECK", _SEC_TOOL_RESEARCH, "bool", False,
+        "The operator's record that ADR-0017 D6's paced check passed at this site (\"no Splunk tool is offered "
+        "before that check\": a paced stream with keepalives outlives the site router's idle limit, recorded "
+        "with the qualification receipt, D8). splunk_search also needs an operation deadline above the 300 s "
+        "route timeout, which no key can set yet, so it cannot be listed until then.",
+        _EX_MAP, helm_path="toolResearch.splunk.pacedCheck",
+    ),
 
     # --- Scheduled site evaluation (default OFF) ---
     # The load defaults (start 01:30, a 240-minute window, 600 calls, a 2 s pause, one call at a

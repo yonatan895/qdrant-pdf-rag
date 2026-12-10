@@ -158,6 +158,19 @@ def test_zos_observation_history_suppresses_feedback_and_next_manual_turn_record
     assert record.query == QUERY
 
 
+def test_splunk_observation_history_suppresses_feedback_with_the_tool_unlisted(feedback_client):
+    """A chat whose history carries a Splunk observation stays out of the store whatever the
+    tool switch says (rows are never stored), as the z/OS marker does: here the tool is off."""
+    assert app_mod.splunk_gateway is None
+    messages = [
+        {"role": "user", "content": "Which steps of PAYJOB1 failed?"},
+        {"role": "assistant", "content": f"{app_mod.SPLUNK_OBSERVATION_MARKER} failed-steps days=3: STEP2 S0C7"},
+        {"role": "user", "content": QUERY},
+    ]
+    assert feedback_client.post("/v1/chat", json={"messages": messages}).status_code == 200
+    assert _records() == []
+
+
 def test_a_failing_feedback_client_never_changes_the_answer(feedback_client, monkeypatch):
     baseline = feedback_client.post("/v1/answer", json={"query": QUERY}).json()
 

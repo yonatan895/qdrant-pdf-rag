@@ -145,7 +145,7 @@ OPERATOR_BOOL_KEYS = (
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
     "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED", "TOOL_RESEARCH_ENABLED",
-    "SITE_EVAL_ENABLED",
+    "SITE_EVAL_ENABLED", "TOOL_RESEARCH_SPLUNK_PACED_CHECK",
 )
 
 # Agent ingress NetworkPolicy: default ON; the allow-list names
@@ -1068,11 +1068,27 @@ TOOL_RESEARCH_SPLUNK_SMF_NAMES: dict[str, tuple[str, ...]] = {
 }
 _SMF_INDEX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
 _SMF_SOURCETYPE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
-_SMF_FIELD = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 _SMF_RETENTION = re.compile(r"[0-9]{1,3}")
-# Search keywords and fields a template's own terms set; a site field name is never one.
-SMF_RESERVED_FIELDS = ("index", "earliest", "latest", "source", "sourcetype", "host", "splunk_server", "as",
-                       "by", "or", "and", "not", "xor", "in", "like", "true", "false", "null")
+# The gateway's data file: its `site_field_names` is the one rule for a site field name, read
+# here from the checkout as the gateway reads it from its package (gateways/smf.FieldRule).
+SMF_TEMPLATES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "src",
+                                  "mainframe_rag", "gateways", "smf_templates.json")
+
+
+def smf_field_name_ok(field: str, value: str) -> bool:
+    """Whether `value` may name the SMF site field `field` under the gateway's rule."""
+    try:
+        with open(SMF_TEMPLATES_FILE, encoding="utf-8") as handle:
+            rule = json.load(handle)["site_field_names"]
+    except (OSError, ValueError, KeyError):
+        raise ValueError("the Splunk gateway's SMF templates file (src/mainframe_rag/gateways/smf_templates.json) "
+                         "is missing or unreadable in this checkout") from None
+    if re.fullmatch(rule["pattern"], value) is None:
+        return False
+    lower = value.lower()
+    if lower in rule["reserved"] or re.fullmatch(rule["reserved_pattern"], lower):
+        return False
+    return lower not in rule["template_names"] or lower == rule["own_names"].get(field)
 
 
 def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
@@ -1105,17 +1121,25 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
                 raise ValueError(f"{key} retention_days must be an integer from 1 to 366; the value is not shown")
             names[name] = int(value)
             continue
-        elif _SMF_FIELD.fullmatch(value) is None:
+        elif not smf_field_name_ok(name, value):
             raise ValueError(f"{key} {name} must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9 or "
-                             "'_'; the value is not shown")
-        elif value.lower() in SMF_RESERVED_FIELDS:
-            raise ValueError(f"{key} {name} must not be a search keyword or reserved field "
-                             f"({', '.join(SMF_RESERVED_FIELDS)}, in any case); the value is not shown")
+                             "'_', and none of the names the Splunk gateway refuses (site_field_names in "
+                             "src/mainframe_rag/gateways/smf_templates.json: search keywords, index and time "
+                             "modifiers, and the templates' own names); the value is not shown")
         names[name] = value
     missing = [name for name in wanted if name not in names]
     if missing:
         raise ValueError(f"{key} must name each of {', '.join(wanted)}; missing: {', '.join(missing)}")
     return {name: names[name] for name in wanted}
+
+
+TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
+TOOL_RESEARCH_SPLUNK_D6_REFUSAL = (
+    "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
+    "before the paced check and an approved operation deadline (D10 step 5). It needs "
+    "TOOL_RESEARCH_SPLUNK_PACED_CHECK=true and an operation deadline above the 300 s route timeout; "
+    "TOOL_RESEARCH_DEADLINE_S and REQUEST_DEADLINE_S are both refused at 300 s or more, so splunk_search cannot "
+    "be listed until a deadline above it can be set. Remove splunk_search from TOOL_RESEARCH_TOOLS")
 
 
 def _tool_research_splunk(values: Mapping[str, str], secret: str,
@@ -1242,8 +1266,11 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     audit_key = values.get("TOOL_RESEARCH_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
     if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
         raise ValueError("TOOL_RESEARCH_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
-    # splunk_search's inputs are checked whenever set, and written only while it is listed.
+    # splunk_search's inputs are checked and written whenever set; the chart renders them only
+    # while the tool is listed (and refuses the listing until ADR-0017 D6's precondition holds).
     splunk_secret = values.get("TOOL_RESEARCH_SPLUNK_SECRET", "")
+    paced_check = parse_strict_bool(TOOL_RESEARCH_SPLUNK_PACED_KEY, values.get(TOOL_RESEARCH_SPLUNK_PACED_KEY, ""),
+                                    False)
     if splunk_secret and (len(splunk_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(splunk_secret) is None):
         raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must be a DNS-subdomain Secret name")
     smf: dict[str, dict[str, object]] = {}
@@ -1294,7 +1321,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
                              "ZOS_READ_ENABLED=false: the docs Pipe tags every tool-research call with a keyed "
                              "audit tag (ADR-0017 D4) and makes no such call without its key. Create the Secret "
                              "and set it, or clear TOOL_RESEARCH_TOOLS")
-    splunk = _tool_research_splunk(values, splunk_secret, smf) if "splunk_search" in tools else None
+    if "splunk_search" in tools:
+        _tool_research_splunk(values, splunk_secret, smf)
+    splunk = {**({"secretName": splunk_secret} if splunk_secret else {}), **({"smf": smf} if smf else {}),
+              **({"pacedCheck": True} if paced_check else {})}
     # The deadline as the agent pod will get it: the operator's key, else the chart default.
     # `request_overrides` keeps its own refusals of a malformed key.
     deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
@@ -1333,6 +1363,12 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
             f"refuses to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
             f"strictly below the request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below "
             f"{ROUTE_TIMEOUT_SECONDS}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
+    # ADR-0017 D6 and D10 step 5: no Splunk tool before the paced check and an approved
+    # operation deadline, which must exceed the route timeout. Both deadline keys are refused
+    # at the route timeout or above, so until one may exceed it the tool cannot be listed.
+    operation_deadline = rule["tool_research_deadline_s"] or deadline
+    if "splunk_search" in tools and not (paced_check and operation_deadline > ROUTE_TIMEOUT_SECONDS):
+        raise ValueError(TOOL_RESEARCH_SPLUNK_D6_REFUSAL)
     # A Secret reference is written only when the operator names one, so a selection
     # without one writes what it did.
     return {

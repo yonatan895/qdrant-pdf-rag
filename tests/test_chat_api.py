@@ -2524,7 +2524,8 @@ def test_tool_research_searches_splunk_through_its_gateway_as_an_untrusted_obser
     assert observation == {
         "source": "splunk", "tool": "splunk_search", "target": "job-steps job=PAYJOB1 days=3",
         "acquired_at": acquired, "observed_at": None, "outcome": "complete", "code": None,
-        "truncated": False, "bytes": observation["bytes"], "window_days": 3, "rows": 2}
+        "truncated": False, "bytes": observation["bytes"], "window_days": 3, "rows": 2,
+        "rows_received": 2}
     assert text.startswith(
         f"{_TOOL_HEADER}\n1. [Splunk observation] job-steps job=PAYJOB1 days=3: searched Splunk over "
         f"the last 3 days, acquired_at {acquired}, outcome: complete (rows: 2).\n\nFollow the")

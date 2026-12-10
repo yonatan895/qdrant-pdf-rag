@@ -182,6 +182,8 @@
     secretKeyRef:
       key: agent-secret
       name: {{ .Values.toolResearch.splunk.secretName }}
+- name: TOOL_RESEARCH_SPLUNK_PACED_CHECK
+  value: "true"
 {{- end }}
 {{- end }}
 {{- if .Values.gateway.caConfigMapName }}

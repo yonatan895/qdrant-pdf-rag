@@ -418,6 +418,10 @@ toolResearch:
     # abend, subtype; else dataset, record_type). A source left out offers none
     # of its templates; at least one is required.
     smf: {}
+    # ADR-0017 D6: the operator's record that the paced check passed at this site.
+    # splunk_search is refused unless it is true and the operation deadline
+    # exceeds the 300 s route timeout, which no operator key can set yet.
+    pacedCheck: false
 
 # RWO block storage class for OpenObserve, ingest scratch, feedback and the Open
 # WebUI SQLite claim; NFS is refused by preflight and schema.

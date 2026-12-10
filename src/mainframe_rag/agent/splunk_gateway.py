@@ -101,6 +101,7 @@ class SplunkGateway:
                 except (ValueError, AttributeError):
                     found = None
                 code = found if found in OUTCOME_CODES else ("timeout" if found == "upstream_timeout" else code)
+                # upstream_protocol, internal and any code this client does not know: upstream_error.
             raise SplunkToolError(code)
         return result
 

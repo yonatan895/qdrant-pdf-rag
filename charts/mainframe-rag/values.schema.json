@@ -771,7 +771,8 @@
                 "smf14_15": { "type": "object", "additionalProperties": { "type": ["string", "integer"] } },
                 "smf62_64": { "type": "object", "additionalProperties": { "type": ["string", "integer"] } }
               }
-            }
+            },
+            "pacedCheck": { "type": "boolean" }
           }
         }
       }

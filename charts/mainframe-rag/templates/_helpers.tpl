@@ -694,7 +694,6 @@ Docs path). Renders nothing.
 {{- $wanted := dict "smf30" (concat $common (list "step" "procstep" "program" "completion" "abend" "subtype")) "smf14_15" (concat $common (list "dataset" "record_type")) "smf62_64" (concat $common (list "dataset" "record_type")) -}}
 {{- /* The gateway check above parsed the configuration; its backend is an object there. */ -}}
 {{- $allowed := ((fromJson (toString $team.config)).backend | default dict).allowed_indexes | default list -}}
-{{- $reserved := list "index" "earliest" "latest" "source" "sourcetype" "host" "splunk_server" "as" "by" "or" "and" "not" "xor" "in" "like" "true" "false" "null" -}}
 {{- range $source, $block := $smf -}}
 {{- $want := index $wanted $source -}}
 {{- $key := printf "TOOL_RESEARCH_SPLUNK_%s" (upper $source) -}}
@@ -707,8 +706,10 @@ Docs path). Renders nothing.
 {{- end -}}
 {{- range $name, $value := $block -}}
 {{- $text := toString $value -}}
-{{- $rule := "a field name: a letter, then up to 63 of A-Z, a-z, 0-9 or '_', and no search keyword or reserved field" -}}
-{{- $fits := and (kindIs "string" $value) (regexMatch "^[A-Za-z][A-Za-z0-9_]{0,63}$" $text) (not (has (lower $text) $reserved)) -}}
+{{- /* The shape only: the reserved names are the gateway's data file's (gateways/smf_templates.json),
+     checked by validate and the deploy mapper with the gateway's own rule. */ -}}
+{{- $rule := "a field name: a letter, then up to 63 of A-Z, a-z, 0-9 or '_'" -}}
+{{- $fits := and (kindIs "string" $value) (regexMatch "^[A-Za-z][A-Za-z0-9_]{0,63}$" $text) -}}
 {{- if eq $name "index" -}}
 {{- $rule = "1 to 80 of A-Z, a-z, 0-9, '_' or '-', not starting with '-'" -}}
 {{- $fits = and (kindIs "string" $value) (regexMatch "^[A-Za-z0-9_][A-Za-z0-9_-]{0,79}$" $text) -}}
@@ -735,6 +736,14 @@ Docs path). Renders nothing.
 {{- if and $role (not (has $role $approved)) -}}
 {{- fail "toolResearch.tools names splunk_search: every role in openwebui.oidc.allowedRoles and openwebui.oidc.adminRoles must be listed in teamTools.splunk.approvedRoles, in either gateway auth mode (ADR-0017 D4); role names are not shown. Approve the role after the premise review (SPLUNK_GATEWAY_APPROVED_ROLES in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
+{{- end -}}
+{{- /* ADR-0017 D6 and D10 step 5: no Splunk tool is offered before the paced check and an
+     approved operation deadline. The operation deadline is the agent's TOOL_RESEARCH_DEADLINE_S
+     tunable when set, else requestDeadlineSeconds; it must exceed the 300 s route timeout. */ -}}
+{{- $own := float64 (dig "agent" "TOOL_RESEARCH_DEADLINE_S" 0 (.Values.tunables | default dict)) -}}
+{{- $operation := ternary $own (float64 (.Values.requestDeadlineSeconds | default 0)) (gt $own 0.0) -}}
+{{- if not (and (eq ($s.pacedCheck | toString) "true") (gt $operation 300.0)) -}}
+{{- fail "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered before the paced check and an approved operation deadline (D10 step 5). It needs toolResearch.splunk.pacedCheck=true (TOOL_RESEARCH_SPLUNK_PACED_CHECK, the operator's record that the paced check passed) and an operation deadline above the 300 s route timeout; remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- end -}}
 

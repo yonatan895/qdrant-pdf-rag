@@ -293,6 +293,12 @@ class Settings(BaseSettings):
     tool_research_splunk_secret: str | None = None
     tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=2)
     tool_research_splunk_timeout_s: float = Field(default=60.0, ge=5.0, le=120.0, allow_inf_nan=False)
+    # ADR-0017 D6: "no Splunk tool is offered before that check" (the paced slow-model check: a
+    # paced stream with keepalives outlives the site router's idle limit, recorded with the
+    # qualification receipt, D8). The record names no machine-readable receipt, so the operator
+    # acknowledges the check here; splunk_search also needs an operation deadline above the
+    # route timeout (D6's interim rule), which no deadline below it can meet.
+    tool_research_splunk_paced_check: bool = False
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
     tool_research_deadline_s: float = Field(
@@ -530,6 +536,15 @@ class Settings(BaseSettings):
             raise ValueError(
                 "the splunk_search tool requires TOOL_RESEARCH_SPLUNK_URL and "
                 "TOOL_RESEARCH_SPLUNK_SECRET (32+ of A-Za-z0-9_-)"
+            )
+        operation_deadline = self.tool_research_deadline_s or self.request_deadline_s
+        if "splunk_search" in names and not (
+            self.tool_research_splunk_paced_check and operation_deadline > TOOL_RESEARCH_DEADLINE_CEILING_S
+        ):
+            raise ValueError(
+                "the splunk_search tool requires TOOL_RESEARCH_SPLUNK_PACED_CHECK=true and an operation "
+                "deadline above the 300 s route timeout (ADR-0017 D6, D10 step 5): no Splunk tool is "
+                "offered before the paced check and an approved operation deadline"
             )
         if self.request_deadline_s <= 0:
             raise ValueError("TOOL_RESEARCH_ENABLED requires REQUEST_DEADLINE_S > 0")

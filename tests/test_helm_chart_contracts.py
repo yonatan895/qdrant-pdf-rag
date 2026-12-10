@@ -4821,6 +4821,12 @@ def test_tool_research_chart_catalogue_is_the_agents():
 SPLUNK_SMF30 = {"index": "app_test", "sourcetype": "st:a", "retention_days": 30, "job": "F1", "step": "F2",
                 "procstep": "F3", "program": "F4", "completion": "F5", "abend": "F6", "subtype": "F7"}
 SPLUNK_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-splunk", "key": "agent-secret"}}
+SPLUNK_TOOL_D6 = (
+    "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
+    "before the paced check and an approved operation deadline (D10 step 5). It needs "
+    "toolResearch.splunk.pacedCheck=true (TOOL_RESEARCH_SPLUNK_PACED_CHECK, the operator's record that the paced "
+    "check passed) and an operation deadline above the 300 s route timeout; remove splunk_search from "
+    "TOOL_RESEARCH_TOOLS")
 SPLUNK_TOOL_GATEWAY_OFF = (
     "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true: the tool reads through the "
     "Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Deploy the gateway (SPLUNK_GATEWAY_ENABLED=true "
@@ -4859,8 +4865,11 @@ def _splunk_tool_values(mode: str = "bearer", splunk_tool: dict | None = None, t
     values["toolResearch"] = {
         "enabled": True, "tools": list(tools), "pipeSecret": {"secretName": "rag-tools-pipe"},
         "auditKey": {"secretName": "rag-tools-audit"},
-        "splunk": {"secretName": "rag-tools-splunk", "smf": {"smf30": dict(SPLUNK_SMF30)}} if splunk_tool is None
-        else splunk_tool}
+        "splunk": {"secretName": "rag-tools-splunk", "smf": {"smf30": dict(SPLUNK_SMF30)}, "pacedCheck": True}
+        if splunk_tool is None else {"pacedCheck": True, **splunk_tool}}
+    # ADR-0017 D6: an operation deadline above the 300 s route timeout, which the chart takes
+    # and no operator key can set yet (the deploy mapper refuses it).
+    values["requestDeadlineSeconds"] = 301
     return values
 
 
@@ -4881,7 +4890,8 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     agent, agent_off = env_map(on["Deployment", "rag-agent"]), env_map(off["Deployment", "rag-agent"])
     assert {n: e for n, e in agent.items() if n not in agent_off} == {
         "TOOL_RESEARCH_SPLUNK_URL": {"name": "TOOL_RESEARCH_SPLUNK_URL", "value": "http://rag-splunk-gateway:8080"},
-        "TOOL_RESEARCH_SPLUNK_SECRET": {"name": "TOOL_RESEARCH_SPLUNK_SECRET", "valueFrom": SPLUNK_AGENT_REF}}
+        "TOOL_RESEARCH_SPLUNK_SECRET": {"name": "TOOL_RESEARCH_SPLUNK_SECRET", "valueFrom": SPLUNK_AGENT_REF},
+        "TOOL_RESEARCH_SPLUNK_PACED_CHECK": {"name": "TOOL_RESEARCH_SPLUNK_PACED_CHECK", "value": "true"}}
     assert agent["TOOL_RESEARCH_TOOLS"]["value"] == "manuals_search,splunk_search"
     gw, gw_off = on["Deployment", "rag-splunk-gateway"], off["Deployment", "rag-splunk-gateway"]
     env, env_off = env_map(gw, "gateway"), env_map(gw_off, "gateway")
@@ -4908,7 +4918,8 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     assert not policy_allows(policy, "ns", {}, 8081, {"app": "rag-agent"})
     assert not policy_allows(policy, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-agent"})
     assert policy["spec"]["egress"] == off["NetworkPolicy", "rag-splunk-gateway"]["spec"]["egress"]
-    for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_SPLUNK_URL", "REQUEST_DEADLINE_S"):
+    for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_SPLUNK_URL", "REQUEST_DEADLINE_S",
+                 "TOOL_RESEARCH_SPLUNK_PACED_CHECK"):
         monkeypatch.setenv(name, agent[name]["value"])
     monkeypatch.setenv("TOOL_RESEARCH_SPLUNK_SECRET", "Sa7_-" * 8)  # the Secret's value, a stand-in
     assert Settings(_env_file=None).tool_research_tool_names() == ("manuals_search", "splunk_search")
@@ -4956,10 +4967,10 @@ def test_splunk_search_not_listed_renders_its_values_nowhere(owui_chart):
     pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
         "smf30": {**SPLUNK_SMF30, "dataset": "F8"}}}), SPLUNK_TOOL_SMF30_KEYS, id="a block with another name"),
     pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
-        "smf30": {**SPLUNK_SMF30, "job": "Index"}}}),
+        "smf30": {**SPLUNK_SMF30, "job": "1st"}}}),
                  "toolResearch.splunk.smf.smf30.job must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9 "
-                 "or '_', and no search keyword or reserved field; the value is not shown (TOOL_RESEARCH_SPLUNK_SMF30 "
-                 "in airgap.env)", id="a field name that is a reserved field"),
+                 "or '_'; the value is not shown (TOOL_RESEARCH_SPLUNK_SMF30 in airgap.env)",
+                 id="a field name of another shape"),
     pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
         "smf30": {**SPLUNK_SMF30, "index": "idx_other"}}}),
                  "toolResearch.splunk.smf.smf30.index must be listed in backend.allowed_indexes of "
@@ -4973,6 +4984,12 @@ def test_splunk_search_not_listed_renders_its_values_nowhere(owui_chart):
     pytest.param(lambda: {**_splunk_tool_values(), "networkPolicy": {"enabled": True, "allowedNamespaces": ["staff"]}},
                  "toolResearch.tools names splunk_search with networkPolicy.allowedNamespaces set "
                  "(AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES)", id="another namespace admitted to the agent"),
+    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
+        "smf30": dict(SPLUNK_SMF30)}, "pacedCheck": False}), SPLUNK_TOOL_D6, id="the paced check not recorded"),
+    pytest.param(lambda: {**_splunk_tool_values(), "requestDeadlineSeconds": 300}, SPLUNK_TOOL_D6,
+                 id="an operation deadline at the route timeout"),
+    pytest.param(lambda: {**_splunk_tool_values(), "tunables": {"agent": {"TOOL_RESEARCH_DEADLINE_S": 299}}},
+                 SPLUNK_TOOL_D6, id="the mode's own deadline below the route timeout"),
 ])
 def test_splunk_search_refusals_are_fixed_messages(owui_chart, values, want):
     """ADR-0017 D4: splunk_search is refused without the gateway, without the agent's own
@@ -4981,7 +4998,7 @@ def test_splunk_search_refusals_are_fixed_messages(owui_chart, values, want):
     stderr = _tools_fail(owui_chart, values())
     assert want in stderr
     shown = stderr.split("execution error")[-1]
-    for value in ("rag-tools-splunk", "splunk-gw", "idx_other", "st:a", "Index", "F8", "staff", "docs-admins"):
+    for value in ("rag-tools-splunk", "splunk-gw", "idx_other", "st:a", "1st", "F8", "staff", "docs-admins"):
         assert value not in shown, value
 
 _BOTH_TOOLS = ["dataset_read", "manuals_search"]
