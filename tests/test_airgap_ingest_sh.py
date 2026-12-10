@@ -363,8 +363,15 @@ esac
     assert not (tree / "dist" / "ingest-failed").exists()
 
 
-@pytest.mark.parametrize(("cancel_signal", "cancel_stage"), [("SIGTERM", "logs"), ("SIGINT", "pods")])
-def test_ingest_cancellation_reaps_local_observers(ingest_tree, cancel_signal, cancel_stage):
+@pytest.mark.parametrize(("cancel_signal", "cancel_stage", "read_only_dist"), [
+    ("SIGTERM", "logs", ""), ("SIGINT", "pods", ""),
+    # dist/ turns read-only under the run (a remount, a permission change), before the stop
+    # (no stop record can be written) or as the stop lands (the record cannot be removed):
+    # the stop still ends the launcher and its observers as usual.
+    pytest.param("SIGTERM", "logs", "wait", id="SIGTERM-logs-dist-read-only-before-the-stop"),
+    pytest.param("SIGTERM", "logs", "stop", id="SIGTERM-logs-dist-read-only-at-the-stop"),
+])
+def test_ingest_cancellation_reaps_local_observers(ingest_tree, cancel_signal, cancel_stage, read_only_dist):
     import os
     import signal
     import subprocess
@@ -373,7 +380,7 @@ def test_ingest_cancellation_reaps_local_observers(ingest_tree, cancel_signal, c
 
     tree, _ = ingest_tree
     write_stub(tree / "bin/kubectl", """#!/usr/bin/env python3
-import os,sys,time
+import os,signal,sys,time
 from pathlib import Path
 a=sys.argv[1:]
 with open('operations', 'a') as f: f.write(' '.join(a)+'\\n')
@@ -383,6 +390,13 @@ elif '--for=condition=failed' in a:
  time.sleep(60)
 elif 'wait' in a or os.environ['CANCEL_STAGE'] in a:
  name='wait' if 'wait' in a else 'observer'
+ if name=='wait' and os.environ['READ_ONLY_DIST']=='wait':
+  os.chmod('dist', 0o555)
+ if os.environ['READ_ONLY_DIST']=='stop':
+  def stopped(*_):
+   os.chmod('dist', 0o555)
+   os._exit(143)
+  signal.signal(signal.SIGTERM, stopped)
  # Publish the pid atomically: the test reads the file as soon as it exists.
  Path(name+'-pid.tmp').write_text(str(os.getpid()))
  os.replace(name+'-pid.tmp', name+'-pid')
@@ -400,7 +414,8 @@ elif 'pods' in a:
     for _ in range(2):
         for name in ("wait-pid", "observer-pid"):
             (tree / name).unlink(missing_ok=True)
-        proc = _run_ingest(ingest_tree, ('AIRGAP_DRYRUN', '0'), ('CANCEL_STAGE', cancel_stage), runner=start)
+        proc = _run_ingest(ingest_tree, ('AIRGAP_DRYRUN', '0'), ('CANCEL_STAGE', cancel_stage),
+                           ('READ_ONLY_DIST', read_only_dist), runner=start)
         try:
             deadline = time.monotonic() + 10
             while not all((tree / name).exists() for name in ("wait-pid", "observer-pid")):
@@ -411,8 +426,10 @@ elif 'pods' in a:
             children = [int((tree / name).read_text()) for name in ("wait-pid", "observer-pid")]
             operations = (tree / "operations").read_text()
             proc.send_signal(getattr(signal, cancel_signal))
+            proc.wait(timeout=5)
+            assert session_processes(proc.pid) == [], f"an observer outlived the launcher (exit {proc.returncode})"
             _, stderr = proc.communicate(timeout=5)
-            assert proc.returncode == (143 if cancel_signal == "SIGTERM" else 130)
+            assert proc.returncode == (143 if cancel_signal == "SIGTERM" else 130), stderr
             assert "job/ingest in namespace test-ns may still be running" in stderr
             assert (tree / "operations").read_text() == operations
             for pid in children:
@@ -422,13 +439,65 @@ elif 'pods' in a:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate(timeout=5)
+            if read_only_dist:
+                (tree / "dist").chmod(0o755)
+
+
+def test_an_ingest_whose_dist_turns_read_only_still_ends_with_the_job(ingest_tree):
+    """dist/ turns read-only while the Job runs (a remount, a permission change); the Job
+    completes: the launcher still exits 0 and leaves no observer behind."""
+    import os
+    import signal
+
+    tree, _ = ingest_tree
+    write_stub(tree / "bin/kubectl", f"""#!/bin/sh
+case "$*" in
+  *"get pvc ingest-work"*) echo persistentvolumeclaim/ingest-work ;;
+  *--for=condition=complete*) chmod 555 "{tree / 'dist'}" ;;
+  *--for=condition=failed*) exec sleep 60 ;;
+esac
+exit 0
+""")
+
+    def start(script, env, cwd):
+        return subprocess.Popen(["sh", str(script)], env=env, cwd=cwd, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+
+    proc = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", "0"), runner=start)
+    try:
+        proc.wait(timeout=15)
+        assert session_processes(proc.pid) == [], f"an observer outlived the launcher (exit {proc.returncode})"
+        _, stderr = proc.communicate(timeout=5)
+        assert proc.returncode == 0, stderr
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
+        (tree / "dist").chmod(0o755)
+
+
+@pytest.mark.parametrize("variable", ["STOP_MARKER", "OSJ_STOP_RECORD"])
+def test_an_inherited_variable_never_stands_in_for_the_stop_record(ingest_tree, variable):
+    """The launcher names its stop record itself: a variable in its environment that names
+    an existing file is not read as a stop, and the file is left alone."""
+    tree, _ = ingest_tree
+    foreign = tree / "dist" / "foreign-stop"
+    foreign.parent.mkdir(exist_ok=True)
+    foreign.write_text("not the launcher's\n")
+    result = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", "0"), (variable, "dist/foreign-stop"))
+    assert result.returncode == 0, result.stderr
+    assert "observer cancelled" not in result.stderr
+    assert foreign.read_text() == "not the launcher's\n"
 
 
 @fork_window_proof
 def test_ingest_ends_when_the_stop_reaches_a_child_before_its_own_code(ingest_tree):
     """The Job completes at once; the log observer (and the failed-Job probe's client)
     take the launcher's stop before their first command. The launcher still exits 0
-    within seconds and leaves no process behind."""
+    within seconds and leaves no process behind. A run usually takes under a second; a stop
+    that lands just before a held child starts its hold leaves that hold to run out (5 s,
+    helpers_airgap.HOLD_NEW_CHILD_C), so a run can take about 5.3 s, and the 15 s bound
+    allows for that."""
     import os
     import signal
     import time
@@ -469,7 +538,7 @@ exit 0
 # --- a ResourceQuota refusal stops the wait instead of the timeout --
 
 QUOTA_STUB = """#!/usr/bin/env python3
-import os,sys,time
+import os,signal,sys,time
 from pathlib import Path
 a=sys.argv[1:]
 with open('operations', 'a') as f: f.write(' '.join(a)+'\\n')

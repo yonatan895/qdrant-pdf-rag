@@ -410,9 +410,9 @@ dispose_finish() {
     set +e
     if [ -n "$WATCH_PID" ]; then
         # Recorded first: a watcher still taking over its handlers drops the TERM.
-        : > "$STOP_MARKER"
+        command : 2>/dev/null > "$OSJ_STOP_RECORD" || true
         reap_owned_child "$WATCH_PID"
-        rm -f "$STOP_MARKER"
+        rm -f "$OSJ_STOP_RECORD" 2>/dev/null || true
         WATCH_PID=""
     fi
     if [ "$START_UNKNOWN" = true ]; then

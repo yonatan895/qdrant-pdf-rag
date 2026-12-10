@@ -102,19 +102,24 @@ reap_owned_child() {
 # A child of a shell that traps TERM starts with that shell's handler, and a TERM
 # taken before the child has reset it is dropped (dash nearly always when the kill
 # follows the fork at once; bash seldom): a stop sent by signal alone can be lost.
-# So the watch records its stop (STOP_MARKER, this launcher's own) before it
+# So the watch records its stop (OSJ_STOP_RECORD, this launcher's own) before it
 # signals anything, and each child it may stop reads the record once its own
-# handlers are in place, before anything that blocks.
+# handlers are in place, before anything that blocks. The record is written with
+# `command :` and removed with `|| true`: a dist/ that cannot be written then costs
+# only this protection, never the shell (a failed redirection on the special builtin
+# `:` would end it) or the exit code (a failed removal under set -e would).
+# Named only by one_shot_stop_init, never taken from the environment.
+OSJ_STOP_RECORD=""
 one_shot_stop_requested() {
-    [ -e "$STOP_MARKER" ]
+    [ -e "$OSJ_STOP_RECORD" ]
 }
 
 # one_shot_stop_init JOB: names this launcher's stop record for job/JOB and clears it.
 # A launcher that runs the watch in a child calls it before the fork, so a stop it
 # records while the child starts is never cleared by the child.
 one_shot_stop_init() {
-    STOP_MARKER=dist/$1-stopping.$$
-    rm -f "$STOP_MARKER"
+    OSJ_STOP_RECORD=dist/$1-stopping.$$
+    rm -f "$OSJ_STOP_RECORD"
 }
 
 watch_one_shot_job() {
@@ -134,7 +139,7 @@ watch_one_shot_job() {
     QUOTA_MARKER=dist/$_osj_job-quota-refused
     FAILED_MARKER=dist/$_osj_job-failed
     rm -f "$QUOTA_MARKER" "$FAILED_MARKER"
-    [ -n "${STOP_MARKER:-}" ] || one_shot_stop_init "$_osj_job"
+    [ -n "$OSJ_STOP_RECORD" ] || one_shot_stop_init "$_osj_job"
     OSJ_JOB_UID=${5:-}
     if [ -z "$OSJ_JOB_UID" ]; then
         OSJ_JOB_UID=$($KC -n "$NAMESPACE" get job "$_osj_job" -o jsonpath='{.metadata.uid}' 2>/dev/null) || OSJ_JOB_UID=""
@@ -142,7 +147,7 @@ watch_one_shot_job() {
     stop_job_observers() {
         trap '' TERM INT
         if [ -n "$WAIT_PID$LOGS_PID$QUOTA_PID$FAILED_PID" ]; then
-            : > "$STOP_MARKER"
+            command : 2>/dev/null > "$OSJ_STOP_RECORD" || true
         fi
         for observer_pid in "$WAIT_PID" "$LOGS_PID" "$QUOTA_PID" "$FAILED_PID"; do
             [ -n "$observer_pid" ] || continue
@@ -156,7 +161,7 @@ watch_one_shot_job() {
         LOGS_PID=""
         QUOTA_PID=""
         FAILED_PID=""
-        rm -f "$STOP_MARKER"
+        rm -f "$OSJ_STOP_RECORD" 2>/dev/null || true
     }
     exit_if_cancelled() {
         # A stop recorded by the launcher that runs this watch in a child is its TERM.
@@ -172,7 +177,7 @@ watch_one_shot_job() {
     # The handler also stops the observers: a trap between the last check and `wait`
     # would otherwise block until the Job wait ends, losing the operator's Ctrl-C.
     interrupt_job_observers() {
-        : > "$STOP_MARKER"
+        command : 2>/dev/null > "$OSJ_STOP_RECORD" || true
         for observer_pid in "$WAIT_PID" "$LOGS_PID" "$QUOTA_PID" "$FAILED_PID"; do
             [ -n "$observer_pid" ] || continue
             kill "$observer_pid" 2>/dev/null || true
@@ -371,7 +376,7 @@ watch_one_shot_job() {
         trap 'interrupt_refused_job_delete 130' INT
         delete_result=1
         if _osj_opts=$(job_delete_options "$_osj_job" "$OSJ_JOB_UID"); then
-            # A stop this client drops is harmless: --request-timeout bounds it.
+            # A stop this client drops is bounded by its timeouts (up to 30 s).
             $KC delete --raw "$(job_api_path "$_osj_job")" -f "$_osj_opts" --request-timeout=30s >/dev/null 2>&1 &
             DELETE_PID=$!
             delete_result=0
@@ -379,7 +384,7 @@ watch_one_shot_job() {
             DELETE_PID=""
         fi
         if [ "$delete_result" -eq 0 ]; then
-            # A stop this client drops is harmless: --timeout and --request-timeout bound it.
+            # A stop this client drops is bounded by its timeouts (up to 300 s).
             $KC -n "$NAMESPACE" wait --for=delete "job/$_osj_job" --timeout=300s --request-timeout=30s >/dev/null 2>&1 &
             DELETE_PID=$!
             wait "$DELETE_PID" || delete_result=$?

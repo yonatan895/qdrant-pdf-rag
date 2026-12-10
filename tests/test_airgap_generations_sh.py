@@ -853,6 +853,8 @@ elif 'delete' in a and 'job' in a:
     save()
 elif 'wait' in a and '--for=condition=complete' in a:
     pid('wait-pid')
+    if env('READ_ONLY_DIST'):
+        os.chmod('dist', 0o555)
     outcome = env('JOB_OUTCOME', 'complete')
     time.sleep(0.3)
     if outcome == 'complete':
@@ -1091,14 +1093,23 @@ def test_the_agent_is_restored_whatever_the_job_outcome(site, env):
 
 
 @pytest.mark.parametrize("shell", [("sh",), ("bash", "--posix")], ids=["sh", "bash-posix"])
-@pytest.mark.parametrize(("cancel_signal", "code"), [("SIGINT", 130), ("SIGTERM", 143), ("SIGHUP", 129)])
-def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, cancel_signal, code):
+@pytest.mark.parametrize(("cancel_signal", "code", "read_only_dist"), [
+    ("SIGINT", 130, False), ("SIGTERM", 143, False), ("SIGHUP", 129, False),
+    # dist/ turns read-only under the run (a remount, a permission change): the stop still
+    # deletes the Job, restores the agent and ends the launcher and its watcher.
+    pytest.param("SIGTERM", 143, True, id="SIGTERM-143-dist-read-only"),
+])
+def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, cancel_signal, code, read_only_dist):
     tree, _, _ = site
-    proc = _dispose(tree, runner=_start(shell), JOB_OUTCOME="hang")
+    proc = _dispose(tree, runner=_start(shell), JOB_OUTCOME="hang", READ_ONLY_DIST="1" if read_only_dist else "")
     try:
         children = _await_watch(tree, proc)
         proc.send_signal(getattr(signal, cancel_signal))
-        stdout, stderr = proc.communicate(timeout=30)
+        proc.wait(timeout=30)
+        assert session_processes(proc.pid) == [], (
+            f"a watcher process outlived the launcher (exit {proc.returncode}, "
+            f"jobs {sorted(_state(tree)['jobs'])}, agent replicas {_state(tree)['deployment']['replicas']})")
+        stdout, stderr = proc.communicate(timeout=5)
         assert proc.returncode == code, stdout + stderr
         state = _state(tree)
         assert "generations" not in state["jobs"]
@@ -1113,6 +1124,8 @@ def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, 
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
         proc.communicate(timeout=5)
+        if read_only_dist:
+            (tree / "dist").chmod(0o755)
 
 
 @fork_window_proof
@@ -1169,6 +1182,7 @@ esac
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
         proc.communicate(timeout=5)
+
 
 def test_a_killed_launcher_leaves_the_record_and_a_rerun_restores_it(site):
     """SIGKILL runs no trap. A rerun refuses while the Job is unfinished, then restores the
