@@ -23,6 +23,21 @@ _PARM_RE = re.compile(r"<[a-zA-Z][\w-]*>")
 # form with the optional middle left out. It runs in time linear in the line's length; the
 # longer form cost the square of it.
 _COLUMN_RE = re.compile(r"\S\s{2,}\S")
+# A table row of bars, as the Word migration tool writes one and as hand-written Markdown has
+# one: after at most three spaces, a vertical bar. The text reader reads a source line's escapes
+# by this start (text_doc); a stored line is a bar row when it also ends with a bar
+# (`is_bar_row`).
+TABLE_ROW_START_RE = re.compile(r" {0,3}\|")
+# Column headings a table's first row names. The PDF extractor admits a column-major table only
+# under a row naming two of them (ibm_pdf._table_rows); the chunker carries such a row onto the
+# continuation chunks of a split column table (`is_heading_row`).
+TABLE_HEADINGS = frozenset({
+    "parameter", "operand", "default", "meaning", "description", "name", "value", "values",
+    "key", "val", "note", "notes", "code", "condition", "conditions", "type", "setting",
+    "mnemonic", "instruction", "format", "operation", "parameter name", "default value",
+    "return code", "reason code", "operand number",
+})
+_CELL_GAP_RE = re.compile(r"\s{2,}")
 
 # Deliberately narrower than regexes.MSG_RE: chunk_type is a precision label
 # (line-anchored classic form only), while MSG_RE is the broad extractor.
@@ -43,14 +58,30 @@ MESSAGE_LINE_RE = re.compile(
 MESSAGE_SCAN_LINES = 6
 
 
+def is_bar_row(line: str) -> bool:
+    """A stored line that is a table row of bars: it opens as `TABLE_ROW_START_RE` says and its
+    last non-blank character is another bar. The closing bar keeps out the stored form of a
+    paragraph the tool escaped because it opens with a bar (`| text \\| more`); a paragraph an
+    author typed as `| a | b |` reads as a row, as it reads in Markdown."""
+    body = line.rstrip()
+    return bool(TABLE_ROW_START_RE.match(body)) and body.endswith("|") and len(body.lstrip(" ")) > 1
+
+
+def is_heading_row(line: str) -> bool:
+    """A column table's row that names two or more `TABLE_HEADINGS` as cells, the cells parted
+    by runs of two or more blanks."""
+    cells = _CELL_GAP_RE.split(line.strip())
+    return sum(1 for cell in cells if cell.casefold() in TABLE_HEADINGS) >= 2
+
+
 def is_table_block(text: str) -> bool:
     """Column-block test shared by classify() and chunk splitting (one rule
     per concept, issue #216): ≥0.6 of the non-blank lines carry 2+-spaced
-    columns. Empty text is never a table."""
+    columns or are bar rows (`is_bar_row`). Empty text is never a table."""
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if not lines:
         return False
-    columnish = sum(1 for ln in lines if _COLUMN_RE.search(ln))
+    columnish = sum(1 for ln in lines if _COLUMN_RE.search(ln) or is_bar_row(ln))
     return columnish / len(lines) >= 0.6
 
 

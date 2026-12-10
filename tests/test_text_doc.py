@@ -540,6 +540,56 @@ def test_a_paragraph_longer_than_a_chunk_is_cut_by_length_and_loses_nothing(tmp_
     assert (chunks[0].text, chunks[-1].text) == ("T\n\nH\n\nbefore", "after")
 
 
+# ------------------------------------------- tables the Word tool writes ---
+
+
+def _tool_table_chunks(tmp_path: Path, rows: list[list[str]], *, rtl: bool = False) -> tuple[str, list[Chunk]]:
+    """A one-table Word document written by the tool and read and chunked as ingest does:
+    (the tool's Markdown, the chunks)."""
+    from tests.helpers_docx_gen import package, table
+    from tests.helpers_docx_oracle import run_pipeline
+
+    rpr, ppr = ("<w:rPr><w:rtl/></w:rPr>", "<w:pPr><w:bidi/></w:pPr>") if rtl else ("", "")
+
+    def para(text: str) -> str:
+        return f'<w:p>{ppr}<w:r>{rpr}<w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+
+    heading = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Limits</w:t></w:r></w:p>'
+    body = heading + table([[para(cell) for cell in row] for row in rows])
+    run = run_pipeline(package(tmp_path / "in.docx", body, core_title="Runbook"), tmp_path / "out", "SITE-TABLE-1")
+    assert run["codes"] == [0, 0, 0, 0]
+    return run["markdown"], _chunks(tmp_path / "out" / "SITE-TABLE-1.md")
+
+
+def _assert_table_chunks(chunks: list[Chunk], rows: list[list[str]]) -> None:
+    """Every chunk holding a row is a table chunk, every row is stored whole, and every chunk
+    after the first that holds rows opens with the header row (expected from the rows given to
+    the generator, in the tool's documented row form)."""
+    written = ["| " + " | ".join(row) + " |" for row in rows]
+    holding = [c for c in chunks if any(line.startswith("|") for line in c.text.split("\n"))]
+    assert len(holding) > 2, "the table must need several chunks or the test is vacuous"
+    assert {c.chunk_type for c in holding} == {"table"}
+    stored = [line for c in holding for line in c.text.split("\n") if line.startswith("|")]
+    assert set(stored) == set(written), "a row was cut or changed"
+    assert [c.text.split("\n")[0] for c in holding[1:]] == [written[0]] * (len(holding) - 1)
+
+
+def test_a_word_table_written_one_row_per_line_is_stored_as_table_rows_with_its_header(tmp_path):
+    rows = [["Parameter", "Default", "Meaning"]]
+    rows += [[f"PARM{i:03d}", str(10 * i), f"Meaning of parameter number {i} in plain words"] for i in range(1, 121)]
+    markdown, chunks = _tool_table_chunks(tmp_path, rows)
+    assert "| PARM001 | 10 |" in markdown and "|\n| PARM001" in markdown  # one paragraph of rows
+    _assert_table_chunks(chunks, rows)
+
+
+def test_a_word_step_table_written_one_row_per_paragraph_keeps_its_header_in_hebrew(tmp_path):
+    rows = [["שלב", "פעולה", "אחראי"]]
+    rows += [[str(i), f"הרץ את העבודה J{i:03d} ובדוק שקוד החזרה הוא 0", "ראש המשמרת"] for i in range(1, 121)]
+    markdown, chunks = _tool_table_chunks(tmp_path, rows, rtl=True)
+    assert "|\n\n| 1 |" in markdown  # one row per paragraph
+    _assert_table_chunks(chunks, rows)
+
+
 # ------------------------------------------- PDF rules that do not apply ---
 
 

@@ -290,7 +290,11 @@ table row the tool writes as `| REXX | say a \|\| b |` is stored as
   before any other character is text (`\server\share`, `\*`, `\-`).
 - **Table row:** a line whose first mark is an unescaped `|`. Every `\|` in
   it is `|`, so a cell's stored text is the author's cell text; the stored row
-  then does not mark where cells meet when a cell holds a bar.
+  then does not mark where cells meet when a cell holds a bar. The chunker
+  reads a stored line that opens this way and ends with `|` as a table row
+  (`classify.is_bar_row`; section 4, table regions), so the closing bar keeps
+  an escaped `\| text \| more` paragraph prose; an author's `| a | b |`
+  paragraph reads as a row.
 - **Heading end:** in a heading of level 1 to 3 whose words end in a blank,
   then backslashes and a run of `#`, one backslash is removed and the run is
   part of the words instead of the closing marks. The tool does not escape
@@ -746,6 +750,19 @@ for citations and filters.
   wins). Rows are atomic like code statements: overflow splits at row
   boundaries (one line is one row), the overlap backs off to whole rows,
   and an oversize single row emits whole.
+- Table headers (`_table_headers`): a chunk that opens inside a table opens
+  with the table's header row, unless one of its lines already is that row.
+  Bar rows run on across paragraphs (the Word tool writes a step table one
+  row per paragraph) and the run's first row is its header. A column table's
+  header is its paragraph's first row when that row names two or more
+  `classify.TABLE_HEADINGS` cells (the row the PDF extractor admits a table
+  under). Any other table has none, and none is invented; two bar tables
+  with nothing between them read as one. The carried row takes the next
+  row's page, so pages and the chunk key stay the rows' own. When the header
+  and the overlap seed would pass `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS`,
+  the seed goes; an oversize row is emitted alone, without it.
+- These are ingest rules, not site settings: they decide stored chunks, so a
+  change moves the rules version and every corpus re-embeds.
 - Mixed prose+JCL paragraphs (`_mixed_jcl_items`): runs of `//`
   cards expand to atomic statements while prose runs stay blobs — but only
   with ≥2 statement-starts, so one `//see`-style mention passes through
@@ -871,8 +888,8 @@ forbidden. Precedence is message > syntax > table > narrative.
   `chunk_type` distribution — needs an eval, not a cleanup.
 - `syntax`: `"::="` anywhere, or ≥2 box-drawing lines, or ≥2 syntax-marker
   lines, or a `<parm>` token anywhere.
-- `table`: fraction of columnish lines (2+-space-separated columns) ≥ 0.6
-  via `is_table_block` — the same helper `chunk.detect_table_region` uses
+- `table`: fraction of columnish lines (2+-space-separated columns, or bar
+  rows `| a | b |`) ≥ 0.6 via `is_table_block` — the same helper `chunk.detect_table_region` uses
   for atomic row splitting (one rule per concept).
 - Empty text → `narrative`.
 

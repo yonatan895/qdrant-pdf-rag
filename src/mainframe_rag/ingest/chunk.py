@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
-from mainframe_rag.ingest.classify import classify, is_table_block
+from mainframe_rag.ingest.classify import classify, is_bar_row, is_heading_row, is_table_block
 from mainframe_rag.ingest.identity import parsed_source_rev
 from mainframe_rag.regexes import (
     FRONT_MATTER_RE,
@@ -851,8 +851,13 @@ def _build_blocks(
     # Expand structured paragraphs into atomic items; prose passes through
     # untouched. Item shape: (page_idx, text, atomic).
     items: list[tuple[int, str, bool]] = []
+    # Item index of a table row -> its table's header row (_table_headers).
+    header_of: dict[int, str] = {}
+    bar_header: str | None = None
     dd_data_open = False
     for page_idx, para in paras:
+        if not detect_table_region(para):
+            bar_header = None
         statements = _code_statements(para)
         if statements:
             items.extend((page_idx, statement, True) for statement in statements)
@@ -865,7 +870,9 @@ def _build_blocks(
             # at row boundaries and the overlap backs off to whole rows.
             # One line is one row (wrapped-row detection is unreliable);
             # separator/dash lines stay glued by accumulation.
-            items.extend((page_idx, line, True) for line in _nonblank_lines(para))
+            rows = _nonblank_lines(para)
+            bar_header = _table_headers(rows, len(items), bar_header, header_of)
+            items.extend((page_idx, line, True) for line in rows)
             dd_data_open = False
         elif dd_data_open and _nonblank_lines(para):
             data_lines = _nonblank_lines(para)
@@ -885,7 +892,7 @@ def _build_blocks(
     current: list[tuple[int, str, bool]] = []
     current_len = 0
 
-    for page_idx, text, atomic in items:
+    for index, (page_idx, text, atomic) in enumerate(items):
         if len(text) > SECTION_MAX_CHARS:
             if current:
                 joined, offsets = _join_items(current)
@@ -916,15 +923,67 @@ def _build_blocks(
                 # Code backoff seed (possibly empty): quirk-consistent.
                 current = [*seed, (page_idx, text, atomic)]
                 current_len = sum(len(t) for _, t, _ in current) + 2 * len(current)
+            # The block opens inside a table when this item is one of its rows, or when the
+            # overlap seed holds rows of the table that ended with the item before it.
+            header = header_of.get(index) or (header_of.get(index - 1) if len(current) > 1 else None)
+            if header is not None:
+                current, current_len = _with_header(current, current_len, header)
         else:
             current.append((page_idx, text, atomic))
             current_len += len(text) + 2
+            if len(current) == 1 and (header := header_of.get(index)) is not None:
+                # A row after an oversize row emitted alone opens a block of its own.
+                current, current_len = _with_header(current, current_len, header)
 
     if current:
         joined, offsets = _join_items(current)
         span = _block_span(current)
         blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
     return blocks
+
+
+def _table_headers(
+    rows: list[str], start: int, bar_header: str | None, header_of: dict[int, str]
+) -> str | None:
+    """Record the header row of a table paragraph's rows, `rows`, the first of them item
+    `start`, in `header_of` (item index -> header row); return the header a bar row in the
+    next paragraph continues with.
+
+    A bar row (classify.is_bar_row) continues the run of bar rows before it, across paragraphs,
+    since the Word tool writes a step table one row per paragraph; a run's header is its first
+    row, as the tool and Markdown write it. A column table's header is its first row when that
+    row names table headings (classify.is_heading_row: the row the PDF extractor admits a table
+    under). Any other table has no header: nothing is carried."""
+    column_header = rows[0] if is_heading_row(rows[0]) and not is_bar_row(rows[0]) else None
+    for offset, row in enumerate(rows):
+        if is_bar_row(row):
+            if bar_header is None:
+                bar_header = row
+            else:
+                header_of[start + offset] = bar_header
+        else:
+            bar_header = None
+            if column_header is not None and offset:
+                header_of[start + offset] = column_header
+    return bar_header
+
+
+def _with_header(
+    current: list[tuple[int, str, bool]], current_len: int, header: str
+) -> tuple[list[tuple[int, str, bool]], int]:
+    """A block that opens inside a table opens with the table's header row, unless one of its
+    lines already is that row. Its page is the next item's, so the block's pages and key stay the
+    rows' own. When the header and the overlap seed would pass the overlap-seeded bound
+    (SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS), the seed goes; when the header and the row alone
+    would, the block stays as it was."""
+    if any(header in text.split("\n") for _, text, _ in current):
+        return current, current_len
+    bound = SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS
+    for kept in (current, current[-1:]):
+        candidate = [(kept[0][0], header, True), *kept]
+        if len(_join_items(candidate)[0]) <= bound:
+            return candidate, sum(len(t) for _, t, _ in candidate) + 2 * len(candidate)
+    return current, current_len
 
 
 def _split_blocks(paras: list[tuple[int, str]]) -> list[tuple[int, int, str]]:

@@ -268,14 +268,14 @@ def test_oversize_atomic_regions_split_between_whole_units():
 
     # Overlap backoff, constructed arithmetic: 2000-char prose + six 300-char
     # units. The 400-char tail starts inside item 3, so the next block opens
-    # with all of item 3 — never a fragment.
+    # with all of item 3 — never a fragment — after the table's heading row.
     code_units = [f"//S{i:02d}  " + "X" * (300 - 7) for i in range(1, 7)]
     row_units = [(f"PARM{i:02d}      ") + "X" * 288 for i in range(1, 7)]
     assert all(len(unit) == 300 for unit in [*code_units, *row_units])
     for units, lead in [(code_units, ""), (row_units, "Parameter   Meaning\n")]:
         first, second = _chunked_pages("y" * 2000, lead + "\n".join(units))
         assert first.text.endswith(units[3])
-        assert second.text.startswith(units[3] + "\n" + units[4])
+        assert second.text.startswith(lead + units[3] + "\n" + units[4])
         for unit in units:
             assert unit in first.text or unit in second.text
 
@@ -777,6 +777,17 @@ def test_column_major_table_pdf_keeps_text_cells_and_location(tmp_path):
     assert "Parameter Default Meaning" in lines
     order = [lines.index(f"{n} {d} {m}") for n, d, m in _TABLE_ROWS]
     assert order == sorted(order)
+
+
+def test_a_split_column_table_opens_each_continuation_chunk_with_its_heading_row():
+    table = _table_para(200)
+    chunks = _chunked_pages(table)
+    assert len(chunks) > 2
+    assert all(c.text.startswith(table.splitlines()[0] + "\n") for c in chunks)
+    # A first row that names no table heading is a data row: nothing is carried.
+    first, *rest = table.splitlines()[1:]
+    later = _chunked_pages("\n".join([first, *rest]))[1:]
+    assert later and not any(c.text.startswith(first + "\n") for c in later)
 
 
 def _change_bar_pdf(path):

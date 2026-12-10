@@ -62,6 +62,7 @@ from datetime import date
 from itertools import islice
 from pathlib import Path
 
+from mainframe_rag.ingest.classify import TABLE_ROW_START_RE
 from mainframe_rag.ingest.ibm_pdf import (
     ParsedDoc,
     _bounded_title,
@@ -88,9 +89,9 @@ _FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
 # greater-than sign, a vertical bar or another backslash. That one backslash goes; the
 # spaces and the rest of the line stay. A backslash before anything else is text.
 _LINE_ESCAPE_RE = re.compile(r"( {0,3})\\(?=[#>|\\]|```|~~~)")
-# A table row starts with a vertical bar that is not escaped. In a row, a vertical bar that is
-# part of a cell's text is written with one backslash before it; the backslash goes.
-_TABLE_ROW_RE = re.compile(r" {0,3}\|")
+# A table row starts with a vertical bar that is not escaped (classify.TABLE_ROW_START_RE). In a
+# row, a vertical bar that is part of a cell's text is written with one backslash before it; the
+# backslash goes.
 # A heading whose words end in a blank, then backslashes and number signs, has one backslash
 # more than the author's words, so the final run of number signs is not read as the closing
 # marks; that one backslash goes.
@@ -207,7 +208,7 @@ def _heading(line: str) -> tuple[int, str] | None:
 
 def _unescaped(line: str) -> str:
     """A Markdown line outside a fence, front matter and headings, as stored."""
-    if _TABLE_ROW_RE.match(line):
+    if TABLE_ROW_START_RE.match(line):
         return line.replace("\\|", "|")
     escape = _LINE_ESCAPE_RE.match(line)
     return line if escape is None else escape.group(1) + line[escape.end():]
