@@ -105,7 +105,8 @@ EVERYTHING_ELSE = (
     "embed text and batch prep",
     "first use: BM25 model load",
     "worker other",
-    "parent main thread CPU",
+    "parent: publication content seal",
+    "parent main thread CPU, other",
     "store double",
 )
 
@@ -138,7 +139,7 @@ def exclusive_rows(stats: dict) -> dict[str, float]:
 
 
 def stage_table(worker_rows: dict[str, float], *, upsert_s: float, store_s: float,
-                parent_cpu_s: float) -> dict:
+                parent_cpu_s: float, seal_cpu_s: float = 0.0) -> dict:
     """The fixed table from exclusive worker rows (a profile's or the timers'): seconds, share
     of the summed work and the everything-else breakdown."""
     other = {
@@ -146,7 +147,8 @@ def stage_table(worker_rows: dict[str, float], *, upsert_s: float, store_s: floa
         "embed text and batch prep": worker_rows["embed text and batch prep"],
         "first use: BM25 model load": worker_rows["first use: BM25 model load"],
         "worker other": worker_rows["worker other"],
-        "parent main thread CPU": parent_cpu_s,
+        "parent: publication content seal": seal_cpu_s,
+        "parent main thread CPU, other": max(0.0, parent_cpu_s - seal_cpu_s),
         "store double": store_s,
     }
     seconds = {
@@ -466,7 +468,8 @@ class _StageFrames:
         return wrapper
 
 
-def _install_frames(memory: bool) -> _StageFrames:
+def _install_frames(memory: bool) -> tuple[_StageFrames, Callable[[], None]]:
+    """Wrap the ROW_ROOTS functions in this process; returns the frames and an undo."""
     import httpx2
 
     from mainframe_rag.ingest import chunk as chunk_mod
@@ -474,21 +477,32 @@ def _install_frames(memory: bool) -> _StageFrames:
     from mainframe_rag.ingest import run_ingest
 
     frames = _StageFrames(memory)
-    for name in ("parse_walked", "read_walked_text", "strip_chrome", "_extract_page_texts",
-                 "read_header", "private_verified_copy"):
-        setattr(run_ingest, name, frames.wrap("parse", getattr(run_ingest, name)))
-    run_ingest.make_chunks = frames.wrap("chunk", run_ingest.make_chunks)
-    run_ingest.embed_batch = frames.wrap("embed text and batch prep", run_ingest.embed_batch)
-    for name in ("classify", "is_table_block"):
-        setattr(chunk_mod, name, frames.wrap("classify", getattr(chunk_mod, name)))
-    embed_mod.VllmEmbedder.sparse = frames.wrap("sparse vectors", embed_mod.VllmEmbedder.sparse)
-    embed_mod._bm25_model = frames.wrap("first use: BM25 model load", embed_mod._bm25_model)
-    embed_mod.VllmEmbedder.dense = frames.wrap(
-        "dense request client work", embed_mod.VllmEmbedder.dense)
-    httpx2.Client.post = frames.wrap("waiting on the gateway", httpx2.Client.post)
+    targets = [
+        *((run_ingest, name, "parse") for name in (
+            "parse_walked", "read_walked_text", "strip_chrome", "_extract_page_texts",
+            "read_header", "private_verified_copy")),
+        (run_ingest, "make_chunks", "chunk"),
+        (run_ingest, "embed_batch", "embed text and batch prep"),
+        (chunk_mod, "classify", "classify"),
+        (chunk_mod, "is_table_block", "classify"),
+        (embed_mod.VllmEmbedder, "sparse", "sparse vectors"),
+        (embed_mod, "_bm25_model", "first use: BM25 model load"),
+        (embed_mod.VllmEmbedder, "dense", "dense request client work"),
+        (httpx2.Client, "post", "waiting on the gateway"),
+    ]
+    undo = [(owner, name, owner.__dict__[name]) for owner, name, _stage in targets]
+    for owner, name, stage in targets:
+        setattr(owner, name, frames.wrap(stage, owner.__dict__[name]))
     if memory:
         tracemalloc.start()
-    return frames
+
+    def restore() -> None:
+        for owner, name, original in undo:
+            setattr(owner, name, original)
+        if memory:
+            tracemalloc.stop()
+
+    return frames, restore
 
 
 def _profiled_parse_one(task):
@@ -498,7 +512,7 @@ def _profiled_parse_one(task):
     pid = os.getpid()
     state = _worker.setdefault("state", {"docs": 0, "seconds": []})
     if mode in ("timers", "tracemalloc") and "frames" not in _worker:
-        _worker["frames"] = _install_frames(memory=mode == "tracemalloc")
+        _worker["frames"] = _install_frames(memory=mode == "tracemalloc")[0]
     frames = _worker.get("frames")
     if frames is not None:
         original = frames.wrap("worker other", original)
@@ -573,6 +587,8 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
 
     # The importable module, not __main__: spawned workers resolve the patched name by module.
     this = importlib.import_module("tests.devtools.profile_ingest")
+    if parse_in_threads and mode == "cprofile":
+        raise ValueError("the cprofile pass needs worker processes (one profiler per process)")
     workdir = out / f"pass-{name}"
     workdir.mkdir(parents=True, exist_ok=False)
     os.environ[_ENV_MODE] = mode
@@ -582,6 +598,20 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
     saved = {name_: getattr(run_ingest, name_) for name_ in
              ("_parse_one", "_upsert_one", "_get_qdrant", "_worker_qdrant", "_worker_embedder",
               "_worker_settings", "ProcessPoolExecutor")}
+    from mainframe_rag.ingest import seal as seal_mod
+
+    saved_digest = seal_mod._collection_digest
+    seal_timer = {"cpu_s": 0.0}
+
+    def timed_digest(*args, **kwargs):
+        # The publication's content seal reads and hashes every stored point on the main thread.
+        cpu = time.thread_time()
+        try:
+            return saved_digest(*args, **kwargs)
+        finally:
+            seal_timer["cpu_s"] += time.thread_time() - cpu
+
+    seal_mod._collection_digest = timed_digest
     upsert_timer = {"seconds": 0.0, "calls": 0}
     upsert_lock = threading.Lock()
     original_upsert = saved["_upsert_one"]
@@ -609,6 +639,10 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
 
         run_ingest.ProcessPoolExecutor = (
             lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+    restore_frames = None
+    if parse_in_threads and mode in ("timers", "tracemalloc"):
+        # Parse threads share this process: wrap once here and undo after the pass.
+        this._worker["frames"], restore_frames = _install_frames(memory=mode == "tracemalloc")
     capture = _DoneCapture()
     logger = logging.getLogger("ingest")
     logger.addHandler(capture)
@@ -625,6 +659,11 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
         logger.removeHandler(capture)
         for key, value in saved.items():
             setattr(run_ingest, key, value)
+        seal_mod._collection_digest = saved_digest
+        if restore_frames is not None:
+            restore_frames()
+        if parse_in_threads:
+            this._worker.clear()
     gw_after = gateway_stats(gateway_url)
     records = [json.loads(line) for line in progress.read_text().splitlines() if line.strip()]
     stored = _stored_points(store) if store is not None else None
@@ -633,6 +672,7 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
         "rc": rc,
         "wall_s": round(wall, 3),
         "parent_main_thread_cpu_s": round(parent_cpu, 3),
+        "parent_content_seal_cpu_s": round(seal_timer["cpu_s"], 3),
         "product": capture.done,
         "documents": len(records),
         "statuses": sorted({r.get("status") for r in records}),
@@ -657,7 +697,8 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
         stats = pstats.Stats(*profiles).stats if profiles else {}
         result["stage_table"] = stage_table(
             exclusive_rows(stats), upsert_s=upsert_timer["seconds"],
-            store_s=store.seconds if store is not None else 0.0, parent_cpu_s=parent_cpu)
+            store_s=store.seconds if store is not None else 0.0, parent_cpu_s=parent_cpu,
+            seal_cpu_s=seal_timer["cpu_s"])
         result["top_functions"] = top_functions(stats)
         result["top_local_self_time"] = top_local_functions(stats)
         result["worker_profiles"] = len(profiles)
@@ -668,7 +709,8 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
                 summed[row] += seconds
         result["stage_table"] = stage_table(
             summed, upsert_s=upsert_timer["seconds"],
-            store_s=store.seconds if store is not None else 0.0, parent_cpu_s=parent_cpu)
+            store_s=store.seconds if store is not None else 0.0, parent_cpu_s=parent_cpu,
+            seal_cpu_s=seal_timer["cpu_s"])
     return result
 
 
@@ -746,7 +788,9 @@ def _mapping_for_report() -> dict:
         "everything_else": EVERYTHING_ELSE,
         "rule": ("row seconds = time inside the row's roots entered from outside them, less "
                  "the rows nested in it; upsert call = a timer around run_ingest._upsert_one (the "
-                 "product's upsert span, summed over streams) less the store double's own time; parent main thread CPU = thread CPU of run_ingest.main"),
+                 "product's upsert span, summed over streams) less the store double's own time; "
+                 "parent rows = main-thread CPU of run_ingest.main, the content seal "
+                 "(seal._collection_digest) on a line of its own"),
         "timers": ("the timers pass wraps the same roots with a perf_counter frame (a frame's "
                    "time less its child frames'); its gateway row wraps httpx2.Client.post, so "
                    "it holds the client's HTTP framing as well as the socket wait the profile "
@@ -808,7 +852,7 @@ def profile(args: argparse.Namespace, *, parse_in_threads: bool = False,
             time.sleep(0.05)
         url = f"http://127.0.0.1:{port_file.read_text()}"
     env = _env(url, args.dense_dim, bm25, out)
-    saved_env = {k: os.environ.get(k) for k in env}
+    saved_env = {k: os.environ.get(k) for k in (*env, _ENV_MODE, _ENV_DIR)}
     os.environ.update(env)
     results: dict[str, dict] = {}
     try:
