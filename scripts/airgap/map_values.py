@@ -318,6 +318,11 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         site_eval = site_eval_config(os.environ)
     except ValueError as exc:
         die(str(exc))
+    if site_eval and not deploy_only:
+        # The arms reach only the CronJob, which the ingest and generations renders never hold:
+        # their values carry none, so a value preflight would refuse cannot stop either step.
+        site_eval.pop("arms", None)
+        site_eval = site_eval or None
 
     # Site tunables (tunables.py): per pod, only the keys the operator set. A refused value
     # stops here in every mode; the generations Job reads none of them, so its values carry none.

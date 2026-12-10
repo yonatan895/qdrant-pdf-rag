@@ -346,7 +346,7 @@ def _drawn_arm_values(count: int = 8) -> list[str]:
 
     rng = random.Random(20261210)
     keys = sorted(operator_env_keys())
-    words = ["true", "false", "low", "xhigh", "0", "32", "016", "x1y2z3"]
+    words = ["true", "false", "low", "xhigh", "0", "32", "016", "999999"]
     values = ["none", "default"]
     while len(values) < count:
         values.append(",".join(
@@ -392,7 +392,7 @@ def test_an_arm_value_sourced_in_any_quoting_sets_only_its_key(tmp_path):
 
 
 def test_the_arms_grammar_admits_no_character_outside_its_alphabet():
-    """The alphabet is letters, digits and _ : + , only, exactly what PATTERN admits: no
+    """The alphabet is letters, digits and _ : + , only, and PATTERN admits nothing else: no
     character sh treats specially in an assignment word (space, quotes, $, backquote, backslash, = ; & | # < > ( ) * ? [ ~ !,
     a NUL, a non-ASCII space). Inserted anywhere in a valid value, any other character makes it
     a refusal for the parser, validate and the chart schema alike, which share PATTERN."""

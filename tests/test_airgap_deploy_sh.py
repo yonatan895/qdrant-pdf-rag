@@ -4742,6 +4742,27 @@ def test_validate_passes_what_deploy_accepts_and_never_touches_dist(tree):
     assert list((tree[0] / "tmp").iterdir()) == []
 
 
+def test_validate_dry_run_and_deploy_refuse_an_arm_before_any_render(tree):
+    """SITE_EVAL_ARMS from the operator file, set to a serving value the same file sets: both
+    print the arms check's fixed refusal before the release values are mapped (no Helm lint or
+    template, no values file) and never echo the value."""
+    env_file = tree[0] / "site.env"
+    env_file.write_text("SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:20\nANSWER_HIT_LIMIT=20\n")
+    refusal = ("FAIL: SITE_EVAL_ARMS arm 1: ANSWER_HIT_LIMIT is set to the serving value; "
+               "an arm must change what it names")
+    validated = _validate(tree, ("AIRGAP_ENV", str(env_file)), ("AIRGAP_DRYRUN", "1"))
+    log = tree[0] / "validate-calls.log"
+    validate_calls = log.read_text().split() if log.exists() else []
+    deployed = _run(tree, ("AIRGAP_ENV", str(env_file)))
+    for result, calls in ((validated, validate_calls), (deployed, _helm_log(tree).split())):
+        assert result.returncode != 0, result.stdout
+        assert result.stderr.rstrip().endswith(refusal), result.stderr
+        assert "Gateway keys" not in result.stdout          # the values mapper never ran
+        assert not {"lint", "template"} & set(calls)
+        assert "ANSWER_HIT_LIMIT:20" not in result.stdout + result.stderr
+    assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
+
+
 def test_validate_live_open_webui_reads_the_service_ca_like_deploy(tree):
     """The default-on front end needs the namespace service CA with the console
     Route off: validate reads it (deploy renders both reencrypt Routes with it)."""

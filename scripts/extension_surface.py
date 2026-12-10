@@ -291,9 +291,13 @@ def chart_values(root: Path) -> list[str]:
         retired = retired_keys(root)
         environment.update({key: value for key, value in MAXIMAL_INPUT.items() if key not in retired})
         app: set[str] = set()
-        for label, selected in (("maximal", environment), ("z/OS", {**environment, **ZOS_INPUT})):
+        # The deploy's own values too: the site evaluation's arms reach only the release the
+        # deploy renders (the ingest and generations values carry none).
+        for label, selected, flags in (("maximal", environment, []),
+                                       ("deploy", environment, ["--without-ingest-job"]),
+                                       ("z/OS", {**environment, **ZOS_INPUT}, [])):
             out = Path(scratch) / "values.yaml"
-            mapped = subprocess.run([sys.executable, "-m", "scripts.airgap.map_values", "--out", str(out)],
+            mapped = subprocess.run([sys.executable, "-m", "scripts.airgap.map_values", "--out", str(out), *flags],
                                     cwd=root, env=selected, capture_output=True, text=True, check=False)
             if mapped.returncode != 0:
                 raise ValueError(f"map_values.py refused the {label} input: " + mapped.stderr.strip()[-400:])

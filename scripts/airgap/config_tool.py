@@ -16,12 +16,13 @@ from collections.abc import Mapping
 from pathlib import Path
 
 try:
-    from scripts.airgap import model_config, operator_keys, tunables
+    from scripts.airgap import model_config, operator_keys, site_eval_arms, tunables
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
     sys.path.append(str(Path(__file__).resolve().parent))
     import model_config  # type: ignore[no-redef]
     import operator_keys  # type: ignore[no-redef]
+    import site_eval_arms  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
 
 _DNS_SUBDOMAIN = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
@@ -483,6 +484,11 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
         model_config.site_eval_config(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
+    if effective.get("SITE_EVAL_ARMS", "") != "":
+        try:
+            site_eval_arms.site_eval_arms(effective, effective["SITE_EVAL_ARMS"])
+        except ValueError as exc:
+            _add_unique(errors, str(exc))
 
     for fn in (model_config.qdrant_sizing, model_config.ingest_resources, model_config.agent_resources):
         try:
