@@ -828,7 +828,10 @@ def test_a_bar_row_holding_a_code_mark_stays_a_row_of_its_table():
     for page, carried in (("\n".join([header, *rows]), True), ("\n\n".join([header, *rows]), False)):
         chunks = _chunked_pages(page)
         assert len(chunks) > 1
-        assert all(c.text.startswith(header + "\n") for c in chunks) is carried
+        if carried:
+            assert all(c.text.startswith(header + "\n") for c in chunks)
+        else:
+            assert not any(c.text.startswith(header + "\n") for c in chunks[1:])
         lines = [line for n, c in enumerate(chunks) for line in c.text.splitlines()[1 if n and not carried else 0 :] if line]
         assert set(lines) == {header, *rows}
 

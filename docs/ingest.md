@@ -756,7 +756,11 @@ for citations and filters.
   and the overlap backs off to whole rows. A row within `SECTION_MAX_CHARS`
   is never split; a longer one is cut by size into `SECTION_MAX_CHARS`
   pieces, in order, as oversize prose is (a whole row over the answer
-  packing cap could never be packed).
+  packing cap could never be packed). Known limit: the bar-row rule also
+  takes bar text that is not a table (long ASCII boxes, in-stream records
+  delimited by bars, shell pipelines with a bar at a line's start and
+  end), typing it `table` and, for a run of two or more such lines,
+  carrying its first line as a header; no text is lost.
 - Table headers (`_table_headers`): a blank line ends a table; nothing
   joins across paragraphs. Consecutive bar rows are one table whose header
   is its first row; a row alone in its paragraph (the Word tool writes a
@@ -812,8 +816,10 @@ for citations and filters.
   code/table paragraph — a missed break only makes prose line-atomic (text
   preserved), a   false break restores the status-quo slice.
 - Console blocks stay per-line atomic.
-- Joining: adjacent atomic items share one newline, else two; offsets
-  tracked; prose-only joins stay byte-identical to the legacy path.
+- Joining: adjacent atomic items share one newline, else two, and the
+  first row of a bar-table paragraph keeps two, so two bar tables stay
+  parted; offsets tracked; prose-only joins stay byte-identical to the
+  legacy path.
 - Overlap: the next chunk restarts from the blind 400-char tail **unless**
   that cut lands inside an atomic (code/table) item — then it backs off to
   whole trailing items, possibly empty. Oversize code atomics are emitted
