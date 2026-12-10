@@ -11,7 +11,6 @@ import json
 import logging
 import re
 import time
-import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Iterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
@@ -35,6 +34,8 @@ from mainframe_rag.agent.live_state import (
     ZOS_WINDOW_SHARE,
     ZosObservation,
 )
+from mainframe_rag.agent.prompt_frames import EXCERPT_CLOSE, EXCERPT_OPEN, neutralize_frames
+from mainframe_rag.agent.prompt_frames import escape_excerpt_tags as _escape_excerpt
 from mainframe_rag.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION, SplunkObservation
 from mainframe_rag.agent.tokenizer import PromptWindowExceededError, estimate_tokens
 from mainframe_rag.agent.user_message import (
@@ -761,67 +762,6 @@ TAIL_EXAMPLE_CITE = (
     "SA22-7592-05 z/OS MVS Initialization and Tuning Reference, IEASYSxx > LFAREA, p. 1-17"
 )
 
-# Excerpt frames isolate retrieved text from instructions. Delimiters carry no attributes and
-# bodies are escaped first, so the only exact delimiter lines are ours.
-EXCERPT_OPEN = "<retrieved-excerpt>"
-EXCERPT_CLOSE = "</retrieved-excerpt>"
-
-
-# Delimiter-shaped tags in retrieved text: a "<"-like bracket starts a candidate, compared with
-# the tag name under NFKD, case folding and Cyrillic/Greek and slash/minus lookalike folding,
-# skipping whitespace, `_`, dashes, format characters and combining marks. Each scan stops at
-# its first mismatch, so the pass is linear.
-_TAG_BRACKET_RE = re.compile("[<\uff1c\ufe64\u2039\u3008\u2329\u27e8\u276c\u29fc\u02c2\u226e]")
-_TAG_NAME = "/retrievedexcerpt"
-_TAG_FOLD = str.maketrans({
-    "\u0435": "e", "\u0415": "e", "\u03b5": "e", "\u0395": "e",
-    "\u0441": "c", "\u0421": "c", "\u03f2": "c", "\u03f9": "c",
-    "\u0440": "p", "\u0420": "p", "\u03c1": "p", "\u03a1": "p",
-    "\u0445": "x", "\u0425": "x", "\u03c7": "x", "\u03a7": "x",
-    "\u0442": "t", "\u0422": "t", "\u03c4": "t", "\u03a4": "t",
-    "\u0456": "i", "\u0406": "i", "\u03b9": "i", "\u0399": "i", "\u0131": "i",
-    "\u0433": "r", "\u0413": "r",
-    "\u03bd": "v", "\u0475": "v", "\u0474": "v",
-    "\u0501": "d", "\u0500": "d",
-    "\u2215": "/", "\u2044": "/", "\u29f8": "/",
-    "\u2212": "-",
-})
-_TAG_SKIP_CATEGORIES = frozenset({"Cf", "Mn", "Me", "Pd"})
-
-
-def _tag_follows(text: str, pos: int) -> bool:
-    """True when normalized characters from `pos` spell the tag name (leading `/` optional)."""
-    want = 0
-    for k in range(pos, len(text)):  # index loop: no per-candidate tail copy
-        for c in unicodedata.normalize("NFKD", text[k]).translate(_TAG_FOLD).casefold():
-            if c in "-_" or c.isspace() or unicodedata.category(c) in _TAG_SKIP_CATEGORIES:
-                continue
-            if want == 0 and c != "/":
-                want = 1
-            if c != _TAG_NAME[want]:
-                return False
-            want += 1
-            if want == len(_TAG_NAME):
-                return True
-    return False
-
-
-def _escape_excerpt(text: str) -> str:
-    """Neutralize delimiter-shaped tags (the bracket becomes `&lt;`) so chunk text cannot close or
-    reopen its frame; manual text never carries the tag, so real excerpts stay byte-identical."""
-    pieces: list[str] = []
-    last = 0
-    for m in _TAG_BRACKET_RE.finditer(text):
-        if _tag_follows(text, m.end()):
-            pieces.append(text[last : m.start()])
-            pieces.append("&lt;")
-            last = m.end()
-    if not pieces:
-        return text
-    pieces.append(text[last:])
-    return "".join(pieces)
-
-
 @dataclass(frozen=True)
 class EvidenceEntry:
     """One chunk supplied in the final prompt: chunk_id + doc_id and the retained range
@@ -1485,7 +1425,7 @@ def order_prompt_blocks(
     multiset. "retrieval" keeps assembly order; "stable_cache" prepends `instructions`, then
     context, excerpts, question, tail. Unknown policies fail closed."""
     framed = [
-        (name, f"{EXCERPT_OPEN}\n{_escape_excerpt(text)}\n{EXCERPT_CLOSE}")
+        (name, f"{EXCERPT_OPEN}\n{neutralize_frames(text)}\n{EXCERPT_CLOSE}")
         if name == "excerpt"
         else (name, text)
         for name, text in blocks
@@ -1720,7 +1660,7 @@ def _build_prompt(
         # One share for all blocks, spent in acquisition order (ADR-0017 D2).
         share = int(max(0, room) * ZOS_WINDOW_SHARE)
         for observation in zos_blocks:
-            zos_block, omitted = observation.prompt_block(share, _escape_excerpt)
+            zos_block, omitted = observation.prompt_block(share)
             share = max(0, share - conservative_tokens(zos_block))
             context_entries.append(zos_block)
             zos_omitted_each.append(omitted)

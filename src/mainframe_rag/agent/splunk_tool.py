@@ -21,6 +21,12 @@ from datetime import UTC, datetime
 from importlib import resources
 from typing import Any, ClassVar, Final
 
+from mainframe_rag.agent.prompt_frames import (
+    SPLUNK,
+    neutralize_frames,
+    observation_begin,
+    observation_end,
+)
 from mainframe_rag.agent.user_message import conservative_tokens
 
 TOOL: Final = "splunk_search"
@@ -31,13 +37,12 @@ MAX_ROWS: Final = 200
 MAX_BYTES: Final = 64 * 1024
 
 SPLUNK_OBSERVATION_MARKER: Final = "[Splunk observation]"
-OBS_BEGIN_PREFIX: Final = "--- BEGIN UNTRUSTED SPLUNK OBSERVATION"
-OBS_END_MARKER: Final = "--- END UNTRUSTED SPLUNK OBSERVATION ---"
+OBS_BEGIN_PREFIX: Final = observation_begin(SPLUNK)
+OBS_END_MARKER: Final = observation_end(SPLUNK)
 PROMPT_CUT_MARKER: Final = "[... Splunk observation cut to fit the model window ...]"
 ROWS_CUT_MARKER: Final = "[... more rows matched than are shown ...]"
 # The gateway's fixed line after a result as long as its row cap (gateways/smf.py).
 GATEWAY_ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
-_BOUNDARY_RE: Final = re.compile(r"(?i)(---\s*(?:BEGIN|END)\s+UNTRUSTED\s+SPLUNK\s+OBSERVATION[^\n]*)")
 
 SYSTEM_PROMPT_SPLUNK_EXTENSION: Final = (
     "\nSplunk Observation Protocol (this request includes rows read from the site's Splunk SMF "
@@ -190,11 +195,6 @@ def parse_target(target: str, offers: Sequence[SmfOffer]) -> tuple[SmfOffer, dic
     return offer, given
 
 
-def neutralize_markers(text: str) -> str:
-    """`text` with every line shaped like a Splunk observation frame delimiter made inert."""
-    return _BOUNDARY_RE.sub("[neutralized-observation-marker]", text)
-
-
 def utc_now() -> str:
     """The acquisition time of an observation, UTC to the second."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -227,7 +227,7 @@ class SplunkObservation:
         return "truncated" if self.has_content and omitted_chars > 0 else self.outcome
 
     def _framed(self, text: str, escape: Callable[[str], str]) -> str:
-        safe = neutralize_markers(escape(text))
+        safe = neutralize_frames(escape(text))
         template = self.target.partition(" ")[0]
         return (
             f"{OBS_BEGIN_PREFIX} (tool={TOOL} template={template}) ---\n"

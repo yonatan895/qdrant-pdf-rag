@@ -21,6 +21,13 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from opentelemetry import trace
 
+from mainframe_rag.agent.prompt_frames import (
+    ZOS,
+    neutralize_frames,
+    observation_begin,
+    observation_end,
+    observation_lookalike,
+)
 from mainframe_rag.agent.user_message import conservative_tokens
 from mainframe_rag.agent.zowe_mcp import ZoweMCPError
 from mainframe_rag.ports import ZoweMCP
@@ -77,12 +84,10 @@ _REFUSED_SHOWN_MAX = 64
 ZOS_OBSERVATION_MARKER = "[z/OS observation]"
 
 # Mirrors mcp/bridge.py strings (pinned by test): the answer core must not import the bridge.
-OBS_BEGIN_PREFIX = "--- BEGIN UNTRUSTED Z/OS OBSERVATION"
-OBS_END_MARKER = "--- END UNTRUSTED Z/OS OBSERVATION ---"
+OBS_BEGIN_PREFIX = observation_begin(ZOS)
+OBS_END_MARKER = observation_end(ZOS)
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
-_OBS_BOUNDARY_RE = re.compile(
-    r"(?i)(---\s*(?:BEGIN|END)\s+UNTRUSTED\s+Z/OS\s+OBSERVATION[^\n]*)"
-)
+_OBS_BOUNDARY_RE = observation_lookalike(ZOS)
 
 # Observation's share of the remaining window; a large member is cut (`truncated`), never fatal.
 ZOS_WINDOW_SHARE = 0.25
@@ -120,11 +125,6 @@ _OUTCOMES: dict[str, tuple[str, str]] = {
 ZOS_HISTORY_NOTICE = (
     f"{ZOS_OBSERVATION_MARKER} An earlier answer in this chat used text read from z/OS."
 )
-
-
-def neutralize_observation_markers(text: str) -> str:
-    """`text` with every line shaped like an observation frame delimiter made inert."""
-    return _OBS_BOUNDARY_RE.sub("[neutralized-observation-marker]", text)
 
 
 def classify_live_need(query: str) -> str:
@@ -524,8 +524,9 @@ class ZosObservation:
         return f"{header}\n{framed}", omitted
 
     def _framed(self, text: str, escape: Callable[[str], str]) -> str:
-        """The agent's one closed frame: delimiter lookalikes in `text` are neutralized."""
-        safe = neutralize_observation_markers(escape(text))
+        """The agent's one closed frame: a lookalike of any prompt frame's delimiter in `text`
+        is neutralized (`prompt_frames.neutralize_frames`), not only of this frame's."""
+        safe = neutralize_frames(escape(text))
         return (
             f"{OBS_BEGIN_PREFIX} (tool=dataset_read target={self.target}) ---\n"
             f"{safe}{'' if not safe or safe.endswith(chr(10)) else chr(10)}{OBS_END_MARKER}"
