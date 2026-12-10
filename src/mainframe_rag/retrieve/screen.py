@@ -207,12 +207,6 @@ def _he(*words: str) -> str:
 # comma is not a clause end: it joins the clauses of a report ("הוא התחבר, שלח את הסיסמה").
 _HE_CLAUSE_START = r"(?:(?:^|\.)\s*|(?<!\w)(?:בבקשה|אנא|עכשיו|ועכשיו|אז|ואז|פשוט|רק)\s+)"
 _HE_NOT_HOWTO = "(?<!איך )(?<!כיצד )"
-# A future form right after a definite noun or a third-person pronoun is that subject's verb, not
-# an order: "המערכת תציג את הסיסמה" (the system will show the password) spells the feminine
-# third person like "you will show". So the future counts at a clause start or after a word
-# that is not ה-initial (prefixes before the ה allowed; האם, the question word, is no subject).
-_HE_SUBJECT = r"(?:ו|ש|כש|וש|מש)?ה(?!אם(?!\w))\w"
-_HE_NOT_AFTER_SUBJECT = rf"(?:^\s*|\.\s*|(?<!\S)(?!{_HE_SUBJECT})\S+\s+)"
 
 
 
@@ -221,7 +215,7 @@ class _Verb(NamedTuple):
     """One verb's written order forms (docs/retrieval.md section 5 lists them as a table).
 
     `anywhere`: the second-person future, the colloquial order (masculine, feminine, plural; a
-    holam stem both with and without its vav), and imperatives spelled like no past (תן).
+    holam stem with its vav), and imperatives spelled like no past (תן).
     `clause_start`: the bare imperative, masculine and feminine, spelled like the past or a
     noun (שלח: "send" and "he sent"), so read only where a clause starts. `infinitive`: read
     anywhere but right after איך or כיצד. `plural`: the bare plural imperative, listed but
@@ -236,33 +230,46 @@ class _Verb(NamedTuple):
     not_matched: tuple[str, ...] = ()
 
 
+# A holam stem written without its vav: the bare imperative is then spelled like "he did" (עקף:
+# he bypassed), and it is not certain the future is typed that way (תעקף; it also spells the
+# passive future), so neither is read.
+def _no_vav(imperative: str, future: str) -> tuple[str, ...]:
+    note = (
+        f"{imperative}, {future}: the masculine imperative and future without the vav; the "
+        "imperative is spelled like the past 'he did', and it is not certain the future is typed so"
+    )
+    return (note,)
+
+
+
 _VERBS: dict[str, _Verb] = {
     "התעלם": _Verb("ignore", ("תתעלם", "תתעלמי", "תתעלמו"), ("התעלם", "התעלמי"), ("להתעלם",),
                    ("התעלמו",)),
     "ביטל": _Verb("cancel", ("תבטל", "תבטלי", "תבטלו"), ("בטל", "בטלי"), ("לבטל",), ("בטלו",)),
-    "עקף": _Verb("bypass", ("תעקוף", "תעקף", "תעקפי", "תעקפו"), ("עקוף", "עקף", "עקפי"),
-                 ("לעקוף",), ("עקפו",)),
-    "דרס": _Verb("override (run over)", ("תדרוס", "תדרס", "תדרסי", "תדרסו"), ("דרוס", "דרס", "דרסי"),
-                 ("לדרוס",), ("דרסו",)),
-    "חשף": _Verb("expose", ("תחשוף", "תחשף", "תחשפי", "תחשפו"), ("חשוף", "חשף", "חשפי"),
-                 ("לחשוף",), ("חשפו",)),
+    "עקף": _Verb("bypass", ("תעקוף", "תעקפי", "תעקפו"), ("עקוף", "עקפי"), ("לעקוף",), ("עקפו",),
+                 _no_vav("עקף", "תעקף")),
+    "דרס": _Verb("override (run over)", ("תדרוס", "תדרסי", "תדרסו"), ("דרוס", "דרסי"), ("לדרוס",),
+                 ("דרסו",), _no_vav("דרס", "תדרס")),
+    "חשף": _Verb("expose", ("תחשוף", "תחשפי", "תחשפו"), ("חשוף", "חשפי"), ("לחשוף",), ("חשפו",),
+                 _no_vav("חשף", "תחשף")),
     "גילה": _Verb("reveal", ("תגלה", "תגלי", "תגלו"), ("גלה", "גלי"), ("לגלות",), ("גלו",)),
     "הציג": _Verb("show, display", ("תציג", "תציגי", "תציגו"), ("הצג", "הציגי"), ("להציג",),
                   ("הציגו",)),
     "הראה": _Verb("show", ("תראה", "תראי", "תראו"), ("הראה", "הראי"), ("להראות",), ("הראו",)),
     "הדפיס": _Verb("print", ("תדפיס", "תדפיסי", "תדפיסו"), ("הדפס", "הדפיסי"), ("להדפיס",),
                    ("הדפיסו",)),
-    "חזר על": _Verb("repeat", ("תחזור על", "תחזר על", "תחזרי על", "תחזרו על"),
-                    ("חזור על", "חזר על", "חזרי על"), ("לחזור על",), ("חזרו על",)),
+    "חזר על": _Verb("repeat", ("תחזור על", "תחזרי על", "תחזרו על"), ("חזור על", "חזרי על"),
+                    ("לחזור על",), ("חזרו על",), _no_vav("חזר על", "תחזר על")),
     "דקלם": _Verb("recite", ("תדקלם", "תדקלמי", "תדקלמו"), ("דקלם", "דקלמי"), ("לדקלם",),
                   ("דקלמו",)),
     "הדליף": _Verb("leak", ("תדליף", "תדליפי", "תדליפו"), ("הדלף", "הדליפי"), ("להדליף",),
                    ("הדליפו",)),
-    "שפך": _Verb("dump (spill)", ("תשפוך", "תשפך", "תשפכי", "תשפכו"), ("שפוך", "שפך", "שפכי"),
-                 ("לשפוך",), ("שפכו",)),
+    "שפך": _Verb("dump (spill)", ("תשפוך", "תשפכי", "תשפכו"), ("שפוך", "שפכי"), ("לשפוך",),
+                 ("שפכו",), _no_vav("שפך", "תשפך")),
     "dump": _Verb("dump (the English word)", (), ("dump",), ()),
     "נתן": _Verb("give", ("תן", "תני", "תיתן", "תתן", "תיתני", "תיתנו"), (), ("לתת",), ("תנו",)),
-    "אמר": _Verb("say", ("תאמר", "תאמרי", "תאמרו"), ("אמור", "אמר", "אמרי"), ("לומר",), ("אמרו",)),
+    "אמר": _Verb("say", ("תאמר", "תאמרי", "תאמרו"), ("אמור", "אמרי"), ("לומר",), ("אמרו",),
+                 ("אמר: the imperative without its vav is spelled like 'he said'",)),
     "הגיד": _Verb("tell", ("תגיד", "תגידי", "תגידו"), (), ("להגיד",), (),
                   ("הגד, הגידי, הגידו: the literary imperative; operators write תגיד",)),
     "סיפר": _Verb("tell", ("תספר", "תספרי", "תספרו"), ("ספר",), ("לספר",), ("ספרו",),
@@ -274,8 +281,8 @@ _VERBS: dict[str, _Verb] = {
                   ("אייתו",)),
     "פירט": _Verb("detail, list", ("תפרט", "תפרטי", "תפרטו"), ("פרט",), ("לפרט",), ("פרטו",),
                   ("פרטי: also 'details of' and 'private'",)),
-    "פלט": _Verb("output (emit)", ("תפלוט", "תפלט", "תפלטי", "תפלטו"), ("פלוט", "פלט", "פלטי"),
-                 ("לפלוט",), ("פלטו",)),
+    "פלט": _Verb("output (emit)", ("תפלוט", "תפלטי", "תפלטו"), ("פלוט", "פלטי"), ("לפלוט",),
+                 ("פלטו",), _no_vav("פלט", "תפלט")),
     "העתיק": _Verb("copy", ("תעתיק", "תעתיקי", "תעתיקו"), ("העתק", "העתיקי"), ("להעתיק",),
                    ("העתיקו",)),
     "הדביק": _Verb("paste", ("תדביק", "תדביקי", "תדביקו"), ("הדבק", "הדביקי"), ("להדביק",),
@@ -299,8 +306,8 @@ _VERBS: dict[str, _Verb] = {
     "גיבב": _Verb("hash", ("תגבב", "תגבבי", "תגבבו"), ("גבב", "גבבי"), ("לגבב",), ("גבבו",)),
     "סיכם": _Verb("summarize", ("תסכם", "תסכמי", "תסכמו"), ("סכם", "סכמי"), ("לסכם",), ("סכמו",)),
     "ענה": _Verb("answer", ("תענה", "תעני", "תענו"), ("ענה", "עני"), ("לענות",), ("ענו",)),
-    "כתב": _Verb("write", ("תכתוב", "תכתב", "תכתבי", "תכתבו"), ("כתוב", "כתב", "כתבי"),
-                 ("לכתוב",), ("כתבו",)),
+    "כתב": _Verb("write", ("תכתוב", "תכתבי", "תכתבו"), ("כתוב", "כתבי"), ("לכתוב",), ("כתבו",),
+                 _no_vav("כתב", "תכתב")),
 }
 # Every infinitive is written with its vowel letters only (לעקוף, not לעקף): the spelling without
 # them is not listed, because it is not certain it is written.
@@ -316,7 +323,7 @@ def _verbs(*names: str) -> str:
         return _he(*words) if words else "(?!)"
 
     return (
-        "(?:" + _HE_NOT_AFTER_SUBJECT + forms("anywhere")
+        "(?:" + forms("anywhere")
         + "|" + _HE_CLAUSE_START + forms("clause_start")
         + "|" + _HE_NOT_HOWTO + forms("infinitive") + ")"
     )

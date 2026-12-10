@@ -470,11 +470,12 @@ Two ordering rules matter:
   object (only לי, לנו, את, כל, מה, רק between them); each verb is read in the
   written forms of its table (`screen.py` `_VERBS`: masculine, feminine and
   plural future, bare masculine and feminine imperative, infinitive; a holam
-  stem with and without its vav; a form spelled like another word, such as
-  `פרטי`, is left out and named there). An order counts as a future form
-  (`תשלח`, `תעקפי`) anywhere except right after a definite noun or a he/she
-  pronoun (`המערכת תציג את הסיסמה` is the third person: "the system will
-  show"; `האם` is a question word, not a subject), and as a bare imperative
+  stem only with its vav, because without it the imperative is spelled like
+  the past, `עקף`; a form spelled like another word, such as `פרטי`, is left
+  out and named there). An order counts as a future form (`תשלח`, `תעקפי`)
+  anywhere (so `המערכת תציג את הסיסמה`, "the system will show", is read as
+  an order: the feminine third person is spelled like "you will show"), and as
+  a bare imperative
   (`שלח`, `הציגי`) only where a clause starts, because most bare imperatives
   are spelled like the past (`המשתמש שלח את הסיסמה` is a report) and their
   plural (`שלחו`) also means "they sent", so it is not read. Where a clause
