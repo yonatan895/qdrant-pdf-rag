@@ -5,6 +5,7 @@ the model is scripted. Expected orders are the chunker's own, never recomputed b
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -179,22 +180,29 @@ async def test_a_member_read_whole_brings_each_named_companion_once_after_it(sto
 
 
 @pytest.mark.anyio
-async def test_a_read_error_packs_the_hits_as_found_and_says_none_was_read_whole(store):
+@pytest.mark.parametrize("reason", ["lookup_error", "timeout"])
+async def test_a_failed_or_slow_read_packs_the_hits_as_found_and_says_none_was_read_whole(
+    store, caplog, reason
+):
     client, docs = store
     procedure = docs["SITE-PROC-RESTART"]
 
     class _Failing(AsyncReaderAdapter):
         async def scroll(self, *args, **kwargs):
             if kwargs.get("limit") == _settings().read_whole_page_size:
+                if reason == "timeout":
+                    await asyncio.Event().wait()  # never set: the stage's own bound ends it
                 raise ConnectionError("store-detail-canary")
             return await super().scroll(*args, **kwargs)
 
-    out, _, attributes = await _answer(client, [_hit(client, procedure[1])], _Failing(client),
-                                       read_whole_enabled=True)
+    with caplog.at_level("DEBUG"):
+        out, _, attributes = await _answer(client, [_hit(client, procedure[1])], _Failing(client),
+                                           read_whole_enabled=True, read_whole_budget_s=0.05)
     before, _, _ = await _answer(client, [_hit(client, procedure[1])])
     assert _packed(out) == _packed(before)
     assert out.answer.startswith("Documents read whole: 0 of 1 found; 0 too long to read whole.\n\n")
-    assert attributes["rag.read_whole_reason"] == "lookup_error"
+    assert attributes["rag.read_whole_reason"] == reason
+    assert "canary" not in caplog.text and "canary" not in out.answer
 
 
 @pytest.mark.anyio

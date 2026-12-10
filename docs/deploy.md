@@ -2976,10 +2976,13 @@ release values, the output of validate and deploy, and every answer are unchange
   12-hex digests of the document name, the release (`IMAGE_SHA`) and the model id; then a
   summary line. No question, answer or document text. Exit 0 when read whole and finished
   `stop`, 1 otherwise, 2 for a refused name, 3 for a probe error.
-- **Trying it at a site.** Probe one long procedure first, then set
-  `READ_WHOLE_ENABLED=true` (and the library list), run `airgap:validate` (it names the keys
-  as measured keys away from their default) and `airgap:deploy`, and ask questions whose
-  answer sits far apart in one procedure. Turning it on by default is a later decision, made
+- **Trying it at a site.** The probe reads the pod's own `READ_WHOLE_*` values (only the
+  switch is forced on), and with the switch off no answer reads them. So first set the
+  budget, chunk ceiling and library list with `READ_WHOLE_ENABLED` unset, run
+  `airgap:validate` (it names them as measured keys away from their default) and
+  `airgap:deploy`: answers do not change. Then probe one long procedure, and only then set
+  `READ_WHOLE_ENABLED=true`, deploy again and ask questions whose answer sits far apart in
+  one procedure. Turning it on by default is a later decision, made
   on site measurements of the probe and of answers.
 - **What to watch.** Spans carry `rag.read_whole_*` counts; `evidence_omitted` counts
   excerpts the prompt trimmed. **Going back.** Remove the lines and re-run `airgap:deploy`.

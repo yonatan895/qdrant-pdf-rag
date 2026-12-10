@@ -2124,6 +2124,9 @@ item (ROADMAP PR-07, children as points), and no re-embed is needed.
 | Time | The stage runs under `read_whole_budget_s` and never more than half of what is left of the request deadline when it starts ([arithmetic](deploy.md#read-whole)). A timeout or a read error returns the hits exactly as they were: no retry, no client error, error class logged only. Cancellation propagates |
 | The line | One code-written line opens the answer after any read notice and identifier-lookup line, when the turn found at least one unit: `READ_WHOLE_LINE`, `Documents read whole: {read} of {found} found; {too_long} too long to read whole.` (**proposed text, the maintainer's to approve**). `read` counts units every chunk of which the final prompt carries untrimmed; `too_long` counts units the stage left out for their length plus units the prompt's own trim cut; the rest of `found` was not tried (the cap), not orderable, unresolved, or the stage ended early. The model can neither write nor remove it |
 
+A stored chunk longer than the packer's per-excerpt cap (`prompt_max_chunk_chars`, or its
+complex-question form) is clipped as today and its unit then counts as too long; the
+chunker cuts sections near 3,500 characters, so at the default caps of 4,000 a clip is rare.
 Downstream the chunks are ordinary entries: prompt labels, `supplied_evidence`, the
 citation allowlist and feedback records; the supplied-evidence total counts the hits offered
 ([bounds](#supplied-evidence-bounds)), so a document of several hundred chunks comes back

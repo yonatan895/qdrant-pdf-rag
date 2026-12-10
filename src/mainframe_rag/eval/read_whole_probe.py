@@ -82,7 +82,8 @@ async def probe(
 
     receipt = Receipt(PROBE)
     named = digest(document if member is None else f"{document}({member})")
-    identity = {"document": named, "release": digest(release), "model": digest(str(settings.llm_model_reasoning))}
+    identity = {"document": named, "release": digest(release) if release else "unknown",
+                "model": digest(str(settings.llm_model_reasoning))}
     update: dict[str, Any] = {"read_whole_enabled": True}
     if member is not None:
         update["read_whole_libraries"] = document
