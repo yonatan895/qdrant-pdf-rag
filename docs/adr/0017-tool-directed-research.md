@@ -255,16 +255,19 @@
    10 reachable planning calls, the 5 retrieval calls, the answer call and the
    calls before the stage are unchanged. Each search waits at most
    `tool_research_splunk_timeout_s` (60 s by default, 120 s at most), so two
-   wait up to 120 s at the default and 240 s at the ceiling, each cut at the
-   stage budget or the answer reserve, whichever comes first; a cut search's
+   wait up to 120 s at the default and 240 s at the ceiling, each cut at its
+   own timeout or at the answer reserve, whichever comes first (the stage
+   budget is checked only before a search starts); a cut search's
    Splunk job runs on. Under D6 the tool needs an operation deadline above
    300 s: at 301 s with the default 232 s reserve the stage has at most 68 s
    from handler entry, the first retrieval and step 0 included, so one search
    at the default timeout can finish only if the steps before it take under
-   8 s, and a second is cut. Both searches reach
-   their 120 s timeouts only with a stage budget of at least 240 s and an
-   operation deadline above 473 s (the 232 s reserve, its 1 s guard and
-   240 s), plus the time of the planning calls and reads between them.
+   8 s, and a second, if the stage budget lets it start, is cut. Both
+   searches reach their 120 s timeouts only with a stage budget above 120 s
+   plus the two planning calls that start them (the second must start before
+   the budget ends) and an operation deadline above 473 s (the 232 s reserve,
+   its 1 s guard and 240 s), plus the time of the planning calls and reads
+   between them.
    - *Tokens:* observations get one fixed share of the model window between
      them (today's quarter for the single z/OS block becomes the share for
      all blocks; `live_state.ZOS_WINDOW_SHARE`), split in acquisition order
