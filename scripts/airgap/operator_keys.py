@@ -439,7 +439,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "REQUEST_DEADLINE_S", _SEC_INFERENCE, "int", 270,
-        "Total per-request agent deadline in seconds (0 disables; nonzero must be < 300 s route timeout).",
+        "Total per-request agent deadline in seconds (0 disables; nonzero must be < ROUTE_TIMEOUT_S, 300 s unset).",
         _EX_CHART, helm_path="requestDeadlineSeconds", chart_env=("REQUEST_DEADLINE_S",),
         min_value=0, max_value=3600,
     ),
@@ -460,6 +460,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Max seconds a queued request may wait before 503 (0..300; > 0 while concurrency > 0).",
         _EX_CHART, helm_path="requestQueueWaitSeconds", chart_env=("REQUEST_QUEUE_WAIT_S",),
         min_value=0.0, max_value=300.0,
+    ),
+    OperatorKey(
+        "ROUTE_TIMEOUT_S", _SEC_INFERENCE, "int", 300,
+        "Open WebUI Route timeout in seconds (1..3600; above the request deadline; the proxy's 600 s follows above 600).",
+        _EX_MAP, helm_path="route.timeoutSeconds",
+        min_value=1, max_value=3600,
     ),
     OperatorKey(
         "REQUEST_MAX_BODY_BYTES", _SEC_INFERENCE, "int", 25165824,
@@ -1083,7 +1089,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
-        "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search (ADR-0017 D10).",
+        "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search, splunk_search (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
     ),
     OperatorKey(
@@ -1100,6 +1106,41 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "TOOL_RESEARCH_AUDIT_SECRET_KEY", _SEC_TOOL_RESEARCH, "str", "audit-key",
         "Data key of the audit-tag key in TOOL_RESEARCH_AUDIT_SECRET (at least 32 random bytes).",
         _EX_MAP, helm_path="toolResearch.auditKey.key",
+    ),
+    # splunk_search (ADR-0017 D4): the agent as the Splunk gateway's second caller, and the site
+    # names of the gateway's fixed SMF templates. No default: unset, a source's templates are
+    # not offered; the names are site facts, so no refusal shows them.
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
+        "Operator-created Secret with data key agent-secret (the agent's own bearer to the Splunk gateway; "
+        "required with splunk_search listed), read by the agent and the gateway; never SPLUNK_GATEWAY_SECRET.",
+        _EX_MAP, helm_path="toolResearch.splunk.secretName",
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_SMF30", _SEC_TOOL_RESEARCH, "str", "",
+        "Site names of the SMF 30 records for splunk_search, comma-separated name=value: index, sourcetype, "
+        "retention_days, job, step, procstep, program, completion, abend, subtype (unset: no SMF 30 templates).",
+        _EX_MAP, helm_path="toolResearch.splunk.smf.smf30",
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_SMF14_15", _SEC_TOOL_RESEARCH, "str", "",
+        "Site names of the SMF 14 and 15 records for splunk_search, comma-separated name=value: index, "
+        "sourcetype, retention_days, job, dataset, record_type (unset: no SMF 14/15 templates).",
+        _EX_MAP, helm_path="toolResearch.splunk.smf.smf14_15",
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_SMF62_64", _SEC_TOOL_RESEARCH, "str", "",
+        "Site names of the SMF 62 and 64 records for splunk_search, comma-separated name=value: index, "
+        "sourcetype, retention_days, job, dataset, record_type (unset: no SMF 62/64 templates).",
+        _EX_MAP, helm_path="toolResearch.splunk.smf.smf62_64",
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_PACED_CHECK", _SEC_TOOL_RESEARCH, "bool", False,
+        "The operator's record that ADR-0017 D6's paced check passed at this site (\"no Splunk tool is offered "
+        "before that check\": a paced stream with keepalives outlives the site router's idle limit, recorded "
+        "with the qualification receipt, D8). splunk_search also needs an operation deadline above the 300 s "
+        "route timeout, which no deadline key can set yet, so validate and deploy refuse it until then.",
+        _EX_MAP, helm_path="toolResearch.splunk.pacedCheck",
     ),
 
     # --- Scheduled site evaluation (default OFF) ---
@@ -1158,6 +1199,18 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "that end the night as endpoint_pressure; no more are started (1..10).",
         _EX_CHART, helm_path="siteEval.stopAfterFailures", chart_env=("SITE_EVAL_STOP_AFTER_FAILURES",),
         min_value=1, max_value=10,
+    ),
+    # The release list the night runs when this is "default" (site_arms.DEFAULT_ARMS) is proposed
+    # and awaits the maintainer's decision.
+    OperatorKey(
+        "SITE_EVAL_ARMS", _SEC_SITE_EVAL, "str", "",
+        "Arms the night compares with the serving configuration, one per comparison, in order: "
+        "KEY:value pairs joined by '+', arms joined by ',' (letters, digits and _ : + , only, "
+        "so sh reads the value as one word however it is quoted). Unset or none: no arm; "
+        "default: the release list (proposed). Keys from "
+        "the allow-list in src/mainframe_rag/eval/site_arms.py, each value in its key's range "
+        "and not the serving value.",
+        _EX_CHART, helm_path="siteEval.arms", chart_env=("SITE_EVAL_ARMS",),
     ),
 
     # --- Optional ingest ---

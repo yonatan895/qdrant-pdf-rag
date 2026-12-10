@@ -36,6 +36,7 @@ from mainframe_rag.mcp.server import (
     SUPPORTED_PROTOCOLS,
 )
 from mainframe_rag.mcp.tool_auth import (
+    AgentCallerMiddleware,
     ASGIApp,
     GatewayAuthConfig,
     GatewayAuthMiddleware,
@@ -44,6 +45,7 @@ from mainframe_rag.mcp.tool_auth import (
     ServiceBearerMiddleware,
     TokenExchangeConfig,
     TokenExchanger,
+    audit_tag_from_scope,
     principal_from_scope,
 )
 
@@ -746,17 +748,21 @@ class UserLimiter:
         self._total_active = 0
 
     @contextmanager
-    def slot(self, sub: str) -> Iterator[None]:
+    def slot(self, sub: str, caller_limits: Limits | None = None) -> Iterator[None]:
+        """One call's slot. `caller_limits` replaces the per-caller bounds for a caller with
+        limits of its own (the agent at a gateway, ADR-0017 D4); the gateway-wide caps are
+        always this limiter's, so every caller shares them."""
         now = self._clock()
         limits = self._limits
-        if self._active.get(sub, 0) >= limits.max_concurrent_per_user:
+        own = caller_limits or limits
+        if self._active.get(sub, 0) >= own.max_concurrent_per_user:
             raise GatewayError("busy")
         if limits.max_concurrent_total is not None and self._total_active >= limits.max_concurrent_total:
             raise GatewayError("busy")
         window = self._calls.setdefault(sub, deque())
         while window and now - window[0] >= 60.0:
             window.popleft()
-        if len(window) >= limits.rate_per_minute:
+        if len(window) >= own.rate_per_minute:
             raise GatewayError("rate_limited")
         total = self._total_calls
         while total and now - total[0] >= 60.0:
@@ -793,6 +799,13 @@ def sub_hash(sub: str) -> str:
     return hashlib.sha256(b"mainframe-rag-gateway-sub\x00" + sub.encode("utf-8")).hexdigest()[:16]
 
 
+def tag_hash(tag: str) -> str:
+    """The caller hash of a call the agent made for a user (ADR-0017 D4, ADR-0015 D6): the
+    first 16 hex digits of the forwarded audit tag, which is itself a keyed hash, so the
+    gateway's decision log and the SPL comment join the agent's audit line by prefix."""
+    return tag[:16]
+
+
 def _log_call(
     gateway: str,
     request_id: str,
@@ -801,13 +814,14 @@ def _log_call(
     decision: str,
     stats: RenderStats | None,
     elapsed_ms: int,
+    caller_hash: str | None = None,
 ) -> None:
     line = {
         "action": "gateway_call",
         "gateway": gateway,
         "request_id": request_id,
         "sub": principal.sub,
-        "sub_hash": sub_hash(principal.sub),
+        "sub_hash": sub_hash(principal.sub) if caller_hash is None else caller_hash,
         "tool": tool,
         "decision": decision,
         "rows": stats.rows if stats else 0,
@@ -1141,6 +1155,8 @@ class GatewayApp:
         limits: Limits,
         limiter: UserLimiter,
         version: str,
+        caller_limits: Limits | None = None,
+        require_tag: bool = False,
     ) -> None:
         names = [t.name for t in tools]
         if len(set(names)) != len(names):
@@ -1149,6 +1165,9 @@ class GatewayApp:
         self.tools = {t.name: t for t in tools}
         self.limits = limits
         self.limiter = limiter
+        self.caller_limits = caller_limits
+        # The agent's app (ADR-0017 D4): no tool call without the user's forwarded audit tag.
+        self.require_tag = require_tag
         self.server_info = {"name": f"mainframe-rag-{gateway}-gateway", "version": version}
 
     async def __call__(self, scope: MutableMapping[str, Any], receive: Receive, send: Send) -> None:
@@ -1223,6 +1242,12 @@ class GatewayApp:
         if method == "tools/call":
             name = params.get("name")
             tool = self.tools.get(name) if isinstance(name, str) else None
+            if self.require_tag and audit_tag_from_scope(scope) is None:
+                log.warning(json.dumps({
+                    "action": "gateway_call", "gateway": self.gateway,
+                    "sub": principal_from_scope(scope).sub, "tool": None, "decision": "untagged",
+                }))
+                return _rpc_error(msg_id, INVALID_PARAMS, "an audit tag is required")
             if tool is None:
                 log.warning(
                     json.dumps(
@@ -1238,21 +1263,26 @@ class GatewayApp:
                 return _rpc_error(msg_id, INVALID_PARAMS, "unknown tool")
             return _rpc_ok(
                 msg_id,
-                await self._call(principal_from_scope(scope), tool, params.get("arguments") or {}),
+                await self._call(
+                    principal_from_scope(scope), tool, params.get("arguments") or {},
+                    audit_tag_from_scope(scope),
+                ),
             )
         return _rpc_error(msg_id, METHOD_NOT_FOUND, "unsupported method")
 
-    async def _call(self, principal: Principal, tool: Tool, arguments: object) -> dict[str, object]:
+    async def _call(
+        self, principal: Principal, tool: Tool, arguments: object, tag: str | None = None
+    ) -> dict[str, object]:
         request_id = uuid.uuid4().hex
+        # A call the agent made for a user is attributed by the tag it forwarded (ADR-0017 D4).
+        caller_hash = sub_hash(principal.sub) if tag is None else tag_hash(tag)
         started = time.monotonic()
         stats: RenderStats | None = None
         decision = "ok"
         try:
             args = validate_arguments(tool, arguments, self.limits)
-            ctx = ToolContext(
-                self.gateway, principal, request_id, sub_hash(principal.sub), self.limits
-            )
-            with self.limiter.slot(principal.sub):
+            ctx = ToolContext(self.gateway, principal, request_id, caller_hash, self.limits)
+            with self.limiter.slot(principal.sub, self.caller_limits):
                 output = await asyncio.wait_for(tool.handler(ctx, args), self.limits.tool_timeout_s)
             if not isinstance(output, ToolOutput):
                 raise TypeError("a handler returns a ToolOutput")
@@ -1279,7 +1309,9 @@ class GatewayApp:
                 )
             )
         elapsed_ms = int((time.monotonic() - started) * 1000)
-        _log_call(self.gateway, request_id, principal, tool.name, decision, stats, elapsed_ms)
+        _log_call(
+            self.gateway, request_id, principal, tool.name, decision, stats, elapsed_ms, caller_hash
+        )
         return result if decision == "ok" else error_result(decision)
 
 
@@ -1293,15 +1325,57 @@ def create_gateway_app(
     version: str = "0.1.0",
     bearer_secret: str | None = None,
     bearer_caller: str = "openwebui",
+    agent_secret: str | None = None,
+    agent_tools: Sequence[Tool] = (),
+    agent_limits: Limits | None = None,
 ) -> ASGIApp:
     """`GatewayApp` behind exactly one caller check: `GatewayAuthMiddleware`, or with
     `bearer_secret` `ServiceBearerMiddleware` (ADR-0014). `/healthz` is the only exempt
-    path; `X-OpenWebUI-*` headers are always stripped."""
+    path; `X-OpenWebUI-*` headers are always stripped. With `agent_secret` the agent is a
+    second caller checked before that one (ADR-0017 D4, `AgentCallerMiddleware`): it is served
+    `agent_tools` and nothing else, under `agent_limits` for itself and the same limiter, so the
+    gateway-wide caps count both callers."""
     if not _NAME_RE.fullmatch(config.gateway):
         raise GatewayConfigError("the gateway name is a lower-case identifier")
-    inner = GatewayApp(
-        config.gateway, tools, config.limits, limiter or UserLimiter(config.limits), version
+    limiter = limiter or UserLimiter(config.limits)
+    caller_app = _caller_app(config, tools, jwks, exchanger, limiter, version,
+                             bearer_secret, bearer_caller)
+    if agent_secret is None:
+        return caller_app
+    if agent_secret == bearer_secret:
+        raise GatewayConfigError("the agent's secret must differ from the bearer secret")
+    agent_app = GatewayApp(
+        config.gateway, agent_tools, config.limits, limiter, version, agent_limits, require_tag=True
     )
+    try:
+        return AgentCallerMiddleware(
+            agent_app,
+            caller_app,
+            gateway=config.gateway,
+            secret=agent_secret,
+            caller=AGENT_CALLER,
+            exempt_paths=frozenset({HEALTH_PATH}),
+        )
+    except ValueError as exc:  # the message names the rule, never the value
+        raise GatewayConfigError(str(exc)) from None
+
+
+# The agent's caller name at a gateway (ADR-0017 D4): its calls are `service:rag-agent`.
+AGENT_CALLER: Final = "rag-agent"
+
+
+def _caller_app(
+    config: GatewayConfig,
+    tools: Sequence[Tool],
+    jwks: JwksCache | None,
+    exchanger: TokenExchanger | None,
+    limiter: UserLimiter,
+    version: str,
+    bearer_secret: str | None,
+    bearer_caller: str,
+) -> ASGIApp:
+    """The gateway's own caller mode around its `GatewayApp`."""
+    inner = GatewayApp(config.gateway, tools, config.limits, limiter, version)
     app: ASGIApp = inner
     if bearer_secret is not None:
         if jwks is not None or exchanger is not None:

@@ -82,9 +82,20 @@ preflight_cluster_inputs() {
     fi
 }
 
+# SITE_EVAL_ARMS against the registry and the serving values (site_eval_arms.py owns its
+# refusals): before the release values, so validate and deploy refuse with the same text and
+# nothing is rendered. Unset runs nothing.
+check_site_eval_arms() {
+    [ -n "${SITE_EVAL_ARMS:-}" ] || return 0
+    command -v python3 >/dev/null 2>&1 || die "python3 is required for Helm release values"
+    export_operator_env
+    python3 -I -B scripts/airgap/site_eval_arms.py || exit 1
+}
+
 # Release values (map_values.py owns their refusals), helm lint and render checks.
 # Writes $1/mainframe-rag-release-values.yaml, $1/app-helm-render/, $1/agent-rendered.yaml.
 preflight_render() {
+    check_site_eval_arms
     map_app_values --out "$1/mainframe-rag-release-values.yaml" --without-ingest-job
     helm lint charts/mainframe-rag -f "$1/mainframe-rag-release-values.yaml"
     # Disabled templates must not leave stale render output from an earlier run.
