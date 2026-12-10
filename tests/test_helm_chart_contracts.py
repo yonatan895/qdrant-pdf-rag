@@ -4555,7 +4555,8 @@ def test_tool_research_off_by_default_changes_nothing(zos_chart):
     with open(CHART / "values.yaml", encoding="utf-8") as f:
         assert yaml.safe_load(f)["toolResearch"] == {
             "enabled": False, "tools": [], "pipeSecret": {"secretName": ""},
-            "auditKey": {"secretName": "", "key": "audit-key"}, "splunk": {"secretName": "", "smf": {}}}
+            "auditKey": {"secretName": "", "key": "audit-key"},
+            "splunk": {"secretName": "", "smf": {}, "pacedCheck": False}}
     named = {"pipeSecret": {"secretName": "rag-tools-pipe"}, "auditKey": {"secretName": "rag-tools-audit"}}
     for inputs in (json.loads(json.dumps(OWUI_ON)), _zos_values()):
         absent = _helm_template_with_values(merge_values(base_values(), inputs), chart=zos_chart)

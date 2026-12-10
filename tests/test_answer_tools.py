@@ -1950,8 +1950,8 @@ async def test_rows_past_the_agents_byte_ceiling_are_cut_and_stated(tmp_path: Pa
 
 
 @pytest.mark.parametrize(("break_it", "outcome", "code"), [
-    # The gateway refuses: Splunk answers 500 to the search.
-    (lambda smf: setattr(smf.fake, "call_status", 500), "unavailable", "upstream_error"),
+    # Splunk answers 500 to the search: the gateway reports Splunk unavailable, a code of its own.
+    (lambda smf: setattr(smf.fake, "call_status", 500), "unavailable", "upstream_unavailable"),
     # The agent's secret is not the gateway's: refused before any tool runs.
     (lambda smf: setattr(smf.client, "_secret", "b" * 40), "unavailable", "unauthorized"),
     # The gateway does not answer in time: the client's timeout, at once.
