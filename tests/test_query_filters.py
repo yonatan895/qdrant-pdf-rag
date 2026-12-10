@@ -1,12 +1,16 @@
 """Query filter + hybrid search tests with a mocked Qdrant client."""
 
 import asyncio
+import json
+import logging
 import re
 import zlib
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from qdrant_client import models
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from mainframe_rag.config import Settings
 from mainframe_rag.ports import AsyncReaderAdapter, Embedder
@@ -1349,6 +1353,68 @@ def test_a_name_written_with_a_member_keeps_the_member_chunk():
     hits, _, _ = search(client, FakeEmbedder(), "c", "SYS1.PARMLIB(IEASYS00)", limit=5,
                         settings=_settings(retrieve_name_phrase_enabled=True))
     assert sorted(h.chunk_id for h in hits) == ["1", "2"]
+
+
+def test_a_question_naming_a_data_set_keeps_its_topic_chunk_after_the_name_chunk():
+    """Phrase hits come first, at most half of the result; the ordinary search fills the
+    rest, so a question that names a data set and asks about a procedure step gets both
+    the chunk that holds the name and the procedure."""
+    texts = {
+        1: "//STEP010 EXEC PGM=IEBGENER\n//SYSUT1 DD DSN=PROD.PAY.MASTER,DISP=SHR",
+        2: "שלב הגיבוי: מעתיקים את הקובץ לסרט לפני הריצה",
+        3: "//STEP020 DD DSN=TEST.GL.DAILY,DISP=SHR",
+    }
+    client, embedder = _word_collection(texts, {2: [1.0, 0.0], 1: [0.0, 1.0], 3: [0.0, 1.0]})
+    hits, _, _ = search(client, embedder, "c", "מה שלב הגיבוי של PROD.PAY.MASTER", limit=3,
+                        settings=_settings(retrieve_name_phrase_enabled=True))
+    assert [h.chunk_id for h in hits][:2] == ["1", "2"]
+
+
+class _PhraseFailing:
+    """A reader whose phrase requests fail as `failure` says; every other request is the
+    wrapped client's."""
+
+    def __init__(self, client, failure: Exception):
+        self._client, self._failure, self.phrase_calls = client, failure, 0
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def query_batch_points(self, collection_name, requests, **kwargs):
+        if any("MatchPhrase" in repr(r.filter) for r in requests):
+            self.phrase_calls += 1
+            raise self._failure
+        return self._client.query_batch_points(collection_name, requests=requests, **kwargs)
+
+
+@pytest.mark.parametrize("failure", [
+    ConnectionError("connection reset"),
+    UnexpectedResponse(400, "Bad Request", b'{"status":{"error":"Bad request: Index required but not found"}}',
+                       httpx.Headers()),
+], ids=["error", "no-index refusal"])
+def test_a_failed_phrase_request_falls_back_to_the_ordinary_search_once(failure, caplog):
+    client, embedder = _word_collection(_JCL, {2: [1.0, 0.0], 1: [0.6, 0.8]})
+    question = "which job reads PROD.PAY.MASTER"
+    off, _, _ = search(client, embedder, "c", question, limit=3, settings=_settings())
+    failing = _PhraseFailing(client, failure)
+    with caplog.at_level(logging.WARNING, logger="retrieve"):
+        on, _, _ = search(failing, embedder, "c", question, limit=3,
+                          settings=_settings(retrieve_name_phrase_enabled=True))
+    assert [h.chunk_id for h in on] == [h.chunk_id for h in off] and failing.phrase_calls == 1
+    [record] = [r for r in caplog.records if "name_phrase_fallback" in r.getMessage()]
+    assert json.loads(record.getMessage())["error"] == type(failure).__name__
+    assert "PROD" not in record.getMessage()
+
+
+@pytest.mark.parametrize(("question", "names"), [
+    ("ב-PROD.PAY.MASTER", ["PROD.PAY.MASTER"]),
+    ("see www.ibm.com or com.ibm.mq", []),
+    ("https://SYS1.FOO.BAR/x", []),
+], ids=["hebrew prefix and hyphen", "lower-case host and package", "url"])
+def test_which_dotted_tokens_are_data_set_names(question, names):
+    from mainframe_rag.retrieve.name_phrase import dataset_names
+
+    assert dataset_names(question) == names
 
 
 def test_a_name_no_chunk_holds_falls_back_to_the_ordinary_search():

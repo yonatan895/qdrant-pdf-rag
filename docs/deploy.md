@@ -4281,10 +4281,19 @@ fixes, each a measured agent key with no model call ([retrieval](retrieval.md#he
 `QUERY_HEBREW_VARIANT_MAX_TERMS` tune it. The phrase match needs the index first: set
 `INGEST_TEXT_PHRASE_INDEX_ENABLED=true`, deploy, run an ordinary ingest (a live generation
 without the index gets a carried generation: no re-embed, no model calls when carry
-applies, a second generation's storage until the superseded one is disposed of), then set
-`RETRIEVE_NAME_PHRASE_ENABLED=true` and deploy. Turning a key off is the rollback; the index
-stays and search does not read it while the agent key is off (its memory and build time
-on a production-size collection are not measured).
+applies, a second generation's storage until the superseded one is disposed of, and again
+after each hand re-point to a generation without the index), and confirm that a later
+ingest run logged `action: text_phrase_index` with `index: present`. Then set
+`RETRIEVE_NAME_PHRASE_ENABLED=true` and deploy. If the generation being served has no index
+(the order skipped, or a hand re-point), a phrase request the server refuses makes the
+search the ordinary one and each such search logs a `name_phrase_fallback` warning (error
+type only); a server that scans instead answers, more slowly (expected from the client,
+proved by the sim lane, not observed on the dev host). A crash while a carried generation
+is being copied makes the next run re-embed every document, as for any clone; remove the
+partial generation, its control collection and the publish state file before the rerun
+and it carries instead ([ingest](ingest.md#dotted-name-phrase-index)). Turning a key off is
+the rollback; the index stays and search does not read it while the agent key is off (its
+memory and build time on a production-size collection are not measured).
 
 Maintenance modes follow the same path:
 `INGEST_REINGEST`, `INGEST_RETIRE_DOCS` and `INGEST_AUTHORIZE_FROM_CATALOG` are `OPERATOR_ENV_KEYS` validated by

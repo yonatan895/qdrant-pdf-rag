@@ -590,6 +590,175 @@ def test_alias_publish_carries_unchanged_documents_on_real_server(
         _drop_publish_fixture(qdrant_url, CARRY_ALIAS)
 
 
+PHRASE_ALIAS = "sim-phrase"
+PHRASE_PROBE = "sim-phrase-probe"
+
+
+class _WordVectors:
+    """Search-side stand-in: one sparse term per word, one fixed dense vector."""
+
+    @staticmethod
+    def _sparse(text):
+        import re
+        import zlib
+
+        ids = sorted({zlib.crc32(w.encode()) for w in re.findall(r"\w+", text.lower())})
+        return ids, [1.0] * len(ids)
+
+    def dense_query(self, queries):
+        return [[1.0, 0.0] for _ in queries]
+
+    def sparse_query(self, queries):
+        return [self._sparse(q) for q in queries]
+
+
+def _phrase_probe_collection(client, *, indexed: bool) -> None:
+    """Three generated JCL chunks: one holds PROD.PAY.MASTER, one holds its qualifiers
+    apart, one holds nothing of it."""
+    from qdrant_client import models
+
+    from mainframe_rag.ingest.qdrant_io import TEXT_PHRASE_FIELD, TEXT_PHRASE_INDEX
+
+    if client.collection_exists(PHRASE_PROBE):
+        client.delete_collection(PHRASE_PROBE)
+    client.create_collection(
+        PHRASE_PROBE,
+        vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)},
+        sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
+    )
+    if indexed:
+        client.create_payload_index(PHRASE_PROBE, field_name=TEXT_PHRASE_FIELD,
+                                    field_schema=TEXT_PHRASE_INDEX, wait=True)
+    texts = {
+        1: "//STEP010 EXEC PGM=IEBGENER\n//SYSUT1 DD DSN=PROD.PAY.MASTER,DISP=SHR",
+        2: "//STEP020 DD DSN=PROD.GL.MASTER,DISP=SHR\n//STEP030 DD DSN=TEST.PAY.HIST,DISP=OLD",
+        3: "//STEP050 EXEC PGM=SORT\n//SORTIN DD DSN=TEST.GL.DAILY,DISP=SHR",
+    }
+    client.upsert(PHRASE_PROBE, [
+        models.PointStruct(
+            id=pid, payload={"doc_id": f"SIM-JCL-{pid}", "text": text, "chunk_type": "narrative"},
+            vector={"dense": [1.0, 0.0] if pid == 2 else [0.6, 0.8],
+                    "bm25": models.SparseVector(indices=_WordVectors._sparse(text)[0],
+                                                values=_WordVectors._sparse(text)[1])})
+        for pid, text in texts.items()
+    ], wait=True)
+
+
+def test_the_text_phrase_index_on_the_pinned_server(
+    qdrant_url, mock_url, corpus, tmp_path, monkeypatch, record_property
+):
+    """The full-text phrase index (docs/ingest.md section 8, docs/retrieval.md section 7c)
+    on the pinned server: the ingest key's carried generation holds the index as the server
+    reports it back (the read-back that keeps the next run steady), a later clone keeps the
+    index's parameters, a phrase matches the chunk that holds a dotted name and not the one
+    that holds its qualifiers apart, and without the index the search with the agent key on
+    still answers (the server's own answer is recorded as the `phrase_without_index`
+    property)."""
+    from qdrant_client import QdrantClient
+    from scripts.make_synthetic_pdf import build
+
+    from mainframe_rag.config import Settings
+    from mainframe_rag.ingest.qdrant_io import (
+        TEXT_PHRASE_FIELD,
+        TEXT_PHRASE_INDEX,
+        resolve_live_collection,
+        text_phrase_index_state,
+    )
+    from mainframe_rag.retrieve.name_phrase import phrase_filter
+    from mainframe_rag.retrieve.query import search
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
+    monkeypatch.delenv("INGEST_TEXT_PHRASE_INDEX_ENABLED", raising=False)
+    cache = _bm25_cache_dir()
+    _drop_publish_fixture(qdrant_url, PHRASE_ALIAS)
+    local = tmp_path / "phrase-corpus"
+    local.mkdir()
+    for pdf in corpus.iterdir():
+        shutil.copy(pdf, local / pdf.name)
+    progress = tmp_path / "inv.jsonl"
+    settings = Settings(_env_file=None, qdrant_url=qdrant_url, qdrant_collection=PHRASE_ALIAS,
+                        embed_mode="hash", allow_hash_mode=True)
+    client = QdrantClient(url=qdrant_url, timeout=30)
+
+    def run():
+        return _ingest(monkeypatch, qdrant_url, PHRASE_ALIAS, local, progress, embed="vllm",
+                       mock_url=mock_url, bm25_cache=cache)
+
+    def live():
+        return resolve_live_collection(client, settings)[0]
+
+    def stored(physical):
+        out, offset = {}, None
+        while True:
+            page, offset = client.scroll(physical, limit=256, offset=offset,
+                                         with_payload=True, with_vectors=True)
+            out.update({p.id: (p.payload, p.vector) for p in page})
+            if offset is None or not page:
+                return out
+
+    def text_params(physical):
+        params = client.get_collection(physical).payload_schema[TEXT_PHRASE_FIELD].params
+        return (params.type, params.tokenizer, params.lowercase, params.phrase_matching)
+
+    try:
+        run()
+        gen1 = live()
+        assert text_phrase_index_state(client, gen1) == "absent"
+        records = len(progress.read_text().splitlines())
+
+        monkeypatch.setenv("INGEST_TEXT_PHRASE_INDEX_ENABLED", "true")
+        run()
+        gen2 = live()
+        assert gen2 != gen1 and len(progress.read_text().splitlines()) == records
+        assert stored(gen2) == stored(gen1)
+        assert text_phrase_index_state(client, gen2) == "present"
+        assert text_phrase_index_state(client, gen1) == "absent"
+        run()
+        assert live() == gen2
+
+        build(local / "SA22-8888-02.pdf", doc_id="SA22-8888-02",
+              title="Synthetic Data Set Utility Reference", message_id="IEC900I")
+        run()
+        gen3 = live()
+        assert gen3 not in (gen1, gen2) and text_phrase_index_state(client, gen3) == "present"
+        wanted = TEXT_PHRASE_INDEX
+        assert text_params(gen3) == text_params(gen2) == (
+            wanted.type, wanted.tokenizer, wanted.lowercase, wanted.phrase_matching)
+
+        _phrase_probe_collection(client, indexed=True)
+        found, _ = client.scroll(PHRASE_PROBE, scroll_filter=phrase_filter(["PROD.PAY.MASTER"]),
+                                 limit=10)
+        assert sorted(p.id for p in found) == [1]
+        on = Settings(_env_file=None, retrieve_name_phrase_enabled=True)
+        hits, _, _ = search(client, _WordVectors(), PHRASE_PROBE, "which job reads prod.pay.master",
+                            limit=3, settings=on)
+        assert hits[0].chunk_id == "1"
+
+        _phrase_probe_collection(client, indexed=False)
+        try:
+            unindexed, _ = client.scroll(
+                PHRASE_PROBE, scroll_filter=phrase_filter(["PROD.PAY.MASTER"]), limit=10)
+            answer = "matched " + ",".join(str(p.id) for p in sorted(unindexed, key=lambda p: p.id))
+        except Exception as exc:  # noqa: BLE001 - the server's answer is what is recorded
+            answer = f"refused {type(exc).__name__} {getattr(exc, 'status_code', '')}".strip()
+        record_property("phrase_without_index", answer)
+        off, _, _ = search(client, _WordVectors(), PHRASE_PROBE, "which job reads PROD.PAY.MASTER",
+                           limit=3, settings=Settings(_env_file=None))
+        hits, _, _ = search(client, _WordVectors(), PHRASE_PROBE, "which job reads PROD.PAY.MASTER",
+                            limit=3, settings=on)
+        assert hits, answer
+        if answer.startswith("refused"):
+            assert [h.chunk_id for h in hits] == [h.chunk_id for h in off]
+        else:
+            assert hits[0].chunk_id == "1", answer
+    finally:
+        with suppress(Exception):
+            client.delete_collection(PHRASE_PROBE)
+        client.close()
+        _drop_publish_fixture(qdrant_url, PHRASE_ALIAS)
+
+
 @pytest.mark.parametrize("dim", [32, 1024, 4096])
 def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim):
     """Premise of the carry seal guard: Qdrant normalises COSINE vectors on insert, yet a
