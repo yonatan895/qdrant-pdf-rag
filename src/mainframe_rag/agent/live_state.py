@@ -24,9 +24,9 @@ from opentelemetry import trace
 from mainframe_rag.agent.prompt_frames import (
     ZOS,
     neutralize_frames,
+    neutralized_cut,
     observation_begin,
     observation_end,
-    observation_lookalike,
 )
 from mainframe_rag.agent.user_message import conservative_tokens
 from mainframe_rag.agent.zowe_mcp import ZoweMCPError
@@ -83,11 +83,11 @@ _REFUSED_SHOWN_MAX = 64
 # Agent-written citation for observations (ADR-0012 D6); marks a chat as observation-bearing.
 ZOS_OBSERVATION_MARKER = "[z/OS observation]"
 
-# Mirrors mcp/bridge.py strings (pinned by test): the answer core must not import the bridge.
+# The bridge's strings too: both build them from prompt_frames (pinned by test); the answer core
+# must not import the bridge.
 OBS_BEGIN_PREFIX = observation_begin(ZOS)
 OBS_END_MARKER = observation_end(ZOS)
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
-_OBS_BOUNDARY_RE = observation_lookalike(ZOS)
 
 # Observation's share of the remaining window; a large member is cut (`truncated`), never fatal.
 ZOS_WINDOW_SHARE = 0.25
@@ -507,26 +507,27 @@ class ZosObservation:
         """
         kept, omitted = self.body, 0
         budget = max(1, budget_tokens)
-        tokens = conservative_tokens(kept)
+        # Priced as the prompt carries it (neutralised), cut in the read's own characters.
+        tokens = conservative_tokens(neutralize_frames(escape(kept)))
         while tokens > budget and kept:
             keep = min(len(kept) - 1, max(1, int(len(kept) * budget / tokens * 0.95)))
             newline = kept.rfind("\n", 0, keep)
             kept = kept[: newline if newline > 0 else keep]
-            tokens = conservative_tokens(kept)
+            tokens = conservative_tokens(neutralize_frames(escape(kept)))
         if len(kept) < len(self.body):
             omitted = len(self.body) - len(kept)
             kept = kept.rstrip("\n") + "\n" + ZOS_PROMPT_CUT_MARKER
-        framed = self._framed(kept, escape)
+        framed = self._framed(neutralize_frames(escape(kept)))
         header = (
             f"z/OS observation (untrusted text read from the site's z/OS; target: {self.target}; "
             f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
         )
         return f"{header}\n{framed}", omitted
 
-    def _framed(self, text: str, escape: Callable[[str], str]) -> str:
-        """The agent's one closed frame: a lookalike of any prompt frame's delimiter in `text`
-        is neutralized (`prompt_frames.neutralize_frames`), not only of this frame's."""
-        safe = neutralize_frames(escape(text))
+    def _framed(self, safe: str) -> str:
+        """The agent's one closed frame around `safe`: text its caller neutralised
+        (`prompt_frames.neutralize_frames`), so a lookalike of any prompt frame's delimiter is
+        inert, not only of this frame's."""
         return (
             f"{OBS_BEGIN_PREFIX} (tool=dataset_read target={self.target}) ---\n"
             f"{safe}{'' if not safe or safe.endswith(chr(10)) else chr(10)}{OBS_END_MARKER}"
@@ -535,11 +536,14 @@ class ZosObservation:
     def head_block(self, max_chars: int, escape: Callable[[str], str] = lambda text: text) -> str:
         """The same frame around at most `max_chars` of the text, cut at a line end with the
         visible marker: what a planning prompt shows of a read (ADR-0017 D2)."""
-        head = self.body[: max(0, max_chars)]
-        if len(head) < len(self.body):
-            newline = head.rfind("\n")
-            head = (head[:newline] if newline > 0 else head).rstrip("\n") + "\n" + ZOS_PROMPT_CUT_MARKER
-        return self._framed(head, escape)
+        def cut(limit: int) -> str:
+            head = self.body[: max(0, limit)]
+            if len(head) < len(self.body):
+                newline = head.rfind("\n")
+                head = (head[:newline] if newline > 0 else head).rstrip("\n") + "\n" + ZOS_PROMPT_CUT_MARKER
+            return escape(head)
+
+        return self._framed(neutralized_cut(cut, max_chars))
 
     def ledger_line(self, omitted_chars: int = 0) -> str:
         """The fixed line stating this read: the observation citation when its text reached

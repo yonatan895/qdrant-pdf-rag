@@ -24,6 +24,13 @@ from typing import Any, Literal
 
 from opentelemetry import trace
 
+from mainframe_rag.agent.prompt_frames import (
+    ZOS,
+    neutralize_observation_lines,
+    observation_begin,
+    observation_end,
+)
+
 # Closed four-tool vocabulary (ADR-0003); adding a fifth tool requires a new ADR.
 CLOSED_TOOLS: tuple[str, ...] = ("dataset_read", "uss_read", "job_status", "jes_spool_read")
 
@@ -35,8 +42,8 @@ DEFAULT_ENABLED_TOOLS: tuple[str, ...] = ("dataset_read",)
 ALLOWED_JES_DDS: frozenset[str] = frozenset({"JESMSGLG", "JESYSMSG"})
 
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
-OBS_BEGIN_PREFIX = "--- BEGIN UNTRUSTED Z/OS OBSERVATION"
-OBS_END_MARKER = "--- END UNTRUSTED Z/OS OBSERVATION ---"
+OBS_BEGIN_PREFIX = observation_begin(ZOS)
+OBS_END_MARKER = observation_end(ZOS)
 
 # SITE pins before every text read (one operand per SITE): strip fixed-record trailing
 # blanks, pin CRLF record ends (the spool window cuts on them). Unverified on site: D8.
@@ -124,9 +131,6 @@ _SPACE_PASSWORD_RE = re.compile(
     r"(?:'[^'\n]*'?|\"[^\"\n]*\"?|[^\s,;]+)"
 )
 _AUTH_SCHEME_RE = re.compile(r"(?i)\b(Bearer|Basic)(\s+)[A-Za-z0-9._~+/=-]{8,}")
-_OBS_BOUNDARY_RE = re.compile(
-    r"(?i)(---\s*(?:BEGIN|END)\s+UNTRUSTED\s+Z/OS\s+OBSERVATION[^\n]*)"
-)
 # Spool text imitating the bridge's own window markers.
 _WINDOW_MARKER_RE = re.compile(r"(?i)\[\s*\.\.\.\s*z/OS\s+bridge\b[^\n]*")
 # Every key a single-line pattern can carry across a line end to its value, matched where
@@ -627,9 +631,9 @@ def frame_untrusted_observation(
     text: str, *, tool: str, target: str, window: str | None = None
 ) -> str:
     """Wrap screened z/OS text in untrusted observation delimiters, neutralizing embedded
-    markers. `window` (bridge-authored) repeats the window facts in the header, since the
-    body's gap marker could be forged by data."""
-    safe_body = _OBS_BOUNDARY_RE.sub("[neutralized-observation-marker]", text)
+    markers by the agent's one rule (`prompt_frames`). `window` (bridge-authored) repeats the
+    window facts in the header, since the body's gap marker could be forged by data."""
+    safe_body = neutralize_observation_lines(text)
     facts = f" {window}" if window else ""
     header = f"{OBS_BEGIN_PREFIX} (tool={tool} target={target}{facts}) ---"
     if safe_body and not safe_body.endswith("\n"):

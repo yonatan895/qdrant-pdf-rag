@@ -26,6 +26,7 @@ from mainframe_rag.agent.prompt_frames import (
     data_close,
     data_open,
     neutralize_frames,
+    neutralized_cut,
 )
 from mainframe_rag.agent.tokenizer import PromptWindowExceededError, estimate_tokens
 from mainframe_rag.agent.user_message import (
@@ -187,8 +188,10 @@ def screen_followup_query(
 
 
 def _clip(text: str, limit: int) -> str:
-    """A one-line head of untrusted text that can open or close no prompt frame."""
-    return neutralize_frames(" ".join(text.split())[:limit])
+    """A one-line head of untrusted text that can open or close no prompt frame, no longer
+    than the head it was cut to (`prompt_frames.neutralized_cut`)."""
+    collapsed = " ".join(text.split())
+    return neutralized_cut(lambda size: collapsed[:size], limit)
 
 
 def _usable_hits(hits: Sequence[SearchHit]) -> list[SearchHit]:
@@ -219,6 +222,8 @@ def build_plan_messages(
     if prior_followups:
         listed = "\n".join(f"- {neutralize_frames(item)}" for item in prior_followups)
         sections.append(f"Already searched follow-up queries:\n{listed}")
+    # Once more over the joined body: a delimiter split between a heading and its text.
+    excerpt_blocks = neutralize_frames(excerpt_blocks)
     sections.append(f"{data_open(EXCERPTS_DATA)}\n{excerpt_blocks}\n{data_close(EXCERPTS_DATA)}")
     sections.append("Reply with JSON only:")
     return [
