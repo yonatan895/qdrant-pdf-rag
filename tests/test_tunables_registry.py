@@ -245,7 +245,9 @@ def test_one_parsing_rule_takes_the_plain_spelling_and_refuses_every_other_with_
     family = {"int": f"an integer from {low} to {high}", "bool": "true/false",
               "enum": "one of " + ", ".join(entry.choices), "str": entry.shape,
               "float": f"a number from {tunables.shown(low)} to {tunables.shown(high)}"}
-    assert entry.message() == f"{entry.name} must be {family[entry.kind]}"
+    # The one dependent range names the key that lifts it (ADR-0017 D6).
+    lifted = {"TOOL_RESEARCH_DEADLINE_S": " without TOOL_RESEARCH_SPLUNK_PACED_CHECK=true (1 to 3599 with it)"}
+    assert entry.message() == f"{entry.name} must be {family[entry.kind]}{lifted.get(entry.name, '')}"
     assert SUPPLIED not in entry.message()
 
 
@@ -392,8 +394,11 @@ def test_a_lifted_range_holds_only_while_its_key_is_true():
     paced = {"TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true", "ROUTE_TIMEOUT_S": "3600"}
     assert tunables.effective({**paced, entry.name: "3599"})["tool_research_deadline_s"] == 3599
     lifted = f"{entry.name} must be a number from 1 to 3599 with TOOL_RESEARCH_SPLUNK_PACED_CHECK=true"
-    for values, message in [({entry.name: "300"}, entry.message()),
-                            ({**paced, "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "TRUE", entry.name: "300"}, entry.message()),
+    unlifted = (f"{entry.name} must be a number from 1 to 299 without TOOL_RESEARCH_SPLUNK_PACED_CHECK=true "
+                "(1 to 3599 with it)")
+    assert entry.message() == unlifted
+    for values, message in [({entry.name: "300"}, unlifted),
+                            ({**paced, "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "TRUE", entry.name: "300"}, unlifted),
                             ({**paced, entry.name: "3599.5"}, lifted)]:
         with pytest.raises(ValueError) as caught:
             tunables.effective(values)

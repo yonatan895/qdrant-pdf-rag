@@ -4444,7 +4444,9 @@ _PACED_RANGE = "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 3599 with TO
     pytest.param({**_PACED, "ROUTE_TIMEOUT_S": "3600", "TOOL_RESEARCH_DEADLINE_S": "3599.5"}, _PACED_RANGE,
                  id="mode deadline above its lifted range"),
     pytest.param({**_PACED, "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "false", "ROUTE_TIMEOUT_S": "600",
-                  "TOOL_RESEARCH_DEADLINE_S": "300"}, "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299",
+                  "TOOL_RESEARCH_DEADLINE_S": "300"},
+                 "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without TOOL_RESEARCH_SPLUNK_PACED_CHECK=true "
+                 "(1 to 3599 with it)",
                  id="without the paced check"),
 ])
 def test_the_paced_check_lifts_the_interim_bound_to_the_route_timeout(env, message):

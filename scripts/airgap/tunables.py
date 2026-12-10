@@ -125,18 +125,21 @@ class Tunable:
         """The one refusal of this key: its name and range, never the supplied text."""
         noun = {"int": "an integer from ", "float": "a number from ", "bool": "", "enum": "one of ",
                 "str": ""}[self.kind]
-        return f"{self.name} must be {noun}{self.shown_range()}"
+        lifted = (f" without {self.lifted_by}=true ({shown(self.minimum)} to {shown(self.lifted_maximum)} with it)"  # type: ignore[arg-type]
+                   if self.lifted_by else "")
+        return f"{self.name} must be {noun}{self.shown_range()}{lifted}"
 
     def parse(self, raw: str, values: Mapping[str, str] | None = None) -> Value:
         """The operator's text as the typed value, or ValueError with the fixed message.
         `values` (the operator's keys) decides a lifted range; without it the range is unlifted."""
-        if self.lifted_by and values is not None and values.get(self.lifted_by, "") == "true":
-            lifted = Tunable(self.name, self.kind, self.default, self.pods, self.klass, self.description,
-                             minimum=self.minimum, maximum=self.lifted_maximum)
+        if self.lifted_by:
+            on = values is not None and values.get(self.lifted_by, "") == "true"
+            held = Tunable(self.name, self.kind, self.default, self.pods, self.klass, self.description,
+                           minimum=self.minimum, maximum=self.lifted_maximum if on else self.maximum)
             try:
-                return lifted.parse(raw)
+                return held.parse(raw)
             except ValueError:
-                raise ValueError(f"{lifted.message()} with {self.lifted_by}=true") from None
+                raise ValueError(f"{held.message()} with {self.lifted_by}=true" if on else self.message()) from None
         if self.kind == "bool":
             if raw in ("true", "false"):
                 return raw == "true"
