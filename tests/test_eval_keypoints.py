@@ -567,3 +567,26 @@ def test_compare_refuses_another_or_a_missing_grading_or_prompt_identity(tmp_pat
     capsys.readouterr()
     assert kp.main(["compare", "--a", str(recs[0]), "--b", str(recs[1])]) == 2
     assert kp.REFUSALS[code] in capsys.readouterr().err
+
+
+# Pins of the two identities. A failure means a hashed source file changed (see
+# kp.IDENTITY_SOURCES): records graded before the edit no longer compare with records graded
+# after it. Update a pin only deliberately, after checking the edit; when the graded text or a
+# rule changes meaning, also bump kp.GRADING_RULE_VERSION.
+GRADING_SHA256_PIN = "9104ee7271660ffbdd2d99a9b0d05d69a90d9790e281cb5176c788b961b58fa4"
+PROMPT_SHA256_PIN = "938898e93df8ed4aa68f9ff49d91b339a82effcaf6f851e2615c4eb57c55bae2"
+
+
+def test_identity_sources_are_the_grader_and_the_module_holding_the_shared_text_rules():
+    assert [p.name for p in kp.IDENTITY_SOURCES] == ["keypoints.py", "judging.py"]
+    assert kp.gold_text.__module__ == "mainframe_rag.eval.judging"
+
+
+def test_grading_identity_changes_only_deliberately():
+    assert kp.GRADING_IDENTITY == {"version": "2", "sha256": GRADING_SHA256_PIN}, (
+        "a grading source file changed: bump the pin deliberately (see the comment above)")
+
+
+def test_prompt_identity_changes_only_deliberately():
+    assert kp.PROMPT_SHA256 == PROMPT_SHA256_PIN, (
+        "a judge prompt or assembly source file changed: bump the pin deliberately (see above)")

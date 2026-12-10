@@ -2107,9 +2107,10 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
   - Judge identity in every record: model id, prompt sha256, key-point set
     (graded file) sha256, seed, temperature, max tokens, reasoning effort and
     the endpoint host (with port). The prompt sha256 covers every literal
-    prompt byte, the citation-marker pattern, and the source text of the code
-    that assembles what the judge sees (graded-text parts, the `gold_text`
-    join, point and cue lines). The identity leaves out the URL path, the
+    prompt byte and the exact bytes of `eval/keypoints.py` and
+    `eval/judging.py`, the files that assemble what the judge sees
+    (graded-text parts, citation-marker removal, the `gold_text` join, the
+    join of the parts, point and cue lines). The identity leaves out the URL path, the
     extra headers, the user agent, the timeout and the concurrency. Records
     that differ only in those still compare.
 - **Scores.**
@@ -2130,9 +2131,12 @@ python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.js
 - **Grading identity.** Every summary carries `grading_identity`, kept
   apart from the judge identity. It holds a rule version (now `2`; the
   body-only text was version 1 and recorded none) and a sha256 over the
-  defining constants and the source text of the functions that set the
-  graded text, the lexical rule, the span rule, the gates and the
-  per-answer scores. Any edit to those changes it, even a comment.
+  version, the lexical rule string and the exact bytes of the same two
+  files, which set the graded text and its joins, the lexical rule, the span
+  rule, the gates and the per-answer scores. Any edit to either file
+  changes both digests, even a comment. `tests/test_eval_keypoints.py`
+  pins both digests, so such an edit fails until the pins are updated
+  deliberately.
 - **Compare.** Pairs two grade records by row id. It refuses a record with
   no grading identity (written before it existed), with a fixed message.
   It also refuses records whose graded-set sha256, grading identity,

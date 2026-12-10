@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import inspect
 import json
 import os
 import re
@@ -27,6 +26,7 @@ from urllib.parse import urlsplit
 import httpx2
 
 from mainframe_rag.eval import gold_candidates
+from mainframe_rag.eval import judging as _judging
 from mainframe_rag.eval.datasets import (
     DEV,
     DEV_GOLDEN_PATH,
@@ -868,27 +868,33 @@ def compare(a: dict[str, Any], b: dict[str, Any], *, seed: int = DEFAULT_SEED,
 # --- identities -------------------------------------------------------------------------
 
 
-def source_digest(*parts: object) -> str:
-    """sha256 over strings and constants as written and functions by their source text, so an
-    edit to any part (a joiner, an order, a comment) changes the digest."""
-    chunks = [inspect.getsource(p) if callable(p) else repr(p) for p in parts]
-    return hashlib.sha256(json.dumps(chunks).encode("utf-8")).hexdigest()
+# The source files whose exact bytes define the grading: this module (graded-text parts, both
+# joins, the lexical, span and gate rules, the scores, the prompt and its assembly) and the module
+# that holds gold_text, the citation-marker pattern and the reply-block pattern. Any edit to
+# either, a comment included, changes both digests below.
+IDENTITY_SOURCES = (Path(__file__).resolve(), Path(str(_judging.__file__)).resolve())
 
 
-# The judge identity's prompt digest: every literal prompt byte and the code that assembles the
-# text the judge sees (graded-text parts, citation-marker removal, the gold_text join).
+def source_digest(literals: Sequence[str], paths: Sequence[Path]) -> str:
+    """sha256 over the literals, then each file's name and exact bytes."""
+    digest = hashlib.sha256(json.dumps(list(literals)).encode("utf-8"))
+    for path in paths:
+        digest.update(path.name.encode("utf-8") + b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+# The judge identity's prompt digest: every literal prompt byte and the source files that assemble
+# the text the judge sees.
 PROMPT_SHA256 = source_digest(
-    JUDGE_SYSTEM, JUDGE_USER_TEMPLATE, JUDGE_POINT_TEMPLATE, JUDGE_CUE_TEMPLATE,
-    JUDGE_POINT_CUE_TEMPLATE, JUDGE_NO_CUES, INLINE_CITE_RE.pattern,
-    judge_messages, judge_answer_parts, answer_parts, gold_text)
+    (JUDGE_SYSTEM, JUDGE_USER_TEMPLATE, JUDGE_POINT_TEMPLATE, JUDGE_CUE_TEMPLATE,
+     JUDGE_POINT_CUE_TEMPLATE, JUDGE_NO_CUES), IDENTITY_SOURCES)
 
 # The grading rule's identity, apart from any judge: the graded text, the lexical rule, the
 # span rule, the gates and the per-answer scores. Version 1 was the body-only text (no field).
 GRADING_RULE_VERSION = "2"
-GRADING_IDENTITY = {"version": GRADING_RULE_VERSION, "sha256": source_digest(
-    GRADING_RULE_VERSION, LEXICAL_RULE, SPAN_MIN_NONSPACE, SPAN_MAX_CHARS, _STATUS_RANK,
-    INLINE_CITE_RE.pattern, _norm, _ws, gold_text, answer_parts, judge_answer_parts, lexical_covered,
-    report_gate, _span_fault, parse_judge_reply, _lexical, _judged)}
+GRADING_IDENTITY = {"version": GRADING_RULE_VERSION,
+                    "sha256": source_digest((GRADING_RULE_VERSION, LEXICAL_RULE), IDENTITY_SOURCES)}
 
 
 # --- command line -------------------------------------------------------------------------
