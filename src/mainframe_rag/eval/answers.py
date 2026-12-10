@@ -1527,7 +1527,8 @@ _ERROR_CODES = frozenset({
     "deadline_exceeded", "evidence_budget_exceeded", "http_error", "internal",
     "invalid_request", "method_not_allowed", "model_timeout", "not_configured", "not_found",
     "overloaded", "prompt_budget_exceeded", "qdrant_unready", "representation_unavailable",
-    "research_mode_disabled", "research_modes_exclusive", "tool_research_disabled",
+    "research_mode_disabled", "research_modes_exclusive", "state_of_play_disabled",
+    "state_of_play_observation_chat", "state_of_play_stream_only", "tool_research_disabled",
     "tool_research_stream_only", "unsupported_image", "unsupported_reasoning_effort",
     "upstream_error",
 })

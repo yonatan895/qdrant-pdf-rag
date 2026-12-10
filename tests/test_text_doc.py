@@ -1295,6 +1295,8 @@ def test_any_other_head_stores_no_header_field_and_the_document_as_before(tmp_pa
         pytest.param(["English summary: x", "Footer: page", "Property title: y", "Header: z", "", "Body."],
                      {"header_english_summary": "x"}, id="optional-lines-in-the-tool-order"),
         pytest.param(["English title: Backup", "", "Body."], {"header_english_title": "Backup"}, id="title-only"),
+        pytest.param(["Version: 3.2 גרסה", "English title: Backup", "", "Body."],
+                     {"header_version": "3.2 גרסה", "header_english_title": "Backup"}, id="version-before-english"),
     ],
 )
 def test_the_lines_under_the_field_lines_are_optional(tmp_path, tail, english):

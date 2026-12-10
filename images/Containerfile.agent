@@ -31,7 +31,13 @@ ENV PYTHONPATH=/app/src \
 USER root
 # Keep baked weights readable for OpenShift's arbitrary UID in group 0.
 # Runtime uses a read-only root; temporary files belong on the /tmp mount.
+# useradd writes the build day into /etc/shadow as the last password change; a fixed day
+# (2026-12-10) replaces it so the layer's files do not depend on the build date. sed leaves
+# no /etc/shadow- backup (chage or usermod would keep the dated line there); grep fails the
+# build if the line was not rewritten.
 RUN useradd -u 1000 -M -s /sbin/nologin rag \
+    && sed -i 's/^\(rag:[^:]*\):[0-9]*:/\1:20797:/' /etc/shadow \
+    && grep -q '^rag:[^:]*:20797:' /etc/shadow \
     && chown -R rag:0 /opt/bm25 \
     && chmod -R g=u /opt/bm25
 USER 1000

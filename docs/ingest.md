@@ -325,7 +325,10 @@ viewer hides it (`\# x` typed by hand is stored as `# x`, `\\server\share`
 as `\server\share`).
 
 Header block fields (`text_doc.header_fields`). The Word migration tool
-writes a header block under the title line. Its form, restated from the
+writes a header block under the title line (it can fill a field from the Word
+document's properties; the read-only [site book check](install_and_ops.md#site-book-check)
+reads a folder of such documents before ingest; ingest reads neither and
+gates on neither). Its form, restated from the
 tool's documented unified form (the tool is never imported):
 
 ```text
@@ -333,6 +336,7 @@ tool's documented unified form (the tool is never imported):
 Document: <doc id>   Kind: <procedure | runbook | reference | form>   Area: <area>
 Audience: <who>   Owner: <named person or team>   Status: <current | superseded | unknown>
 Reviewed: <date>   Review by: <date>   Source: <file name>, sha256 <hex>, migrated <date>
+Version: <the document's version>
 English title: <one line>
 English summary: <one line>
 Property <name>: <value>
@@ -359,13 +363,15 @@ value; a value with no blank at either end, not empty, at most 512
 characters and, except Source (the rest of its line), free of a run of three
 spaces; the fields of a line joined by exactly three spaces; blanks at the
 end of the line ignored. The lines after them up to the first blank line or
-the end of the file are only a line starting `English title:`, then a line
-starting `English summary:` (each optional, at most once, in that order),
+the end of the file are only a line starting `Version:`, then a line starting
+`English title:`, then a line starting `English summary:` (each optional, at
+most once, in that order),
 then any number of lines starting `Header:`, `Footer:` (with or without a
 space after the colon), or `Property ` and a character that is not white
 space. In this section a space is U+0020 and a blank is a space or a tab.
 Any other file has none of the fields. In a recognised block, Source adds its
-three parts when it splits, and each English line adds its own field (below).
+three parts when it splits, and the Version line and each English line add
+their own field (below).
 Recognition is never a gate.
 
 | Payload key | Value of | State |
@@ -381,6 +387,7 @@ Recognition is never a gate.
 | `header_source_file` | the Source file name, when Source splits | built; approved |
 | `header_source_sha256` | the Source digest, when Source splits | built; approved |
 | `header_migrated` | the Source migration date (`YYYY-MM-DD` or `not stated`), when Source splits | built; approved |
+| `header_version` | Version, the document's own version, when the line is in the block (never the layout `version` label) | built; name approved |
 | `header_english_title` | English title, when the line is in the block | built; names approved |
 | `header_english_summary` | English summary, when the line is in the block | built; names approved |
 | `text_kind` | `markdown` or `plain_text`: how the text document was read, on every chunk of every text document; never on a PDF's | built; approved |
@@ -399,6 +406,18 @@ Recognition is never a gate.
   characters stores no field at all; an English line over its own bound (512
   for the title, 2,048 for the summary) or without a value loses only its own
   key. The tool writes at most 200. Neither ever refuses the document.
+- **The Version line** is read as the English lines are (`Version: <value>`,
+  `Version: ` and `Version:`, the value trimmed of blanks, at most 512
+  characters, else no key of its own) and stored as written. A block written
+  before the line existed has none and keeps its other fields. It is the
+  document's own version; the payload's `version` stays the corpus layout's
+  label. The value is stored as written, a run of blanks included: a
+  hand-written `Version: 3.2   Status: superseded` stores all of that text as
+  the version and sets no other field, so write the version alone on its
+  line. An ingest release that predates the line reads a block holding it as
+  out of form and stores none of its fields: render with this release's tool
+  only for this release's ingest, and run `text_check plan` from the release
+  that will ingest.
 - **English lines in any documented form.** `English title: <value>`,
   `English title: ` and `English title:` (an editor trimmed the blank of an
   emptied line) are each the English title line, and likewise for the
@@ -1001,6 +1020,30 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   collections: keywords `vendor, product, version, doc_id, chunk_type,
   message_ids, members, system_codes, sha256, source_rev` plus integer `page_start`. An unindexed
   filter becomes a scan.
+- <a id="dotted-name-phrase-index"></a>With `INGEST_TEXT_PHRASE_INDEX_ENABLED=true` (`ingest_text_phrase_index_enabled`, default
+  off) the same step adds a full-text index on `text` (`qdrant_io.TEXT_PHRASE_INDEX`: word
+  tokenizer, lower case, phrase matching, memory `cold`), which the dotted-name phrase match
+  reads, and so does the name sweep ([retrieval](retrieval.md#dotted-name-phrase),
+  [name sweep](retrieval.md#name-sweep)). It is built from the stored text: no
+  re-embed, no point or payload change, outside the manifest and the generation
+  fingerprint. A data generation a run creates gets it (`ensure_collection`). A steady run
+  reads live's payload schema (`text_phrase_index_state`): `absent` (readable, holds the
+  keyword indexes, nothing on `text`) builds a carried generation, like a
+  dense-quantization change ("What a publish run builds", step 4); `present`, and
+  `unknown` (unreadable, no keyword indexes, or a text index of other parameters), stay
+  steady, as an unknown dense form does. The run logs `action: text_phrase_index` with
+  `index`; live itself is never indexed in place. One direction: unsetting the key builds nothing and drops no
+  index, and `clone_collection` recreates a full-text index with its own parameters (any
+  other index from its type, as before). Creating it is a writer action of the ingest Job;
+  serving credentials only read it. Local mode builds no payload index and reads as
+  `unknown`. The server's read-back of the index, the clone keeping its parameters and the
+  phrase match are expected from the pinned client and proved by the sim lane
+  (`tests/test_integration_sim.py::test_the_text_phrase_index_on_the_pinned_server`), not
+  observed on the dev host; its memory and build time on a production-size collection are
+  not measured. A crash while the carried generation is being copied makes the next run
+  re-parse and re-embed every document, as any interrupted clone does; deleting the
+  partial generation, its `__completions` control collection and the publish state file
+  before the rerun lets it carry again.
 - `ensure_collection` verifies the stored dim against settings on both the
   named-vector and single-vector schemas, raising `DimMismatchError`.
 - Bulk indexing raises the threshold to 2³⁰ KB vs the 20000 default — and
@@ -1019,13 +1062,15 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   `header_kind, header_area, header_audience, header_owner, header_status,
   header_reviewed, header_review_by, header_source`, on every chunk (§2,
   "Header block fields": flat keys for the same index and filter path as the
-  rest, all eight or none); unindexed, and never read by retrieval or
-  serving. Every other point, every PDF's included, has none of them. Such a
+  rest, all eight or none); unindexed, and never filtered or ranked on (the
+  currency line, off by default, reads `header_version`, `header_owner` and
+  `header_status` of cited chunks: [agent](agent.md#the-currency-line)).
+  Every other point, every PDF's included, has none of them. Such a
   block adds `header_source_file`, `header_source_sha256` and
   `header_migrated` when its Source splits (its migration date
   `YYYY-MM-DD` or `not stated`, as the tool writes it), and each of
-  `header_english_title` and `header_english_summary` when its line is in the
-  block (§2). Every chunk of a text document carries `text_kind`
+  `header_version`, `header_english_title` and `header_english_summary` when
+  its line is in the block (§2). Every chunk of a text document carries `text_kind`
   (`markdown` or `plain_text`); no PDF's does. Point id = `chunk_id` (UUID5 over the
   revision-keyed chunk key); vectors
   `{dense, bm25}`; upserts loop `batch_size` (default 128, bounds 16–256)

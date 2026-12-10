@@ -29,6 +29,7 @@ from mainframe_rag.mcp.bridge import (
     parse_dataset_allowlist,
     parse_enabled_tools,
     parse_jes_prefixes,
+    parse_library_allowlist,
     probe_transport,
 )
 from mainframe_rag.mcp.http import serve_http
@@ -84,6 +85,7 @@ def _config_from_env() -> FTPConfig:
         ca_file=ca_file,
         encoding=encoding,
         dataset_allowlist=parse_dataset_allowlist(os.environ.get("MCP_DATASET_ALLOWLIST", "")),
+        library_allowlist=parse_library_allowlist(os.environ.get("MCP_LIBRARY_ALLOWLIST", "")),
         enabled_tools=enabled_tools,
         jes_jobname_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_JOBNAME_PREFIXES", "")),
         jes_owner_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_OWNER_PREFIXES", "")),
@@ -146,7 +148,12 @@ def main(argv: list[str] | None = None) -> int:
         help="run the read-only ADR-0012 D8 site probe (one logon) and print its receipt",
     )
     parser.add_argument(
-        "--dataset", default=None, help="site probe: an exact MCP_DATASET_ALLOWLIST entry to read"
+        "--dataset",
+        default=None,
+        help=(
+            "site probe: an exact MCP_DATASET_ALLOWLIST entry, or one member of an "
+            "MCP_LIBRARY_ALLOWLIST library, to read"
+        ),
     )
     parser.add_argument(
         "--job-id", default=None, help="site probe: an allowlisted job whose JESMSGLG to read"

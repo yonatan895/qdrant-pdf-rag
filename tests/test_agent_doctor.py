@@ -561,7 +561,7 @@ class HelmPreparationTests(TestCase):
 CONNECTED_FETCH = 'curl -fsSL --retry 3 --retry-all-errors -o "$ARCHIVE"'
 
 
-class ConnectedPreparationRetryTests(TestCase):
+class _ConnectedPreparation(TestCase):
     """Connected installs retry transport failures only; a checksum mismatch is fatal. Real curl
     against a loopback server that fails first, then serves the pinned or tampered bytes."""
 
@@ -627,22 +627,9 @@ class ConnectedPreparationRetryTests(TestCase):
                                 capture_output=True, text=True, timeout=60, check=False)
         return result, destination / name
 
-    def test_transient_failures_are_retried_then_the_pinned_bytes_install(self):
-        for name in self.TOOLS:
-            with self.subTest(tool=name):
-                self.requests.clear()
-                self.failures, self.body = 2, self.archives[name]
-                result, installed = self.install(name)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(len(self.requests), 3)
-                self.assertTrue(installed.is_file())
 
-    def test_retries_are_bounded(self):
-        self.failures, self.body = 10, self.archives['helm']
-        result, installed = self.install('helm')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(len(self.requests), 4)  # one attempt plus three retries
-        self.assertFalse(installed.exists())
+class ConnectedPreparationRetryTests(_ConnectedPreparation):
+    """A checksum mismatch is fatal and never retried; every installer uses the one fetch line."""
 
     def test_checksum_mismatch_is_fatal_and_never_retried(self):
         for name in self.TOOLS:
@@ -683,6 +670,33 @@ class ConnectedPreparationRetryTests(TestCase):
         self.assertEqual(len(calls), 1)
         self.assertTrue(calls[0].startswith('-fsSL --retry 3 --retry-all-errors -o '), calls[0])
         self.assertFalse((self.root / 'task-bin/task').exists())
+
+
+class ConnectedPreparationBackoffTests(_ConnectedPreparation):
+    """Transport failures are retried, a bounded number of times. curl's real backoff makes these
+    the slowest tests in the file (about 14 s), so the unit lane does not collect them
+    (__test__ = False hides the class from pytest). The agent-context workflow runs them on every
+    pull request through `ci_evidence.py --unittest tests.test_agent_doctor`: the unittest loader
+    ignores __test__."""
+
+    __test__ = False
+
+    def test_transient_failures_are_retried_then_the_pinned_bytes_install(self):
+        for name in self.TOOLS:
+            with self.subTest(tool=name):
+                self.requests.clear()
+                self.failures, self.body = 2, self.archives[name]
+                result, installed = self.install(name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(self.requests), 3)
+                self.assertTrue(installed.is_file())
+
+    def test_retries_are_bounded(self):
+        self.failures, self.body = 10, self.archives['helm']
+        result, installed = self.install('helm')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.requests), 4)  # one attempt plus three retries
+        self.assertFalse(installed.exists())
 
 
 def test_bm25_cache_checks_the_selected_revision_and_exact_bytes(tmp_path, monkeypatch):

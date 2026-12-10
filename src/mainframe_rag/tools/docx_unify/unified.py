@@ -47,6 +47,7 @@ _FIELD_LINES = (
     re.compile(rf"Audience: (?P<audience>{_VALUE})   Owner: (?P<owner>{_VALUE})   Status: (?P<status>{_one_of(STATUSES)})"),
     re.compile(rf"Reviewed: (?P<reviewed>{_DATE})   Review by: (?P<review_by>{_DATE})   Source: (?P<name>{_VALUE}), "
                rf"sha256 (?P<sha>[0-9a-f]{{64}}), migrated (?P<migrated>{_DATE})"),
+    re.compile(rf"Version: (?P<version>{_VALUE})"),
     re.compile(rf"English title: (?P<english_title>{_VALUE})"),
     re.compile(rf"English summary: (?P<english_summary>{_VALUE})"),
 )
@@ -227,6 +228,46 @@ def check_field(name: str, value: str) -> None:
             raise Refused(f"header field {name}: a date YYYY-MM-DD")
 
 
+def _name_key(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
+def property_fields(doc: dict[str, Any], mapping: dict[str, list[str]]) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+    """The header values document properties supply, and where each came from. Per field, the
+    names of its list are tried in order and the first property the document holds with a value
+    check_field accepts wins: a custom property (or a carried core one) by its name, any case and
+    blanks collapsed; "core:NAME" from the core properties the extraction read. A value that
+    check_field refuses is passed over and counted. Nothing is read from the body.
+
+    The origin names the list position (1-based) and the kind (core or custom), never the
+    property's name: a custom property's name is document text."""
+    carried: dict[str, str] = {}
+    for line in doc["lines"]:
+        if line["where"] == "property" and line.get("name"):
+            carried.setdefault(_name_key(line["name"]), " ".join(line["text"].split()))
+    core = doc.get("core_properties") or {}
+    values: dict[str, str] = {}
+    origin: dict[str, dict[str, Any]] = {}
+    for field, names in mapping.items():
+        unusable = 0
+        for position, name in enumerate(names, 1):
+            is_core = name.startswith("core:")
+            value = core.get(name[len("core:"):], "") if is_core else carried.get(_name_key(name), "")
+            if not value:
+                continue
+            try:
+                check_field(field, value)
+            except Refused:
+                unusable += 1
+                continue
+            values[field] = value
+            origin[field] = {"position": position, "kind": "core" if is_core else "custom", "unusable": unusable}
+            break
+        else:
+            origin[field] = {"position": None, "kind": None, "unusable": unusable}
+    return values, origin
+
+
 # ---- the roles file
 def parse_roles(text: str, doc: dict[str, Any], name: str) -> dict[int, Role]:
     """Every line of the extraction gets exactly one valid role. Anything else is refused."""
@@ -366,7 +407,7 @@ def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dic
     'not stated'; nothing is inferred into them."""
     title, _ = title_of(doc, roles, doc_id)
     f = {k: fields.get(k) or NOT_STATED for k in ("kind", "area", "audience", "owner", "status",
-                                                  "reviewed", "review_by", "migrated",
+                                                  "reviewed", "review_by", "migrated", "version",
                                                   "english_title", "english_summary")}
     src = doc["source"]
     name = src["name"]
@@ -379,6 +420,7 @@ def render(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, fields: dic
            f"Audience: {f['audience']}   Owner: {f['owner']}   Status: {f['status']}",
            (f"Reviewed: {f['reviewed']}   Review by: {f['review_by']}   Source: {name}, "
             f"sha256 {src['sha256']}, migrated {f['migrated']}"),
+           f"Version: {f['version']}",
            f"English title: {f['english_title']}",
            f"English summary: {f['english_summary']}"]
     for line in doc["lines"]:
@@ -844,7 +886,7 @@ def near_duplicates(doc: dict[str, Any], others: dict[str, dict[str, Any]], thre
 
 
 def report(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, check: dict[str, Any],
-           neighbours: list[dict[str, Any]]) -> dict[str, Any]:
+           neighbours: list[dict[str, Any]], header_from: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """Counts, rule names and line numbers only; never document text."""
     lines = doc["lines"]
     counts = doc["counts"]
@@ -914,4 +956,7 @@ def report(doc: dict[str, Any], roles: dict[int, Role], doc_id: str, check: dict
                                              "lines_wrong", "labels_checked", "labels_mismatched")},
         "needs_person": any(reasons.values()),
         "needs_person_because": sorted(k for k, v in reasons.items() if v),
+        # where each property-mapped header field came from (flag, property, settings or none),
+        # with the property's list position and kind; never a name or a value
+        "header_from": header_from or {},
     }

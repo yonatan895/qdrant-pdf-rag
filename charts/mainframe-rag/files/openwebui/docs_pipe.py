@@ -72,6 +72,12 @@ ERROR_MESSAGES: dict[str, str] = {
     # secret and the tag not accepted (the agent gives one refusal for all three).
     "tool_research_disabled": "Tool research is not available in this deployment. "
                               "Choose another Rosetta model and retry.",
+    # The state-of-play entry (its two refusals that can reach it; it always streams).
+    "state_of_play_disabled": "State of play is not available in this deployment.",
+    "state_of_play_observation_chat": "State of play is not available in this chat, because an "
+                                      "answer in it read from z/OS. A summary would repeat that "
+                                      "reading as if it were still true. Look at the system "
+                                      "again instead.",
 }
 UNREACHABLE = ("The documentation service could not be reached. Retry; if it persists, "
                "contact the operators.")
@@ -113,7 +119,7 @@ _DEPTH_IDS = frozenset(depth.id for depth in DEPTHS)
 RESEARCH_ENV = "RAG_RESEARCH_MODE"
 RESEARCH = Depth("research", "Rosetta \N{EN DASH} research")
 RESEARCH_DEPTH = "standard"
-RESEARCH_MAX_SEARCHES = 3  # the agent's ceiling, first search included
+RESEARCH_MAX_SEARCHES = 7  # the agent's ceiling, first search included
 RESEARCH_NOTE = "Research mode"
 
 # Tool-directed research (ADR-0017 D10): one more entry that is not an answer depth, listed
@@ -130,6 +136,16 @@ TOOL_RESEARCH_DEPTH = "standard"
 TOOL_RESEARCH_SECRET_ENV = "RAG_TOOL_RESEARCH_ENTRY_SECRET"
 # With z/OS reads off the entry's audit tag is keyed by this key; with them on, by the read's.
 TOOL_RESEARCH_AUDIT_KEY_ENV = "RAG_TOOL_RESEARCH_AUDIT_KEY"
+
+# State of play (docs/agent.md#state-of-play): one entry that is not an answer depth, listed
+# last only while the Open WebUI pod has RAG_STATE_OF_PLAY=true (the chart sets it with the
+# agent's switch). It sends the whole chat with `state_of_play: true` and never trims it: a chat
+# over the body cap gets one fixed line and no call, so the agent's z/OS check sees every message.
+STATE_OF_PLAY_ENV = "RAG_STATE_OF_PLAY"
+STATE_OF_PLAY = Depth("state_of_play", "State of play")
+STATE_OF_PLAY_DEPTH = "standard"
+STATE_OF_PLAY_TOO_LONG = ("This chat is longer than the entry can read ({limit} characters), "
+                          "so no state of play was written.")
 
 WORKING = "Searching the documentation…"
 # Progress frames (ADR-0017 D6): empty `choices` and one `progress` object from the agent's
@@ -488,6 +504,12 @@ def is_tool_research(model: object) -> bool:
     """True for model id `<Function id>.tool_research` while the tool-research switch is on."""
     return (os.environ.get(TOOL_RESEARCH_ENV) == "true" and isinstance(model, str)
             and "." in model and model.split(".", 1)[1] == TOOL_RESEARCH.id)
+
+
+def is_state_of_play(model: object) -> bool:
+    """True for model id `<Function id>.state_of_play` while the state-of-play switch is on."""
+    return (os.environ.get(STATE_OF_PLAY_ENV) == "true" and isinstance(model, str)
+            and "." in model and model.split(".", 1)[1] == STATE_OF_PLAY.id)
 
 
 def _progress_text(progress: object) -> str | None:
@@ -856,6 +878,8 @@ class Pipe:
         entries = (*DEPTHS, RESEARCH) if _research_on() else DEPTHS
         if os.environ.get(TOOL_RESEARCH_ENV) == "true":
             entries = (*entries, TOOL_RESEARCH)
+        if os.environ.get(STATE_OF_PLAY_ENV) == "true":
+            entries = (*entries, STATE_OF_PLAY)
         return [{"id": entry.id, "name": entry.name} for entry in entries]
 
     async def pipe(
@@ -879,17 +903,28 @@ class Pipe:
             return built if isinstance(built, str) else NO_TEXT_TURN
         research = is_research(body.get("model"))
         tools = is_tool_research(body.get("model"))
+        draft = is_state_of_play(body.get("model"))
         if research:
             request["reasoning_depth"] = RESEARCH_DEPTH
             request["research_mode"] = True
         elif tools:
             request["reasoning_depth"] = TOOL_RESEARCH_DEPTH
             request["tool_research"] = True
+        elif draft:
+            request["reasoning_depth"] = STATE_OF_PLAY_DEPTH
+            request["state_of_play"] = True
         elif depth := selected_depth(body.get("model")):
             request["reasoning_depth"] = depth
-        request, trimmed = fit_request(request, self.valves.MAX_BODY_CHARS)
-        if request is None:
-            return TOO_LONG.format(limit=self.valves.MAX_BODY_CHARS)
+        if draft:
+            size = sum(_chars(t["content"]) for t in request["messages"]) + sum(
+                len(request.get(name, "")) for name in ("product", "version"))
+            if size > self.valves.MAX_BODY_CHARS:
+                return STATE_OF_PLAY_TOO_LONG.format(limit=self.valves.MAX_BODY_CHARS)
+            trimmed = False
+        else:
+            request, trimmed = fit_request(request, self.valves.MAX_BODY_CHARS)
+            if request is None:
+                return TOO_LONG.format(limit=self.valves.MAX_BODY_CHARS)
         audit = _audit_headers(__user__)
         if audit is None:
             return AUDIT_UNAVAILABLE
@@ -900,7 +935,7 @@ class Pipe:
                 return ERROR_MESSAGES["tool_research_disabled"]
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
-                              research=research, tools=tools)
+                              research=research, tools=tools, draft=draft)
         if body.get("stream") is True:
             return _chunks(answer)
         return "".join([text async for text in answer])
@@ -909,7 +944,8 @@ class Pipe:
                       trimmed: bool = False, *, earlier_dropped: bool = False,
                       images_on: bool = False,
                       audit: dict[str, str] | None = None,
-                      research: bool = False, tools: bool = False) -> AsyncIterator[str]:
+                      research: bool = False, tools: bool = False,
+                      draft: bool = False) -> AsyncIterator[str]:
         async def event(payload: dict[str, Any]) -> None:
             if emit is None:
                 return
@@ -939,7 +975,9 @@ class Pipe:
                 await status(EARLIER_IMAGE, False)
             # The tool-research entry numbers its steps (the agent's progress frames): its
             # first status, shown before the request, is the first step's.
-            await status(PROGRESS.format(step=1, text=WORKING) if tools else WORKING, False)
+            # A state of play searches nothing: no first status.
+            if not draft:
+                await status(PROGRESS.format(step=1, text=WORKING) if tools else WORKING, False)
             final: dict[str, Any] = {}
             timeout = httpx.Timeout(self.valves.TIMEOUT_S, connect=10.0)
             async with (

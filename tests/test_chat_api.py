@@ -290,6 +290,21 @@ def test_chat_configured_xhigh_reaches_model(chat_client, monkeypatch, path, str
         assert response.json()["choices"][0]["finish_reason"] == "stop"
 
 
+def test_a_prior_turn_at_the_raised_cut_ceiling_keeps_the_same_cut_rule():
+    """chat_max_prior_turn_chars up to 200,000: a longer turn is cut there with the marker
+    (the request-size guard is raised to let such a request in)."""
+    from mainframe_rag.config import Settings
+
+    settings = Settings(_env_file=None, chat_max_prior_turn_chars=200_000, chat_max_body_chars=1_048_576)
+    prior = "Earlier answer. " + "y" * 210_000
+    prepared = build_chat_messages([
+        ChatMessage(role="user", content="Explain IEA500I"),
+        ChatMessage(role="assistant", content=prior),
+        ChatMessage(role="user", content="And then?"),
+    ], [_hit()], settings=settings)
+    assert prepared.messages[2].content == prior[:200_000] + " ... [history truncated]"
+
+
 @pytest.mark.parametrize("cut", [None, 1000, 4000])
 def test_build_chat_messages_pruning_and_cap(cut):
     from mainframe_rag.config import Settings
@@ -946,8 +961,18 @@ def test_chat_research_mode_refused_before_retrieval_when_switch_off(
     assert llm_calls == []
 
 
-@pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
-@pytest.mark.parametrize("bad_value", ["true", "yes", 1, 0, []])
+# Both paths are one handler and one request model: every value on /v1/chat, one on the other path.
+_RESEARCH_MODE_NON_BOOLEAN = [
+    pytest.param("true", "/v1/chat", id="true-/v1/chat"),  # a JSON string that reads as true
+    pytest.param("yes", "/v1/chat", id="yes-/v1/chat"),  # a word a lax parser takes as true
+    pytest.param(1, "/v1/chat", id="1-/v1/chat"),  # an integer a lax parser takes as true
+    pytest.param(0, "/v1/chat", id="0-/v1/chat"),  # an integer a lax parser takes as false
+    pytest.param([], "/v1/chat", id="bad_value4-/v1/chat"),  # a container
+    pytest.param("yes", "/v1/chat/completions", id="yes-/v1/chat/completions"),  # the second path
+]
+
+
+@pytest.mark.parametrize("bad_value, path", _RESEARCH_MODE_NON_BOOLEAN)
 def test_chat_research_mode_rejects_non_boolean_values(chat_client, path, bad_value):
     resp = chat_client.post(
         path,
@@ -1772,6 +1797,44 @@ def test_zos_read_on_the_answer_route(zos, stream):
     assert _retrs(zos) == ["RETR 'SYS1.PARMLIB'(IEASYS00)"] and zos.feedback.records == []
 
 
+def test_zos_library_entry_reads_a_named_member_and_never_the_bare_library(zos, monkeypatch):
+    """ADR-0012 D2 (amended): with only the library on the bridge's library list, the member the
+    question names is read once; the bare library and a longer name are denied with no RETR."""
+    from fastapi.testclient import TestClient
+
+    from mainframe_rag.agent.zowe_mcp import HttpZoweMCP
+    from mainframe_rag.config import Settings
+    from mainframe_rag.mcp import server
+    from tests.test_mcp_ftp_bridge import FakeFTP
+    from tests.test_mcp_ftp_bridge import _config as bridge_config
+
+    def connect(_cfg):
+        session = FakeFTP()
+        session.files.update(zos.ftp.files)
+        zos.ftp.sessions.append(session)
+        return session
+
+    library_bridge = server.create_app(
+        bridge_config(dataset_allowlist=(), library_allowlist=("SYS1.PARMLIB",)), connect, auth_token="bridge-tok")
+    bridge_settings = Settings(zowe_mcp_enabled=True, zowe_mcp_base_url="http://bridge",
+                               zowe_mcp_auth_token="bridge-tok", _env_file=None)
+    monkeypatch.setattr(app_mod, "zowe_mcp", HttpZoweMCP(
+        bridge_settings, client=TestClient(library_bridge, base_url="http://bridge")))
+
+    text, final = _ask(zos, _ZOS_QUESTION, False)
+    assert text.startswith(_ZOS_NOTICE) and final["zos_observation"]["outcome"] == "complete"
+    assert _retrs(zos) == ["RETR 'SYS1.PARMLIB'(IEASYS00)"]
+    # The bare library (quoted, as the Docs grammar plans a two-qualifier name) and a longer name.
+    for typed, shown in (("'SYS1.PARMLIB'", "SYS1.PARMLIB"), ("SYS1.PARMLIB.OLD(IEASYS00)", None)):
+        text, final = _ask(zos, f"Explain {typed} to me", False)
+        assert text.startswith(
+            f"z/OS read of {shown or typed} not used, acquired_at {_ZOS_NOW}, outcome: denied (denied): "
+            "the target is not on the approved list. This answer uses the manuals only.")
+        assert final["zos_observation"]["outcome"] == "denied"
+    assert _retrs(zos) == ["RETR 'SYS1.PARMLIB'(IEASYS00)"]
+    assert zos.feedback.records == []
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_spans_open_only_when_on_and_never_carry_dataset_text(zos, monkeypatch, stream):
     """ADR-0012 G4 for traces."""
@@ -2496,8 +2559,18 @@ def test_tool_research_catalogue_is_fixed_at_start_from_the_bridges_own_tool_lis
     assert app_mod._start_tool_catalogue(app_mod.zowe_mcp) == ()
 
 
-@pytest.mark.parametrize("switches", ["tool_only", "all_on"])
-@pytest.mark.parametrize("slow", ["before", "step0", "plan", "read"])
+# Each place the stage can be slow, once; research mode and stream progress add frames, not
+# reserve arithmetic, so they are switched on once.
+_WHOLE_RESERVE_CASES = [
+    pytest.param("before", "tool_only", id="before-tool_only"),  # slow before the stage: no read, no plan
+    pytest.param("step0", "tool_only", id="step0-tool_only"),  # slow in the step-0 read
+    pytest.param("plan", "tool_only", id="plan-tool_only"),  # slow in a planning call
+    pytest.param("read", "tool_only", id="read-tool_only"),  # slow in a model-chosen read
+    pytest.param("read", "all_on", id="read-all_on"),  # the same with every other switch on
+]
+
+
+@pytest.mark.parametrize("slow, switches", _WHOLE_RESERVE_CASES)
 def test_tool_research_leaves_the_answer_its_whole_reserve(tools, monkeypatch, slow, switches):
     """ADR-0017 D2 at run time: with something slow before the stage, in step 0, in a planning
     call or in a model-chosen read, the answer model is still called with the whole answer
@@ -3665,8 +3738,16 @@ def test_tool_research_a_search_still_running_at_the_answer_reserve_is_stated_no
     assert text.startswith("Follow the recovery procedure")
 
 
-@pytest.mark.parametrize("deadline_from", ["request", "mode"])
-@pytest.mark.parametrize("slow", ["read", "search"])
+# Each tool once and each deadline source once: the deadline is set before either tool runs.
+# A search cut at the request deadline is also owned by
+# test_tool_research_a_search_still_running_at_the_answer_reserve_is_stated_not_failed.
+_NO_ROOM_CASES = [
+    pytest.param("read", "request", id="read-request"),  # a read under the request deadline
+    pytest.param("search", "mode", id="search-mode"),  # a search under the mode's own deadline
+]
+
+
+@pytest.mark.parametrize("slow, deadline_from", _NO_ROOM_CASES)
 def test_tool_research_started_without_room_for_a_tool_timeout_still_leaves_the_answer_its_reserve(
     searching, monkeypatch, slow, deadline_from,
 ):

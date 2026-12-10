@@ -172,11 +172,11 @@ def test_chat_bounds_are_enforced():
     with pytest.raises(ValidationError):
         Settings(_env_file=None, chat_max_turns=0)
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, chat_max_turns=51)
+        Settings(_env_file=None, chat_max_turns=201)
     with pytest.raises(ValidationError):
         Settings(_env_file=None, chat_max_prior_turn_chars=100)
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, chat_max_prior_turn_chars=6000)
+        Settings(_env_file=None, chat_max_prior_turn_chars=200_001)
 
 
 def test_request_body_bounds_are_enforced():
@@ -193,8 +193,8 @@ def test_request_body_bounds_are_enforced():
 
 
 @pytest.mark.parametrize("field,low,high", [
-    ("answer_hit_limit", 1, 32), ("retrieve_max_chunks_per_doc", 1, 10),
-    ("answer_expand_budget", 0, 32), ("answer_expand_per_hit", 1, 8),
+    ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 10),
+    ("answer_expand_budget", 0, 128), ("answer_expand_per_hit", 1, 16),
 ])
 def test_answer_depth_bounds_are_enforced(field, low, high):
     """The air-gap mapper and chart schema mirror these ranges; neighbour-expansion
@@ -226,7 +226,7 @@ def test_simple_thinking_reserve_loads_from_env(monkeypatch, reserve):
     assert settings.llm_max_model_len == 262144
 
 
-@pytest.mark.parametrize("reserve", [-1, 16385])
+@pytest.mark.parametrize("reserve", [-1, 65537])
 def test_simple_thinking_reserve_rejects_out_of_range(reserve):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, llm_thinking_reserve_tokens_simple=reserve)
@@ -301,10 +301,19 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "prompt_order": "retrieval",
     "answer_coding_mode_enabled": True,
     "answer_spl_mode_enabled": False,  # off pending maintainer sign-off
+    "state_of_play_enabled": False,
+    "state_of_play_max_tokens": 900,
+    "state_of_play_zos_strip_enabled": False,
     "dense_query_prefix": (
         "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     ),
     "acronym_expansion_enabled": False,
+    "query_hebrew_prefix_variants_enabled": False,
+    "query_hebrew_prefixes": "ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
+    "query_hebrew_variant_max_terms": 1024,
+    "retrieve_name_phrase_enabled": False,
+    "retrieve_name_phrase_timeout_ms": 2000,
+    "ingest_text_phrase_index_enabled": False,
     "comparative_split_enabled": True,
     "diagnostic_dualpath_enabled": False,
     "rrf_k": 60,
@@ -327,6 +336,12 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_expand_enabled": True,
     "answer_expand_budget": 16,
     "answer_expand_per_hit": 4,
+    "answer_currency_line_enabled": False,
+    "identifier_lookups_enabled": False,
+    "identifier_lookups_max": 24,
+    "identifier_lookups_concurrency": 4,
+    "identifier_lookups_budget_s": 10.0,
+    "identifier_lookups_packed_excerpts": 32,
     "research_mode_enabled": False,
     "research_max_rounds": 2,
     "research_max_searches": 3,
@@ -450,6 +465,10 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "context_llm_timeout_s": 30.0,
     "context_max_chars": 500,
     "context_cache_path": None,
+    "name_sweep_enabled": False,
+    "name_sweep_max_chunks": 2000,
+    "name_sweep_max_pages": 16,
+    "name_sweep_timeout_s": 10.0,
 }
 
 
@@ -731,12 +750,12 @@ def test_chat_image_types_refuse_unknown_or_duplicate_entries(raw):
 
 
 @pytest.mark.parametrize("field,low,high", [
-    ("research_max_rounds", 1, 2),
-    ("research_max_searches", 1, 3),
-    ("research_max_packed_excerpts", 1, 64),
-    ("research_plan_max_excerpts", 1, 32),
+    ("research_max_rounds", 1, 6),
+    ("research_max_searches", 1, 7),
+    ("research_max_packed_excerpts", 1, 256),
+    ("research_plan_max_excerpts", 1, 64),
     ("research_plan_excerpt_chars", 100, 4000),
-    ("research_plan_max_tokens", 32, 16384),
+    ("research_plan_max_tokens", 32, 32768),
 ])
 def test_research_mode_hard_ceilings_are_enforced(field, low, high):
     """ADR-0013 D4: hard ceilings in code."""
@@ -747,7 +766,24 @@ def test_research_mode_hard_ceilings_are_enforced(field, low, high):
             Settings(_env_file=None, **{field: value})
 
 
-@pytest.mark.parametrize("bad_budget", [0.0, -1.0, 120.1])
+@pytest.mark.parametrize("field,low,high", [
+    ("identifier_lookups_max", 1, 64),
+    ("identifier_lookups_concurrency", 1, 16),
+    ("identifier_lookups_packed_excerpts", 1, 64),
+])
+def test_identifier_lookup_bounds_are_enforced(field, low, high):
+    """No value means "no limit": every lookup bound starts at 1."""
+    for value in (low, high):
+        assert getattr(Settings(_env_file=None, **{field: value}), field) == value
+    for value in (low - 1, high + 1):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, **{field: value})
+    for bad in (0.0, -1.0, 60.1, float("inf")):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, identifier_lookups_budget_s=bad)
+
+
+@pytest.mark.parametrize("bad_budget", [0.0, -1.0, 900.1])
 def test_research_stage_budget_bounds(bad_budget):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, research_stage_budget_s=bad_budget)

@@ -5,7 +5,7 @@
   nothing: live fetching stays off and unwired until the
   [reactivation gate](#reactivation-gate) is met. Supersedes ADR-0001 only for
   agent-fetched source observations; everything else in ADR-0001 stands.
-  Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) (proposed): a
+  Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) (accepted 2026-12-09): a
   read-only z/OS pilot (`dataset_read` default; opt-in `job_status` and
   DD-scoped `jes_spool_read`; decisions 2, 3, 6, 8, the audit-record clause,
   the "Required of the answer-path wiring" list, the registry pin and the gate, as its table
@@ -14,6 +14,11 @@
   only, the model may choose among the closed allowlist of read operations
   (decision 1 and the rejected "LLM-chosen tool calls"); the per-request
   total across sources is 4, with z/OS still at most 2 (decision 7).
+  ADR-0017 D2 as amended 2026-12-09 (maintainer) raises both, in that stage
+  only, to 6; the ordinary read path keeps 2.
+  **Amended 2026-12-10 (maintainer):** "1. I approve both", answering "Approve the 900-second time-budget ceilings, and the ADR-0003 amendment for six z/OS reads in tool research?": decision 7
+  allows six reads per request in tool-directed research only; the ordinary
+  read path keeps two.
   Everywhere else the model still never chooses a read.
 - **Context:** ADR-0001 keeps Splunk as system of record (context in, not
   crawl) and `/v1/answer` accepts caller-supplied `splunk_context`. Operators

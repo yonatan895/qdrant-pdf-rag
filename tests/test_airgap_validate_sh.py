@@ -140,7 +140,10 @@ def test_dryrun_spellings_are_a_dry_run_and_never_touch_the_cluster(tree, value)
     assert verbs == {"version", "lint", "template"}
 
 
-@pytest.mark.parametrize("value", ["false", "0", "no"])
+@pytest.mark.parametrize("value", [
+    "false",  # the false word; every live test here runs with 0
+    "no",     # the no word
+])
 def test_dryrun_off_spellings_run_live(tree, value):
     for name in ("skopeo", "helm", "kubectl", "oc"):
         write_stub(tree / "bin" / name, RECORDING_TOOL)
@@ -149,7 +152,15 @@ def test_dryrun_off_spellings_run_live(tree, value):
     assert log.exists(), "an explicit live run must reach the cluster tools"
 
 
-@pytest.mark.parametrize("value", [" 1", "1 ", "1\n", "on", "y", "2", "maybe", "tru"])
+@pytest.mark.parametrize("value", [
+    " 1",     # a leading blank
+    "1 ",     # a trailing blank (a trim before the match passes every other case)
+    "1\n",    # a trailing newline
+    "on",     # a word outside the accepted list
+    "y",      # a one-letter form of an accepted word
+    "maybe",  # another word outside the list (an added alternative passes the other cases)
+    "tru",    # a prefix of an accepted word
+])
 def test_unknown_dryrun_values_are_refused_before_any_stage(tree, value):
     for name in ("skopeo", "helm", "kubectl", "oc"):
         write_stub(tree / "bin" / name, RECORDING_TOOL)
@@ -160,6 +171,8 @@ def test_unknown_dryrun_values_are_refused_before_any_stage(tree, value):
     assert not log.exists(), "a refused flag must not run any stage"
 
 
+# Each case is the only validate-level test of its own fixed refusal; mapper rows with a
+# test_map_values.py owner are not repeated here.
 @pytest.mark.parametrize("extra_env,exit_code,messages", [
     pytest.param({'QDRANT_REPLICATION_FACTOR': None}, 1, ('collection distribution policy is incomplete', 'QDRANT_REPLICATION_FACTOR'),
                  id='validate_partial_policy_fails_closed'),
@@ -194,13 +207,6 @@ def test_unknown_dryrun_values_are_refused_before_any_stage(tree, value):
     pytest.param({'AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES': 'ok, spaced'}, None,
                  ('AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES must be comma-separated namespace names',),
                  id='validate_network_policy_namespace_list_strict'),
-    pytest.param({'AGENT_NETWORK_POLICY': 'false', 'AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES': 'mcp'}, None,
-                 ('requires AGENT_NETWORK_POLICY to be enabled',),
-                 id='validate_network_policy_allow_list_needs_the_policy'),
-    pytest.param({'FEEDBACK_ENABLED': 'maybe'}, None, ('FEEDBACK_ENABLED must be true/false',),
-                 id='validate_feedback_invalid_boolean_refused'),
-    pytest.param({'FEEDBACK_ENABLED': 'true'}, None, ('FEEDBACK_SECRET is required',),
-                 id='validate_feedback_needs_a_secret_name'),
     pytest.param({'FEEDBACK_ENABLED': 'true', 'FEEDBACK_SECRET': 'fb', 'AGENT_NETWORK_POLICY': 'false'}, None,
                  ('FEEDBACK_ENABLED=true requires AGENT_NETWORK_POLICY to be enabled',),
                  id='validate_feedback_needs_the_network_policy'),
@@ -1959,9 +1965,9 @@ def test_validate_openwebui_accepts_a_recorded_pin_matching_chart_and_bundle(tre
 
 
 @pytest.mark.parametrize("key,needle", [
+    # The required-input message; which keys are required is test_map_values.py's Open WebUI table.
     ("OPENWEBUI_OIDC_CLIENT_ID", "required inputs are missing: OPENWEBUI_OIDC_CLIENT_ID. Set them, or opt out with OPENWEBUI_ENABLED=false"),
-    ("OPENWEBUI_IDP_EGRESS_CIDRS", "required inputs are missing: OPENWEBUI_IDP_EGRESS_CIDRS. Set them, or opt out with OPENWEBUI_ENABLED=false"),
-    ("OPENWEBUI_SECRET", "OPENWEBUI_SECRET"),
+    ("OPENWEBUI_SECRET", "OPENWEBUI_SECRET"),  # the Secret-name refusal
 ])
 def test_validate_openwebui_refuses_an_incomplete_selection(tree, key, needle):
     _openwebui_tree(tree)
@@ -2104,7 +2110,9 @@ def test_validate_live_reports_the_stored_layout(tree, layout):
     if layout == "legacy":
         assert r.returncode != 0
         assert "E_LEGACY_COLLECTION" in r.stderr
-        assert "retire_legacy.sh --stage copy --confirm mainframe_manuals" in r.stderr
+        assert ("Nothing was changed. This release cannot migrate it: the last release with the "
+                "flat-collection migration (airgap:retire-legacy --stage copy, then --stage retire) is "
+                "5bdf0ece") in r.stderr
         assert "SUCCESS" not in r.stdout
     else:
         assert r.returncode == 0, r.stderr
@@ -2153,12 +2161,11 @@ def test_validate_refuses_a_d53595e_shaped_env_listing_exactly_the_retired_keys(
     _assert_retired_refusal(r, calls, RETIRED_ENV_KEYS)
 
 
-@pytest.mark.parametrize("source", ["file", "environment"])
+# The environment source per key; the file source is the d53595e-shaped file test above and
+# the one-key-filled-in file test below.
 @pytest.mark.parametrize("key", RETIRED_ENV_KEYS)
-def test_validate_refuses_each_retired_key_alone(tree, key, source):
-    value = RETIRED_ENV_VALUES[key]
-    env = {"AIRGAP_ENV": _write_env_file(tree, f"{key}={value}\n")} if source == "file" else {key: value}
-    r, calls = _run_with_recording_stubs(tree, env)
+def test_validate_refuses_each_retired_key_alone(tree, key):
+    r, calls = _run_with_recording_stubs(tree, {key: RETIRED_ENV_VALUES[key]})
     _assert_retired_refusal(r, calls, [key])
 
 
@@ -2174,7 +2181,9 @@ def test_validate_accepts_empty_and_commented_retired_keys_then_refuses_the_fill
     assert retired_keys_listed(bad.stderr) == ["REGISTRY_INTERNAL"]
 
 
-@pytest.mark.parametrize("value", ["true", "false"])
+@pytest.mark.parametrize("value", [
+    "false",  # the edge: any non-empty value, false included, is refused with one fixed line
+])
 def test_validate_refuses_the_retired_console_switch_in_the_env_file(tree, value):
     """ADR-0018 D4: any non-empty UI_ENABLED in airgap.env, false included, is refused with
     the fixed migration line before any tool call; an emptied key is unset and passes."""
@@ -2267,11 +2276,11 @@ _JAEGER_LINE = "OTEL_EXPORTER_OTLP_ENDPOINT (retired in d7765dc): points at the 
     ("http://jaeger:4318", True), ("https://jaeger:4318/v1/traces", True),
     ("http://Jaeger.mainframe-rag.svc:4318", True),
     ("http://jaeger.mainframe-rag.svc.cluster.local:4318", True),
-    (None, False), ("", False), ("off", False), ("http://collector.platform:4318", False),
-    ("http://jaeger-collector.platform:4318", False), ("http://jaeger.example.com:4318", False),
-], ids=lambda v: "unset" if v is None else (v or "empty"))
+    # Near misses that must pass; unset, off and another collector pass in the tracing tests.
+    ("", False), ("http://jaeger-collector.platform:4318", False), ("http://jaeger.example.com:4318", False),
+], ids=lambda v: v or "empty")
 def test_validate_trace_endpoint_classification(tree, endpoint, refused):
-    extra = {} if endpoint is None else {"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint}
+    extra = {"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint}
     if not refused:
         r = _run(tree, extra)
         assert r.returncode == 0, r.stderr
@@ -2287,12 +2296,18 @@ def test_validate_trace_endpoint_classification(tree, endpoint, refused):
 
 # --- Site sizing keys: airgap.env values validate like env values ----------
 
-@pytest.mark.parametrize("name,value", [
-    ("QDRANT_DATA_SIZE", "lots"), ("QDRANT_CPU_LIMIT", "1"), ("INGEST_MEMORY_REQUEST", "64Gi"),
-    ("INGEST_CPU_REQUEST", "0"), ("QDRANT_MEMORY_LIMIT", "500m"),
-    ("AGENT_MEMORY_LIMIT", "400Mi"), ("AGENT_CPU_REQUEST", "lots"),
+@pytest.mark.parametrize("name,value,source", [
+    # The environment source once; each key's validator through the unexported airgap.env
+    # path (the harder source).
+    pytest.param("QDRANT_DATA_SIZE", "lots", "env", id="env-QDRANT_DATA_SIZE-lots"),
+    pytest.param("QDRANT_DATA_SIZE", "lots", "file", id="file-QDRANT_DATA_SIZE-lots"),
+    pytest.param("QDRANT_CPU_LIMIT", "1", "file", id="file-QDRANT_CPU_LIMIT-1"),
+    pytest.param("INGEST_MEMORY_REQUEST", "64Gi", "file", id="file-INGEST_MEMORY_REQUEST-64Gi"),
+    pytest.param("INGEST_CPU_REQUEST", "0", "file", id="file-INGEST_CPU_REQUEST-0"),
+    pytest.param("QDRANT_MEMORY_LIMIT", "500m", "file", id="file-QDRANT_MEMORY_LIMIT-500m"),
+    pytest.param("AGENT_MEMORY_LIMIT", "400Mi", "file", id="file-AGENT_MEMORY_LIMIT-400Mi"),
+    pytest.param("AGENT_CPU_REQUEST", "lots", "file", id="file-AGENT_CPU_REQUEST-lots"),
 ])
-@pytest.mark.parametrize("source", ["env", "file"])
 def test_validate_refuses_invalid_sizing_from_env_and_airgap_env(tree, name, value, source):
     if source == "env":
         r = _run(tree, {name: value})
@@ -2365,6 +2380,8 @@ def test_validate_reports_the_splunk_gateway_selection(tree):
     assert "IDP_EGRESS" not in on.stdout  # bearer mode has no IdP egress
 
 
+# validate's wiring of each refusal with no other owner (the switch, auth-mode and missing-input
+# checks and the unreadable CA file).
 @pytest.mark.parametrize(("env", "message"), [
     ({"OPENWEBUI_ENABLED": "false"}, "SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
     ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, "SPLUNK_GATEWAY_ENABLED must be true/false"),
@@ -2372,9 +2389,9 @@ def test_validate_reports_the_splunk_gateway_selection(tree):
     ({"SPLUNK_GATEWAY_SECRET": ""}, "required inputs are missing: SPLUNK_GATEWAY_SECRET."),
     # The Team model's own key lives in this Secret (ADR-0010 TD3): no Secret, no enable.
     ({"GATEWAY_API_KEY_SECRET": ""}, "required inputs are missing: GATEWAY_API_KEY_SECRET."),
-    ({"SPLUNK_GATEWAY_AUTH_MODE": "oidc"}, "required inputs are missing: SPLUNK_GATEWAY_IDP_EGRESS_CIDRS."),
-    ({"SPLUNK_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "SPLUNK_GATEWAY_CA_FILE is unreadable"),
-    ({"TEAM_TOOLS_GROUP_ID": "splunk-team"}, "TEAM_TOOLS_GROUP_ID must be an Open WebUI group id"),
+    # The IdP egress and group-id refusals are test_map_values.py's team-tools table.
+    pytest.param({"SPLUNK_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "SPLUNK_GATEWAY_CA_FILE is unreadable",
+                 id="env6-SPLUNK_GATEWAY_CA_FILE is unreadable"),
 ])
 def test_validate_refuses_an_invalid_splunk_gateway_selection(tree, env, message):
     """validate.sh runs the mapper's owner (model_config.team_tools_config):
@@ -2572,13 +2589,15 @@ def test_validate_reports_the_gitlab_gateway_selection(tree):
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    ({"OPENWEBUI_ENABLED": "false"}, "GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
-    ({"GITLAB_GATEWAY_ENABLED": "maybe"}, "GITLAB_GATEWAY_ENABLED must be true/false"),
-    ({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
-    ({"GITLAB_GATEWAY_SECRET": ""}, "required inputs are missing: GITLAB_GATEWAY_SECRET."),
-    ({"GATEWAY_API_KEY_SECRET": ""}, "required inputs are missing: GATEWAY_API_KEY_SECRET."),
-    ({"GITLAB_GATEWAY_AUTH_MODE": "oidc"}, "required inputs are missing: GITLAB_GATEWAY_IDP_EGRESS_CIDRS."),
-    ({"GITLAB_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "GITLAB_GATEWAY_CA_FILE is unreadable"),
+    # The Open WebUI, switch-value and IdP egress refusals are test_map_values.py's GitLab table.
+    pytest.param({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer",
+                 id="env2-GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    pytest.param({"GITLAB_GATEWAY_SECRET": ""}, "required inputs are missing: GITLAB_GATEWAY_SECRET.",
+                 id="env3-required inputs are missing: GITLAB_GATEWAY_SECRET."),
+    pytest.param({"GATEWAY_API_KEY_SECRET": ""}, "required inputs are missing: GATEWAY_API_KEY_SECRET.",
+                 id="env4-required inputs are missing: GATEWAY_API_KEY_SECRET."),
+    pytest.param({"GITLAB_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "GITLAB_GATEWAY_CA_FILE is unreadable",
+                 id="env6-GITLAB_GATEWAY_CA_FILE is unreadable"),
 ])
 def test_validate_refuses_an_invalid_gitlab_gateway_selection(tree, env, message):
     r = _gitlab_validate(tree, **env)
@@ -2783,6 +2802,119 @@ def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, mes
     assert r.returncode != 0
     assert message in r.stderr
     assert "zq-tools" not in r.stderr and "zq-site-ca" not in r.stderr
+
+
+@pytest.mark.parametrize(("line", "message"), [
+    ("ZOS_READ_LIBRARY_ALLOWLIST='ZQ1.PARMLIB(IEASYS00)'",
+     ("ZOS_READ_LIBRARY_ALLOWLIST must hold exact library names, comma-separated (no member, wildcard, quote, "
+      "relative generation or blank inside a name); names are not shown")),
+    ("ZOS_READ_LIBRARY_ALLOWLIST=", "required inputs are missing: ZOS_READ_DATASET_ALLOWLIST."),
+], ids=["member", "both-empty"])
+def test_validate_takes_the_library_list_from_the_env_file(tree, line, message):
+    """A library entry naming a member, and both lists empty, refuse without a name."""
+    env_file = tree / "zoslib.env"
+    env_file.write_text(line + "\n", encoding="utf-8")
+    r = _zos_validate(tree, AIRGAP_ENV=str(env_file), ZOS_READ_DATASET_ALLOWLIST=None)
+    assert r.returncode != 0 and message in r.stderr
+    assert "ZQ1" not in r.stderr + r.stdout
+
+
+def _zos_literal_message(key: str) -> str:
+    return (f"{key} in {{}} must be written once, on one line, as one literal that sh keeps unchanged "
+            f"(single-quoted when it contains \"$\": sh turns A$#B into A0B), for example {key}='A$#B'")
+
+
+def _refuses_zos_line(tree, key, text):
+    """Validate with reads off refuses the env file before any tool runs and shows no name."""
+    env_file = tree / "zosliteral.env"
+    env_file.write_text(text, encoding="utf-8")
+    helm_log = tree / "helm.log"
+    r = _zos_validate(tree, AIRGAP_ENV=str(env_file), ZOS_READ_ENABLED="false", HELM_LOG=str(helm_log),
+                      **{key: None})
+    assert r.returncode != 0
+    assert f"FAIL: {_zos_literal_message(key).format(env_file)}" in r.stderr
+    assert "TEAM" not in r.stderr + r.stdout and not helm_log.exists()
+
+
+# Each form below is one sh changes while sourcing (TEAM.A$#B.LIB becomes TEAM.A0B.LIB, or the
+# quote and the "#" stay in the name); validate refuses it with the same fixed message.
+@pytest.mark.parametrize(("key", "text"), [
+    ("ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_DATASET_ALLOWLIST=TEAM.A$#B.SEQ\n"),
+    ("ZOS_READ_LIBRARY_ALLOWLIST", 'ZOS_READ_LIBRARY_ALLOWLIST="SITE.LIB,\nTEAM.A$#B.LIB"\n'),
+    ("ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST=SITE.LIB,TEAM.A\\\n$#B.LIB\n"),
+    ("ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_JES_JOBNAME_PREFIXES='TEAM'\\\n$#B\n"),
+    ("ZOS_READ_JES_OWNER_PREFIXES", "ZOS_READ_JES_OWNER_PREFIXES='TEAM'#$#\n"),
+], ids=["unquoted-dollar", "double-quoted-two-lines", "backslash-continuation", "quote-then-continuation",
+        "hash-glued-to-quote"])
+def test_validate_refuses_a_zos_name_list_that_sourcing_changes(tree, key, text):
+    _refuses_zos_line(tree, key, text)
+
+
+@pytest.mark.parametrize("text", [
+    "eval 'ZOS_READ_LIBRARY_ALLOWLIST=TEAM.A$#B.LIB'\n",
+    "read -r ZOS_READ_LIBRARY_ALLOWLIST <<E\nTEAM.A$#B.LIB\nE\n",
+    ". {other}\n",
+    ': "${ZOS_READ_LIBRARY_ALLOWLIST:=TEAM.A$#B.LIB}"\n',
+], ids=["eval", "read", "sourced-file", "default-expansion"])
+def test_validate_refuses_a_zos_name_list_set_without_its_own_assignment_line(tree, text):
+    """A value the file sets by shell code has no literal to compare with, so it is refused."""
+    other = tree / "other.env"
+    other.write_text("ZOS_READ_LIBRARY_ALLOWLIST=TEAM.A$#B.LIB\n", encoding="utf-8")
+    _refuses_zos_line(tree, "ZOS_READ_LIBRARY_ALLOWLIST", text.replace("{other}", str(other)))
+
+
+def test_validate_refuses_a_single_quoted_zos_name_list_over_two_lines(tree):
+    """sh keeps it unchanged, but the rule is one literal on one line."""
+    _refuses_zos_line(tree, "ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST='SITE.LIB,\nTEAM.A$#B.LIB'\n")
+
+
+def test_zos_name_lists_from_the_env_file_reach_the_bridge_policy_byte_for_byte(tree, monkeypatch):
+    """Names written as one literal sh keeps unchanged (single-quoted with $ # @, $ and $#) pass
+    validate, which sources the file, maps it and renders the chart; after kubelet's $$ collapse the bridge's own env loader holds exactly what the
+    operator wrote, and its policy admits a member of each library."""
+    import yaml
+
+    from mainframe_rag.mcp import bridge
+    from mainframe_rag.mcp.__main__ import _config_from_env
+
+    libraries = ["A$B.LIB", "C#D.LIB", "E@F.LIB", "G$$H.LIB", "J$#K.LIB"]
+    env_file = tree / "zoslib.env"
+    # Each line is one literal sh keeps unchanged: export with leading blanks and a comment after a
+    # blank, a double-quoted value without "$", an unquoted one, and a CRLF line end.
+    env_file.write_text(f"  export ZOS_READ_LIBRARY_ALLOWLIST='{','.join(libraries)}'  # PROCLIBs $x\n"
+                        'ZOS_READ_DATASET_ALLOWLIST="Q#@.SEQ"\n'
+                        "ZOS_READ_JES_JOBNAME_PREFIXES=P#@\nZOS_READ_JES_OWNER_PREFIXES='O@$$'\r\n",
+                        encoding="utf-8")
+    rendered = tree / "rendered.yaml"
+    real_helm = shutil.which("helm")
+    # The pinned Helm, keeping a copy of what validate renders into its --output-dir.
+    write_stub(tree / "bin" / "helm", f"""#!/bin/sh
+if [ "$1" = template ]; then
+    "{real_helm}" "$@"; rc=$?; out=""; prev=""
+    for a in "$@"; do [ "$prev" = --output-dir ] && out=$a; prev=$a; done
+    [ -z "$out" ] || cat "$out"/*/templates/*.yaml >> "{rendered}"
+    exit $rc
+fi
+case "$1" in lint|version) exec "{real_helm}" "$@" ;; upgrade) exit 0 ;; *) exit 2 ;; esac
+""")
+    r = _zos_validate(tree, AIRGAP_ENV=str(env_file), ZOS_READ_DATASET_ALLOWLIST=None)
+    assert r.returncode == 0, r.stderr
+    deps = [d for d in yaml.safe_load_all(rendered.read_text()) if isinstance(d, dict)
+            and d.get("kind") == "Deployment" and d["metadata"]["name"] == "rag-mcp-ftp"]
+    assert deps and all(d == deps[0] for d in deps)
+    bridge_dep = deps[0]
+    env = {e["name"]: e["value"] for e in bridge_dep["spec"]["template"]["spec"]["containers"][0]["env"]
+           if "value" in e}
+    for key in [k for k in os.environ if k.startswith("MCP_")]:
+        monkeypatch.delenv(key)
+    for name in ("MCP_DATASET_ALLOWLIST", "MCP_LIBRARY_ALLOWLIST", "MCP_JES_JOBNAME_PREFIXES",
+                 "MCP_JES_OWNER_PREFIXES"):
+        monkeypatch.setenv(name, re.sub(r"\$\$", "$", env[name]))  # kubelet: $$ is one $
+    cfg = _config_from_env()
+    assert cfg.library_allowlist == tuple(libraries) and cfg.dataset_allowlist == ("Q#@.SEQ",)
+    assert cfg.jes_jobname_prefixes == ("P#@",) and cfg.jes_owner_prefixes == ("O@$$",)
+    for library in libraries:
+        assert bridge._check_dataset_policy(cfg, f"{library}(M1)") == (library, "M1")
 
 
 def test_validate_says_the_platform_scrape_is_off_with_reads_and_metrics(tree):
@@ -3181,12 +3313,10 @@ _TOOLS_START_UP = ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 25
 
 
 @pytest.mark.parametrize("env", [
-    {"REQUEST_DEADLINE_S": "240"}, {"REQUEST_DEADLINE_S": "252"}, {"REQUEST_DEADLINE_S": "120"},
-    {"REQUEST_DEADLINE_S": "0"},
-    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": ""},
-    {"REQUEST_DEADLINE_S": "252", "TOOL_RESEARCH_TOOLS": "manuals_search"},
-    {"REQUEST_DEADLINE_S": "240", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"},
-    {"REQUEST_DEADLINE_S": "0", "TOOL_RESEARCH_TOOLS": "manuals_search", "RERANK_ENABLED": "true"},
+    # The 252 boundary and a zero deadline through validate.sh; the refusal table per tool
+    # list, rerank and timeouts is test_map_values.py's.
+    pytest.param({"REQUEST_DEADLINE_S": "252"}, id="env1"),
+    pytest.param({"REQUEST_DEADLINE_S": "0"}, id="env3"),
 ])
 def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree, env):
     """ADR-0017 D2, D6: with the mode on the agent refuses to start unless its stage budget
@@ -3201,16 +3331,13 @@ def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree
 
 
 @pytest.mark.parametrize(("env", "tools"), [
-    ({}, "dataset_read"), ({"REQUEST_DEADLINE_S": "268"}, "dataset_read"),
-    ({"REQUEST_DEADLINE_S": "299"}, "dataset_read"), ({"REQUEST_DEADLINE_S": "267"}, "dataset_read"),
-    ({"REQUEST_DEADLINE_S": "253"}, "dataset_read"),
-    ({"REQUEST_DEADLINE_S": "253", "TOOL_RESEARCH_TOOLS": ""}, "none"),
-    # The manuals search starts at the same deadlines, alone or beside the read.
-    ({"TOOL_RESEARCH_TOOLS": "manuals_search"}, "manuals_search"),
-    ({"TOOL_RESEARCH_TOOLS": "manuals_search", "REQUEST_DEADLINE_S": "253"}, "manuals_search"),
-    ({"TOOL_RESEARCH_TOOLS": "manuals_search", "REQUEST_DEADLINE_S": "299", "RERANK_ENABLED": "true"},
-     "manuals_search"),
-    ({"TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"}, "dataset_read,manuals_search"),
+    # The chart's default deadline.
+    pytest.param({}, "dataset_read", id="env0-dataset_read"),
+    # The 253 boundary; other deadlines and tool lists are test_map_values.py's start-up table.
+    pytest.param({"REQUEST_DEADLINE_S": "253"}, "dataset_read", id="env4-dataset_read"),
+    # Both tools listed: validate's summary line names them.
+    pytest.param({"TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"}, "dataset_read,manuals_search",
+                 id="env9-dataset_read,manuals_search"),
 ])
 def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env, tools):
     r = _zos_validate(tree, **{**_TOOLS_ON, **env})
@@ -3219,11 +3346,10 @@ def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env, to
 
 
 @pytest.mark.parametrize(("env", "needed", "stage", "overrun"), [
-    ({"REQUEST_DEADLINE_S": "120"}, 120, 30, 90),
-    ({"REQUEST_DEADLINE_S": "0"}, 120, 30, 90),
-    ({"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "150"}, 210, 120, 90),
-    ({"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "210"}, 210, 120, 90),
-    ({"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "215", "RERANK_ENABLED": "true"}, 215, 120, 95),
+    # The default sums, and the rerank sums; other deadlines are test_map_values.py's table.
+    pytest.param({"REQUEST_DEADLINE_S": "120"}, 120, 30, 90, id="env0-120-30-90"),
+    pytest.param({"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "215", "RERANK_ENABLED": "true"},
+                 215, 120, 95, id="env4-215-120-95"),
 ])
 def test_validate_refuses_a_research_stage_budget_the_agent_would_not_start_with(tree, env, needed, stage, overrun):
     """ADR-0013 D4: with research mode on the agent refuses to start unless its stage budget
@@ -3239,11 +3365,9 @@ def test_validate_refuses_a_research_stage_budget_the_agent_would_not_start_with
 
 
 @pytest.mark.parametrize("env", [
-    {}, {"REQUEST_DEADLINE_S": "121"}, {"RESEARCH_STAGE_BUDGET_S": "120"},
-    {"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "211"},
-    {"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "216", "RERANK_ENABLED": "true"},
-    # Off, the agent starts whatever the numbers are, and so does validate.
-    {"RESEARCH_MODE_ENABLED": "false", "RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "100"},
+    # The default budget at the default deadline, through validate.sh; the other sums and
+    # mode off are test_map_values.py's research start-up table.
+    {},
 ])
 def test_validate_accepts_a_research_stage_budget_the_agent_starts_with(tree, env):
     r = _run(tree, {"RESEARCH_MODE_ENABLED": "true", **env})

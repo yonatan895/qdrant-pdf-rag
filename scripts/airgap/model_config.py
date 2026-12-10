@@ -25,15 +25,15 @@ except ModuleNotFoundError:
     import tunables  # type: ignore[no-redef]
 
 REASONING_INTEGER_FIELDS = {
-    "LLM_MAX_MODEL_LEN": ("maxModelLen", 512, 262144),
-    "LLM_RESERVED_OUTPUT_TOKENS": ("reservedOutputTokens", 128, 16384),
-    "LLM_THINKING_RESERVE_TOKENS_SIMPLE": ("thinkingReserveTokensSimple", 0, 16384),
-    "LLM_THINKING_RESERVE_TOKENS_COMPLEX": ("thinkingReserveTokensComplex", 0, 16384),
+    "LLM_MAX_MODEL_LEN": ("maxModelLen", 512, 1048576),
+    "LLM_RESERVED_OUTPUT_TOKENS": ("reservedOutputTokens", 128, 65536),
+    "LLM_THINKING_RESERVE_TOKENS_SIMPLE": ("thinkingReserveTokensSimple", 0, 65536),
+    "LLM_THINKING_RESERVE_TOKENS_COMPLEX": ("thinkingReserveTokensComplex", 0, 65536),
     # Chat history caps: prior turns kept, characters kept per prior turn.
-    "CHAT_MAX_TURNS": ("chatMaxTurns", 1, 50),
-    "CHAT_MAX_PRIOR_TURN_CHARS": ("chatMaxPriorTurnChars", 200, 5000),
+    "CHAT_MAX_TURNS": ("chatMaxTurns", 1, 200),
+    "CHAT_MAX_PRIOR_TURN_CHARS": ("chatMaxPriorTurnChars", 200, 200000),
     # Retrieval depth: hits per answer, chunks kept per manual.
-    "ANSWER_HIT_LIMIT": ("answerHitLimit", 1, 32),
+    "ANSWER_HIT_LIMIT": ("answerHitLimit", 1, 100),
     "RETRIEVE_MAX_CHUNKS_PER_DOC": ("retrieveMaxChunksPerDoc", 1, 10),
     # Tokens priced per pasted image, then pasted-image limits (only the agent
     # hop reads them): config.Settings bounds.
@@ -862,6 +862,20 @@ def zos_dataset_allowlist(key: str, raw: str) -> list[str]:
     return names
 
 
+def zos_library_allowlist(key: str, raw: str) -> list[str]:
+    """Exact library (partitioned dataset) names, no member, canonical upper case, first
+    spelling kept once. The bridge's parse_library_allowlist rule (ADR-0012 D2 as amended)."""
+    message = (f"{key} must hold exact library names, comma-separated (no member, wildcard, quote, "
+               "relative generation or blank inside a name); names are not shown")
+    try:
+        names = zos_dataset_allowlist(key, raw)
+    except ValueError:
+        raise ValueError(message) from None
+    if any("(" in name for name in names):
+        raise ValueError(message)
+    return names
+
+
 def zos_jes_prefixes(key: str, raw: str) -> list[str]:
     """Exact JES jobname or owner prefixes (the bridge's parse_jes_prefixes rule)."""
     prefixes: list[str] = []
@@ -906,6 +920,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         raise ValueError("ZOS_READ_APPROVED_ROLES must be a comma-separated list of role names")
     approved = list(dict.fromkeys(raw_roles.split(","))) if raw_roles else []
     allowlist = zos_dataset_allowlist("ZOS_READ_DATASET_ALLOWLIST", values.get("ZOS_READ_DATASET_ALLOWLIST", ""))
+    libraries = zos_library_allowlist("ZOS_READ_LIBRARY_ALLOWLIST", values.get("ZOS_READ_LIBRARY_ALLOWLIST", ""))
     tools_message = ("ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read "
                      "(ADR-0012 D7); uss_read and any other tool stay unapproved")
     raw_tools = values.get("ZOS_READ_ENABLED_TOOLS", "")
@@ -994,8 +1009,9 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if not mode:
         raise ValueError(mode_message)
     ca_file = values.get("ZOS_FTP_CA_FILE", "")
+    # Either list admits reads; with both empty the existing message names the member list.
     required: dict[str, object] = {
-        "ZOS_READ_SECRET": secret, "ZOS_READ_DATASET_ALLOWLIST": allowlist, "ZOS_FTP_HOST": host,
+        "ZOS_READ_SECRET": secret, "ZOS_READ_DATASET_ALLOWLIST": allowlist or libraries, "ZOS_FTP_HOST": host,
         "ZOS_FTP_HOST_IP": host_ip, "ZOS_FTP_PASSIVE_PORTS": passive,
     }
     if mode == "ftps":
@@ -1028,6 +1044,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         "pipeSecret": {"secretName": pipe_secret},
         "approvedRoles": approved,
         "datasetAllowlist": allowlist,
+        "libraryAllowlist": libraries,
         "enabledTools": tools,
         "jesJobnamePrefixes": job_prefixes,
         "jesOwnerPrefixes": owner_prefixes,

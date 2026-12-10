@@ -9,6 +9,7 @@ here, preserve the "filters in prefetch" contract. architecture.md 4.5.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 import unicodedata
@@ -18,12 +19,13 @@ from typing import TYPE_CHECKING, Any
 
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 from qdrant_client import models
 
 if TYPE_CHECKING:
     from mainframe_rag.config import Settings
 
+from mainframe_rag.logs import error_type, json_log
 from mainframe_rag.ports import (
     AsyncQdrantReader,
     AsyncReaderAdapter,
@@ -39,6 +41,12 @@ from mainframe_rag.retrieve.filters import (
     parse_query,
     query_kind,
 )
+from mainframe_rag.retrieve.hebrew import parse_prefixes, sparse_variant_text
+from mainframe_rag.retrieve.name_phrase import (
+    dataset_names,
+    phrase_filter,
+    phrase_slots,
+)
 from mainframe_rag.retrieve.rewrite import expand_query, should_rewrite
 from mainframe_rag.retrieve.screen import screen_query
 from mainframe_rag.retrieve.split import split_query
@@ -47,12 +55,15 @@ from mainframe_rag.tracing import bind_module_tracer, start_as_current_span
 # Proxy tracer: no-op until a real provider is installed (issue #83 — the
 # agent's lifespan installs one when OTEL_EXPORTER_OTLP_ENDPOINT is set).
 tracer = trace.get_tracer("mainframe-rag.retrieve")
+log = logging.getLogger("retrieve")
 bind_module_tracer(__name__, "tracer", "mainframe-rag.retrieve")
 
 PREFETCH_LIMIT = 40
 RRF_K = 60  # equals Settings.rrf_k (#860); also the default k of the split merges
 RRF_WEIGHTS_IDENTIFIER = (1.0, 3.0)  # (dense, bm25): identifiers favor exact terms
 RRF_WEIGHTS_NL = (1.0, 1.0)
+# Ranked candidates one exact identifier lookup reads; the one headed by the identifier leads.
+IDENTIFIER_LOOKUP_WINDOW = 8
 
 # Second-level fusion across split retrieval paths (issue #214): comparative
 # peers merge by distinct document per side (interleave_split_hits, #825);
@@ -80,6 +91,17 @@ RETRIEVE_PAYLOAD_FIELDS: tuple[str, ...] = (
     "page_start",
     "page_end",
 )
+# The stored header fields the currency line reads (docs/agent.md, "The currency line"). They
+# are asked for only with ANSWER_CURRENCY_LINE_ENABLED, so without it every Qdrant request is
+# unchanged; a hit carries them privately (never in a response, a frame or the prompt).
+CURRENCY_PAYLOAD_FIELDS: tuple[str, ...] = ("header_version", "header_owner", "header_status")
+
+
+def retrieve_payload_fields(settings: Settings | None) -> tuple[str, ...]:
+    """The payload a retrieval asks for: the fixed fields, and the currency fields when on."""
+    if settings is not None and settings.answer_currency_line_enabled:
+        return (*RETRIEVE_PAYLOAD_FIELDS, *CURRENCY_PAYLOAD_FIELDS)
+    return RETRIEVE_PAYLOAD_FIELDS
 
 
 # Stored title / heading_path / page_label are untrusted PDF metadata (/Title,
@@ -210,6 +232,17 @@ class SearchHit(BaseModel):
     # projected (legacy point or a hit built outside _to_hit).
     page_start: int | None = None
     page_end: int | None = None
+    # The chunk's stored currency header fields (CURRENCY_PAYLOAD_FIELDS), when its payload held
+    # them. Private: never dumped, so no response, frame or schema changes.
+    _header: tuple[tuple[str, str], ...] = PrivateAttr(default=())
+
+    def stored_header(self) -> dict[str, str]:
+        return dict(self._header)
+
+    def with_header_of(self, other: SearchHit) -> SearchHit:
+        """This hit carrying the other hit's stored header fields (one rebuilt from a dump)."""
+        self._header = other._header
+        return self
 
 
 def _payload_page(raw: object) -> int | None:
@@ -273,7 +306,7 @@ def hit_from_payload(chunk_id: str, payload: dict[str, Any], score: float) -> Se
     if page_start is None or page_end is None or page_end < page_start:
         # Legacy point (no page_end) or malformed span: single page.
         page_end = page_start
-    return SearchHit(
+    hit = SearchHit(
         chunk_id=chunk_id,
         score=score,
         cite=format_citation(doc_id, title, heading, page_label, page_start, page_end),
@@ -290,6 +323,9 @@ def hit_from_payload(chunk_id: str, payload: dict[str, Any], score: float) -> Se
         page_start=page_start,
         page_end=page_end,
     )
+    hit._header = tuple(
+        (key, value) for key in CURRENCY_PAYLOAD_FIELDS if isinstance(value := payload.get(key), str))
+    return hit
 
 
 def entry_headed(text: str, ids: Sequence[str]) -> bool:
@@ -583,6 +619,33 @@ def diversify_hits(
     return selected
 
 
+def _phrase_candidates(
+    named: list[SearchHit],
+    ordinary: list[SearchHit],
+    limit: int,
+    max_per_page: int,
+    max_per_doc: int,
+) -> list[SearchHit]:
+    """The dotted-name rule's candidate order (docs/retrieval.md section 7c): the phrase
+    pool's hits first, in their own order, at most phrase_slots(limit) of them and within
+    both diversification caps on their own (no backfill), then the ordinary hits without
+    those. diversify_hits then runs over the whole list as it does over the ordinary one,
+    so the ordinary fill counts the phrase hits' pages and documents."""
+    head: list[SearchHit] = []
+    pages: dict[tuple[str, str], int] = {}
+    docs: dict[str, int] = {}
+    for hit in named:
+        if len(head) >= phrase_slots(limit):
+            break
+        page, doc = _page_key(hit), hit.doc_id
+        if pages.get(page, 0) < max_per_page and docs.get(doc, 0) < max_per_doc:
+            pages[page] = pages.get(page, 0) + 1
+            docs[doc] = docs.get(doc, 0) + 1
+            head.append(hit)
+    taken = {hit.chunk_id for hit in head}
+    return head + [hit for hit in ordinary if hit.chunk_id not in taken]
+
+
 _memoized_reranker: tuple[tuple[object, ...], Reranker | None] | None = None
 
 
@@ -661,6 +724,26 @@ def _effective_query(settings: Settings | None, query: str) -> str:
     if settings and settings.acronym_expansion_enabled and should_rewrite(query):
         return expand_query(query)
     return query
+
+
+def sparse_query_text(settings: Settings | None, text: str) -> str:
+    """The text one retrieval leg hands the BM25 query encoder: the leg's text, plus its
+    Hebrew prefix variants when that key is on (retrieve/hebrew.py). The dense leg, the
+    filters and the rerank text keep the leg's own text. No model call."""
+    if settings is None or not settings.query_hebrew_prefix_variants_enabled:
+        return text
+    return sparse_variant_text(
+        text, parse_prefixes(settings.query_hebrew_prefixes), settings.query_hebrew_variant_max_terms
+    )
+
+
+def name_phrase_filter(settings: Settings | None, query: str) -> models.Filter | None:
+    """The dotted-name phrase filter of the operator's question when that key is on and the
+    question names a data set (retrieve/name_phrase.py), each name also with every prefix of
+    QUERY_HEBREW_PREFIXES glued on (whether or not the Hebrew variants are on); else None."""
+    if settings is None or not settings.retrieve_name_phrase_enabled:
+        return None
+    return phrase_filter(dataset_names(query), parse_prefixes(settings.query_hebrew_prefixes))
 
 
 def _split_paths_for(settings: Settings | None, query: str) -> tuple[list[str], str]:
@@ -754,6 +837,7 @@ def _build_prefetch_requests(
     flt: models.Filter | None,
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
+    payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
 ) -> tuple[models.QueryRequest, models.QueryRequest]:
     dense_req = models.QueryRequest(
         query=dense_vec,
@@ -761,14 +845,14 @@ def _build_prefetch_requests(
         limit=prefetch_limit,
         filter=flt,
         params=dense_params,
-        with_payload=list(RETRIEVE_PAYLOAD_FIELDS),
+        with_payload=list(payload_fields),
     )
     sparse_req = models.QueryRequest(
         query=models.SparseVector(indices=sparse_idx, values=sparse_val),
         using="bm25",
         limit=prefetch_limit,
         filter=flt,
-        with_payload=list(RETRIEVE_PAYLOAD_FIELDS),
+        with_payload=list(payload_fields),
     )
     return dense_req, sparse_req
 
@@ -938,16 +1022,17 @@ async def _prefetch_one_leg(
     fallback_flt: models.Filter | None,
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
+    payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
 ) -> tuple[list[models.ScoredPoint], list[models.ScoredPoint], bool]:
     dense_req, sparse_req = _build_prefetch_requests(
-        dense_vec, sparse_idx, sparse_val, flt, prefetch_limit, dense_params
+        dense_vec, sparse_idx, sparse_val, flt, prefetch_limit, dense_params, payload_fields
     )
     responses = await client.query_batch_points(collection, requests=[dense_req, sparse_req])
     dense_points, sparse_points = responses[0].points, responses[1].points
     retried = _needs_filter_fallback(dense_points, sparse_points, flt, fallback_flt)
     if retried:
         dense_req, sparse_req = _build_prefetch_requests(
-            dense_vec, sparse_idx, sparse_val, fallback_flt, prefetch_limit, dense_params
+            dense_vec, sparse_idx, sparse_val, fallback_flt, prefetch_limit, dense_params, payload_fields
         )
         responses = await client.query_batch_points(
             collection, requests=[dense_req, sparse_req]
@@ -964,6 +1049,7 @@ async def _prefetch_leg_points(
     fallback_flt: models.Filter | None,
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
+    payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
 ) -> list[tuple[list[models.ScoredPoint], list[models.ScoredPoint], bool]]:
     """The production prefetch, one owner for search and pool capture: per
     leg, one batched dense + BM25 query under the ORIGINAL filter (splitting
@@ -988,6 +1074,7 @@ async def _prefetch_leg_points(
                 fallback_flt,
                 prefetch_limit,
                 dense_params,
+                payload_fields,
             )
         ]
     return await _gather_fail_fast(
@@ -1002,10 +1089,49 @@ async def _prefetch_leg_points(
                 fallback_flt,
                 prefetch_limit,
                 dense_params,
+                payload_fields,
             )
             for dense_vec, sparse_idx, sparse_val in leg_vecs
         )
     )
+
+
+async def _phrase_prefetch(
+    client: AsyncQdrantReader,
+    collection: str,
+    leg_vecs: list[tuple[list[float], list[int], list[float]]],
+    flt: models.Filter | None,
+    phrase_flt: models.Filter,
+    prefetch_limit: int,
+    dense_params: models.SearchParams | None = None,
+    timeout_s: float | None = None,
+    payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
+) -> list[tuple[list[models.ScoredPoint], list[models.ScoredPoint]]] | None:
+    """The dotted-name key's own prefetch: per leg, one batched dense + BM25 query under the
+    query's filter AND the name phrase (docs/retrieval.md section 7c). None when the server
+    errors, refuses it (a generation without the phrase index, say) or takes longer than
+    `timeout_s` (RETRIEVE_NAME_PHRASE_TIMEOUT_MS): the search then runs as with the key off,
+    and a text-free warning names only the error type. Tried once per search, never
+    retried. It asks for the same payload as the ordinary request: a phrase hit replaces the
+    ordinary copy of its chunk, so it must carry what that copy would (the currency fields)."""
+    named = phrase_flt if flt is None else models.Filter(must=[flt, phrase_flt])
+
+    async def one_leg(
+        dense_vec: list[float], sparse_idx: list[int], sparse_val: list[float]
+    ) -> tuple[list[models.ScoredPoint], list[models.ScoredPoint]]:
+        dense_req, sparse_req = _build_prefetch_requests(
+            dense_vec, sparse_idx, sparse_val, named, prefetch_limit, dense_params, payload_fields
+        )
+        responses = await client.query_batch_points(collection, requests=[dense_req, sparse_req])
+        return responses[0].points, responses[1].points
+
+    try:
+        return await asyncio.wait_for(
+            _gather_fail_fast(*(one_leg(*leg) for leg in leg_vecs)), timeout_s
+        )
+    except Exception as exc:  # noqa: BLE001 - any failure falls back to the ordinary search
+        log.warning(json_log("retrieve", "name_phrase_fallback", error=error_type(exc)))
+        return None
 
 
 async def async_search(
@@ -1026,6 +1152,7 @@ async def async_search(
     When reranking is enabled, fused candidates (top-50) are scored by the cross-encoder."""
     identifiers = parse_query(query)
     flt, fallback_flt = _query_filters(identifiers, product, version)
+    phrase_flt = name_phrase_filter(settings, query)
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
         settings, reranker, query, identifiers.has_identifiers
@@ -1066,7 +1193,9 @@ async def async_search(
                 asyncio.to_thread(embedder.dense_query, list(eff_legs))
             )
             sparse_task = asyncio.create_task(
-                asyncio.to_thread(embedder.sparse_query, list(eff_legs))
+                asyncio.to_thread(
+                    embedder.sparse_query, [sparse_query_text(settings, leg) for leg in eff_legs]
+                )
             )
             try:
                 dense_vecs, sparse_vecs = await asyncio.gather(dense_task, sparse_task)
@@ -1101,7 +1230,7 @@ async def async_search(
             },
         ):
             t0 = time.monotonic()
-            prefetched = await _prefetch_leg_points(
+            ordinary = _prefetch_leg_points(
                 client,
                 collection,
                 leg_vecs,
@@ -1109,7 +1238,27 @@ async def async_search(
                 fallback_flt,
                 prefetch_limit,
                 _dense_search_params(settings),
+                retrieve_payload_fields(settings),
             )
+            phrase_prefetched = None
+            if phrase_flt is None:
+                prefetched = await ordinary
+            else:
+                phrase_task = asyncio.create_task(
+                    _phrase_prefetch(
+                        client, collection, leg_vecs, flt, phrase_flt, prefetch_limit,
+                        _dense_search_params(settings),
+                        settings.retrieve_name_phrase_timeout_ms / 1000 if settings else None,
+                        retrieve_payload_fields(settings),
+                    )
+                )
+                try:
+                    prefetched = await ordinary
+                except BaseException:
+                    phrase_task.cancel()
+                    await asyncio.gather(phrase_task, return_exceptions=True)
+                    raise
+                phrase_prefetched = await phrase_task
             leg_dense_points = [dense for dense, _, _ in prefetched]
             leg_sparse_points = [sparse for _, sparse, _ in prefetched]
             filter_fallback = any(retried for _, _, retried in prefetched)
@@ -1134,65 +1283,89 @@ async def async_search(
             else [parse_query(sub).message_ids for sub in sub_queries]
         )
 
-        if rerank_active and active_reranker is not None:
-            from mainframe_rag.retrieve.rerank import rerank_candidates
+        async def _ranked(
+            leg_dense_points: list[list[models.ScoredPoint]],
+            leg_sparse_points: list[list[models.ScoredPoint]],
+        ) -> list[SearchHit]:
+            """One prefetched pool fused and reranked when active (not yet diversified)."""
+            if rerank_active and active_reranker is not None:
+                from mainframe_rag.retrieve.rerank import rerank_candidates
 
-            rrf_limit = settings.rerank_candidates if settings else 50
-            fused_lists = [
-                _fuse_with_span(dp, sp, w, k, rrf_limit, type_boosts=boosts, entry_ids=eids)
-                for (dp, sp), w, eids in zip(
-                    zip(leg_dense_points, leg_sparse_points, strict=True),
-                    leg_weights,
-                    leg_entry_ids,
-                    strict=True,
-                )
-            ]
-            if split_mode == "single":
-                fused = fused_lists[0]
-            elif split_mode == "comparative":
-                fused = interleave_split_hits(fused_lists, k, rrf_limit)
+                rrf_limit = settings.rerank_candidates if settings else 50
+                fused_lists = [
+                    _fuse_with_span(dp, sp, w, k, rrf_limit, type_boosts=boosts, entry_ids=eids)
+                    for (dp, sp), w, eids in zip(
+                        zip(leg_dense_points, leg_sparse_points, strict=True),
+                        leg_weights,
+                        leg_entry_ids,
+                        strict=True,
+                    )
+                ]
+                if split_mode == "single":
+                    fused = fused_lists[0]
+                elif split_mode == "comparative":
+                    fused = interleave_split_hits(fused_lists, k, rrf_limit)
+                else:
+                    fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, rrf_limit)
+                t_rr = time.monotonic()
+                # Cross-encoder scoring is sync HTTP (batches of settings.rerank_batch_size);
+                # offload like the embed leg above (review S1).
+                with start_as_current_span(
+                    tracer,
+                    "retrieve.rerank",
+                    kind=SpanKind.CLIENT,
+                    attributes={"rag.candidates": len(fused)},
+                ) as rr_span:
+                    fusion_alpha = settings.rerank_fusion_alpha if settings else 1.0
+                    reranked = await asyncio.to_thread(
+                        rerank_candidates, query, fused, active_reranker, alpha=fusion_alpha
+                    )
+                    rr_span.set_attributes(
+                        {
+                            "rag.rerank_scores": ",".join(f"{h.score:.3f}" for h in reranked[:5]),
+                            "rag.rerank_alpha": fusion_alpha,
+                        }
+                    )
+                timings["rerank_ms"] = timings.get("rerank_ms", 0) + int((time.monotonic() - t_rr) * 1000)
+                fused = reranked
             else:
-                fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, rrf_limit)
-            t_rr = time.monotonic()
-            # Cross-encoder scoring is sync HTTP (batches of settings.rerank_batch_size);
-            # offload like the embed leg above (review S1).
-            with start_as_current_span(
-                tracer,
-                "retrieve.rerank",
-                kind=SpanKind.CLIENT,
-                attributes={"rag.candidates": len(fused)},
-            ) as rr_span:
-                fusion_alpha = settings.rerank_fusion_alpha if settings else 1.0
-                reranked = await asyncio.to_thread(
-                    rerank_candidates, query, fused, active_reranker, alpha=fusion_alpha
-                )
-                rr_span.set_attributes(
-                    {
-                        "rag.rerank_scores": ",".join(f"{h.score:.3f}" for h in reranked[:5]),
-                        "rag.rerank_alpha": fusion_alpha,
-                    }
-                )
-            timings["rerank_ms"] = int((time.monotonic() - t_rr) * 1000)
-            fused = reranked
-        else:
-            fuse_limit = max(limit * 3, 24)
-            fused_lists = [
-                _fuse_with_span(dp, sp, w, k, fuse_limit, type_boosts=boosts, entry_ids=eids)
-                for (dp, sp), w, eids in zip(
-                    zip(leg_dense_points, leg_sparse_points, strict=True),
-                    leg_weights,
-                    leg_entry_ids,
-                    strict=True,
-                )
-            ]
-            if split_mode == "single":
-                fused = fused_lists[0]
-            elif split_mode == "comparative":
-                fused = interleave_split_hits(fused_lists, k, fuse_limit)
-            else:
-                fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, fuse_limit)
+                fuse_limit = max(limit * 3, 24)
+                fused_lists = [
+                    _fuse_with_span(dp, sp, w, k, fuse_limit, type_boosts=boosts, entry_ids=eids)
+                    for (dp, sp), w, eids in zip(
+                        zip(leg_dense_points, leg_sparse_points, strict=True),
+                        leg_weights,
+                        leg_entry_ids,
+                        strict=True,
+                    )
+                ]
+                if split_mode == "single":
+                    fused = fused_lists[0]
+                elif split_mode == "comparative":
+                    fused = interleave_split_hits(fused_lists, k, fuse_limit)
+                else:
+                    fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, fuse_limit)
+            return fused
 
+        # The dotted-name rule (section 7c): phrase hits first, at most half of the result,
+        # then the ordinary hits, all under the same diversification caps; the ordinary pool
+        # alone when the key is off, the question names no data set, no chunk holds the
+        # name, or the phrase request failed.
+        named_hits: list[SearchHit] = []
+        if phrase_prefetched and any(dense or sparse for dense, sparse in phrase_prefetched):
+            named_hits = await _ranked(
+                [dense for dense, _ in phrase_prefetched],
+                [sparse for _, sparse in phrase_prefetched],
+            )
+        fused = await _ranked(leg_dense_points, leg_sparse_points)
+        if named_hits:
+            fused = _phrase_candidates(named_hits, fused, limit, max_per_page, max_per_doc)
         hits = _diversify_with_span(fused, limit, max_per_page, max_per_doc)
+        if phrase_flt is not None:
+            span.set_attribute(
+                "rag.name_phrase",
+                "error" if phrase_prefetched is None else ("hits" if named_hits else "none"),
+            )
         span.set_attributes(
             {
                 "rag.query_kind": query_kind(identifiers),
@@ -1202,3 +1375,51 @@ async def async_search(
         )
 
     return hits, query_kind(identifiers), timings
+
+
+async def identifier_lookup(
+    client: AsyncQdrantReader,
+    embedder: Embedder,
+    collection: str,
+    identifiers: QueryIdentifiers,
+    text: str,
+    *,
+    product: str | None = None,
+    version: str | None = None,
+    limit: int = IDENTIFIER_LOOKUP_WINDOW,
+    payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
+) -> list[SearchHit]:
+    """One exact lookup of one identifier (docs/retrieval.md section 3c); no model call.
+
+    The filter is `build_filter` of `identifiers` (one family, one identifier) and the
+    caller's scope, with no relaxed retry: an empty result means the collection holds no chunk
+    carrying the identifier in that scope, and every hit carries it. Ranked by the BM25 leg of
+    `text` (the identifier as written); a chunk whose text spells the identifier another way
+    (`S0C4` for `0C4`) is out of that leg's reach, so an empty ranked read is followed by one
+    filtered read with no vector. Chunks with a line headed by `text` come first."""
+    flt = build_filter(identifiers, product=product, version=version)
+    if flt is None or not identifiers.has_identifiers:
+        return []
+    with start_as_current_span(
+        tracer, "retrieve.identifier_lookup", kind=SpanKind.CLIENT, attributes={"rag.limit": limit},
+    ) as span:
+        (sparse_idx, sparse_val), = await asyncio.to_thread(embedder.sparse_query, [text])
+        hits: list[SearchHit] = []
+        if sparse_idx:
+            response = await client.query_points(
+                collection,
+                query=models.SparseVector(indices=list(sparse_idx), values=list(sparse_val)),
+                using="bm25",
+                limit=limit,
+                query_filter=flt,
+                with_payload=list(payload_fields),
+            )
+            hits = [_to_hit(point, point.score) for point in response.points]
+        if not hits:
+            records, _ = await client.scroll(
+                collection, scroll_filter=flt, limit=limit,
+                with_payload=list(payload_fields),
+            )
+            hits = [hit_from_payload(str(r.id), r.payload or {}, 0.0) for r in records]
+        span.set_attribute("rag.hits", len(hits))
+    return sorted(hits, key=lambda hit: not entry_headed(hit.text, [text]))

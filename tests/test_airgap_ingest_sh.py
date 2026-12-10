@@ -280,7 +280,9 @@ esac
         assert (tree / "replacement-applied").exists()
 
 
-@pytest.mark.parametrize("job_succeeds", [False, True])
+@pytest.mark.parametrize("job_succeeds", [
+    False,  # a failed Job; the success path reaps through the same stop_job_observers call
+])
 def test_ingest_logs_follow_retry_and_stop_owned_stream(ingest_tree, job_succeeds):
     """A failed first pod must not hide the retry or leave its logs child alive."""
     import os

@@ -375,27 +375,27 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "LLM_MAX_MODEL_LEN", _SEC_INFERENCE, "int", 262144,
-        "Served reasoning model context window in tokens (512..262144).",
+        "Served reasoning model context window in tokens (512..1048576).",
         _EX_CHART, helm_path="models.reasoning.maxModelLen", chart_env=("LLM_MAX_MODEL_LEN",),
-        min_value=512, max_value=262144,
+        min_value=512, max_value=1048576,
     ),
     OperatorKey(
         "LLM_RESERVED_OUTPUT_TOKENS", _SEC_INFERENCE, "int", 2560,
-        "Output token budget reserved for final answers (128..16384).",
+        "Output token budget reserved for final answers (128..65536).",
         _EX_CHART, helm_path="models.reasoning.reservedOutputTokens",
-        chart_env=("LLM_RESERVED_OUTPUT_TOKENS",), min_value=128, max_value=16384,
+        chart_env=("LLM_RESERVED_OUTPUT_TOKENS",), min_value=128, max_value=65536,
     ),
     OperatorKey(
         "LLM_THINKING_RESERVE_TOKENS_SIMPLE", _SEC_INFERENCE, "int", 8192,
-        "Thinking-token reserve for simple prompts (0..16384).",
+        "Thinking-token reserve for simple prompts (0..65536).",
         _EX_CHART, helm_path="models.reasoning.thinkingReserveTokensSimple",
-        chart_env=("LLM_THINKING_RESERVE_TOKENS_SIMPLE",), min_value=0, max_value=16384,
+        chart_env=("LLM_THINKING_RESERVE_TOKENS_SIMPLE",), min_value=0, max_value=65536,
     ),
     OperatorKey(
         "LLM_THINKING_RESERVE_TOKENS_COMPLEX", _SEC_INFERENCE, "int", 8192,
-        "Thinking-token reserve for complex prompts (0..16384).",
+        "Thinking-token reserve for complex prompts (0..65536).",
         _EX_CHART, helm_path="models.reasoning.thinkingReserveTokensComplex",
-        chart_env=("LLM_THINKING_RESERVE_TOKENS_COMPLEX",), min_value=0, max_value=16384,
+        chart_env=("LLM_THINKING_RESERVE_TOKENS_COMPLEX",), min_value=0, max_value=65536,
     ),
     OperatorKey(
         "LLM_REASONING_EFFORT_SIMPLE", _SEC_INFERENCE, "enum", "medium",
@@ -558,21 +558,21 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "CHAT_MAX_TURNS", _SEC_CHAT, "int", 10,
-        "Maximum prior chat messages kept in prompt history (1..50).",
+        "Maximum prior chat messages kept in prompt history (1..200).",
         _EX_CHART, helm_path="models.reasoning.chatMaxTurns",
-        chart_env=("CHAT_MAX_TURNS",), min_value=1, max_value=50,
+        chart_env=("CHAT_MAX_TURNS",), min_value=1, max_value=200,
     ),
     OperatorKey(
         "CHAT_MAX_PRIOR_TURN_CHARS", _SEC_CHAT, "int", 4000,
-        "Maximum characters kept per prior chat message (200..5000).",
+        "Maximum characters kept per prior chat message (200..200000).",
         _EX_CHART, helm_path="models.reasoning.chatMaxPriorTurnChars",
-        chart_env=("CHAT_MAX_PRIOR_TURN_CHARS",), min_value=200, max_value=5000,
+        chart_env=("CHAT_MAX_PRIOR_TURN_CHARS",), min_value=200, max_value=200000,
     ),
     OperatorKey(
         "ANSWER_HIT_LIMIT", _SEC_CHAT, "int", 16,
-        "Retrieved hits packed per answer/chat request (1..32).",
+        "Retrieved hits packed per answer/chat request (1..100).",
         _EX_CHART, helm_path="models.reasoning.answerHitLimit",
-        chart_env=("ANSWER_HIT_LIMIT",), min_value=1, max_value=32,
+        chart_env=("ANSWER_HIT_LIMIT",), min_value=1, max_value=100,
     ),
     OperatorKey(
         "RETRIEVE_MAX_CHUNKS_PER_DOC", _SEC_CHAT, "int", 5,
@@ -990,8 +990,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_READ_DATASET_ALLOWLIST", _SEC_ZOS, "str", "",
-        "Comma-separated exact dataset or PDS(MEMBER) names the bridge may read (required when enabled).",
+        "Comma-separated exact dataset or PDS(MEMBER) names the bridge may read (this or ZOS_READ_LIBRARY_ALLOWLIST is required when enabled).",
         _EX_MAP, helm_path="zosRead.datasetAllowlist",
+    ),
+    OperatorKey(
+        "ZOS_READ_LIBRARY_ALLOWLIST", _SEC_ZOS, "str", "",
+        "Comma-separated exact library (partitioned dataset) names; each admits a read of any one named member, never the bare library, a listing or a wildcard (ADR-0012 D2).",
+        _EX_MAP, helm_path="zosRead.libraryAllowlist",
     ),
     OperatorKey(
         "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",

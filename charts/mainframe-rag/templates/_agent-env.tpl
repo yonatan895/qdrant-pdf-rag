@@ -28,10 +28,13 @@
 - name: LLM_MODEL_REASONING
   value: {{ .Values.models.reasoning.model | quote }}
 {{- $reasoningEnv := dict "maxModelLen" "LLM_MAX_MODEL_LEN" "reservedOutputTokens" "LLM_RESERVED_OUTPUT_TOKENS" "thinkingReserveTokensSimple" "LLM_THINKING_RESERVE_TOKENS_SIMPLE" "thinkingReserveTokensComplex" "LLM_THINKING_RESERVE_TOKENS_COMPLEX" "reasoningEffortSimple" "LLM_REASONING_EFFORT_SIMPLE" "reasoningEffortComplex" "LLM_REASONING_EFFORT_COMPLEX" "reasoningEfforts" "LLM_REASONING_EFFORTS" "stream" "LLM_STREAM" "effortTransport" "LLM_EFFORT_TRANSPORT" "tokenCountSource" "LLM_TOKEN_COUNT_SOURCE" "codingModeEnabled" "ANSWER_CODING_MODE_ENABLED" "splModeEnabled" "ANSWER_SPL_MODE_ENABLED" "chatImagesEnabled" "CHAT_IMAGES_ENABLED" "imageTokenReserve" "LLM_IMAGE_TOKEN_RESERVE" }}
+{{- /* The window reaches 7 digits: a whole number goes through int64, or toString renders
+       it in exponent form (1.048576e+06); strings and booleans render as before. */}}
 {{- range $field, $name := $reasoningEnv }}
 {{- if hasKey $.Values.models.reasoning $field }}
+{{- $value := index $.Values.models.reasoning $field }}
 - name: {{ $name }}
-  value: {{ index $.Values.models.reasoning $field | toString | quote }}
+  value: {{ if and (kindIs "float64" $value) (eq (floor $value) $value) }}{{ int64 $value | toString | quote }}{{ else }}{{ $value | toString | quote }}{{ end }}
 {{- end }}
 {{- end }}
 {{- /* Image limits reach 7-8 digits: int64 first, or toString

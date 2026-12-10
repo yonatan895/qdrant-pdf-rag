@@ -933,7 +933,7 @@ def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure
     ("21,100", None, None),
     ("21,5000", None, None),                                      # no share of the size: 20 GiB is the floor
     ("29,100", "30", "has 29.0 GiB free, below its floor of 30.0 GiB"),   # the site raises the 20 GiB
-    ("31,100", "30", None),
+    # (a pass above a raised floor is left out: 31 GiB also passes the default 20 GiB floor)
     ("3,100", "2", None),                                         # the site may lower it, to 2 GiB at least
     ("1,100", "2", "has 1.0 GiB free, below its floor of 2.0 GiB"),
     ("500,1000,99999", None, "has 99999 inodes free, below its floor of 100000"),

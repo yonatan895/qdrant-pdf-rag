@@ -16,6 +16,7 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from mainframe_rag.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
+from mainframe_rag.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PATTERN
 
 # Fixed hash-embedder dimension so CI never depends on the site's DENSE_DIM.
 HASH_EMBED_DIM = 256
@@ -192,16 +193,17 @@ class Settings(BaseSettings):
     llm_api_key: str | None = None
     # Long because /v1/answer never retries.
     answer_timeout_s: float = 300.0
-    # Excerpt caps fit one whole chunk (3500 + <=500 prefix); context caps are the
-    # no-tokenizer fallback for 8 excerpts.
-    prompt_max_context_chars: int = Field(default=32000, ge=1000, le=50000)
-    prompt_max_context_chars_complex: int = Field(default=32000, ge=1000, le=50000)
+    # Excerpt caps fit one whole chunk (3500 + <=500 prefix), so a higher excerpt cap changes
+    # nothing; context caps are the no-tokenizer fallback for 8 excerpts, their ceiling above
+    # what the widest hit limits can pack.
+    prompt_max_context_chars: int = Field(default=32000, ge=1000, le=2_000_000)
+    prompt_max_context_chars_complex: int = Field(default=32000, ge=1000, le=2_000_000)
     prompt_max_chunk_chars: int = Field(default=4000, ge=500, le=10000)
     prompt_max_chunk_chars_complex: int = Field(default=4000, ge=300, le=5000)
     # query_max_chars refuses (422) longer /v1/search queries and product/version fields;
     # answer/chat search a longer message via a derived query. splunk_context truncates.
     query_max_chars: int = Field(default=2000, ge=200, le=20000)
-    splunk_context_max_chars: int = Field(default=4000, ge=500, le=50000)
+    splunk_context_max_chars: int = Field(default=4000, ge=500, le=200_000)
     # "stable_cache" puts the static instruction block first for vLLM prefix reuse.
     prompt_order: Literal["retrieval", "stable_cache"] = Field(default="retrieval")
     # JCL/REXX/HLASM/C coding requests take the complex path and coding prompt extension.
@@ -217,6 +219,28 @@ class Settings(BaseSettings):
 
     # Glossary acronym expansion (retrieve/acronyms_v1.json); identifier-heavy queries bypass.
     acronym_expansion_enabled: bool = False
+
+    # Hebrew prefix variants on the sparse query (retrieve/hebrew.py, docs/retrieval.md
+    # section 7b): off by default; the list is the measured one, the ceiling bounds added terms.
+    query_hebrew_prefix_variants_enabled: bool = False
+    query_hebrew_prefixes: str = Field(
+        default="ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
+        pattern=HEBREW_PREFIX_LIST_PATTERN,
+    )
+    query_hebrew_variant_max_terms: int = Field(default=1024, ge=1, le=4096)
+    # Dotted data set names as a phrase on stored text (retrieve/name_phrase.py, docs/retrieval.md
+    # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).
+    retrieve_name_phrase_enabled: bool = False
+    # The phrase request's own time limit; on expiry the search is the ordinary one.
+    retrieve_name_phrase_timeout_ms: int = Field(default=2000, ge=100, le=10000)
+    ingest_text_phrase_index_enabled: bool = False
+    # Where-used by exact name (retrieve/name_sweep.py, docs/retrieval.md section 7d): the
+    # agent's POST /v1/where-used exists only while this is on; the ceilings bound one sweep
+    # (the chunk ceiling also bounds the response: up to about 3.6 KB a chunk, 18 MB at 5000).
+    name_sweep_enabled: bool = False
+    name_sweep_max_chunks: int = Field(default=2000, ge=1, le=5000)
+    name_sweep_max_pages: int = Field(default=16, ge=1, le=200)
+    name_sweep_timeout_s: float = Field(default=10.0, gt=0.0, le=120.0)
 
     # Comparative split on (holdout 2026-09-12: comparative r@1 0.286->0.429); diagnostic
     # dual-path off (class MRR 0.655->0.643). Every leg shares the original query's filter.
@@ -240,51 +264,72 @@ class Settings(BaseSettings):
     retrieve_max_chunks_per_page: int = Field(default=1, ge=1, le=10)
     # Chunks kept per manual in every retrieval.
     retrieve_max_chunks_per_doc: int = Field(default=5, ge=1, le=10)
-    # Hits per answer retrieval (/v1/search keeps its limit); at most 32 keeps packed
-    # evidence within 65,536 tokens at the 4,000-char excerpt cap.
-    answer_hit_limit: int = Field(default=16, ge=1, le=32)
+    # Hits per answer retrieval (/v1/search keeps its limit). The ceiling is what one retrieval
+    # can return: 80 without rerank (40 dense, 40 sparse), rerank_candidates (<= 100) with it.
+    answer_hit_limit: int = Field(default=16, ge=1, le=100)
     # One lowest-effort call picks the answer's hits from a wider retrieval (docs/agent.md).
     answer_select_enabled: bool = True
-    answer_select_candidates: int = Field(default=40, ge=2, le=40)
+    answer_select_candidates: int = Field(default=40, ge=2, le=100)
     # Append hits' reading-order neighbours within two pages: per-turn budget, per-hit cap.
     answer_expand_enabled: bool = True
-    answer_expand_budget: int = Field(default=16, ge=0, le=32)
-    answer_expand_per_hit: int = Field(default=4, ge=1, le=8)
+    answer_expand_budget: int = Field(default=16, ge=0, le=128)
+    answer_expand_per_hit: int = Field(default=4, ge=1, le=16)
+    # A chat answer citing a document with a stored header ends with one code-written currency
+    # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
+    # Off: no header field is read and nothing changes.
+    answer_currency_line_enabled: bool = False
+    # One exact lookup per distinct identifier of a long pasted message, after the ordinary
+    # retrieval (docs/agent.md#long-messages): at most _max lookups, _concurrency at a time,
+    # within _budget_s; appended hits under the _packed_excerpts cap. Off: no lookup, no line.
+    identifier_lookups_enabled: bool = False
+    identifier_lookups_max: int = Field(default=24, ge=1, le=64)
+    identifier_lookups_concurrency: int = Field(default=4, ge=1, le=16)
+    identifier_lookups_budget_s: float = Field(default=10.0, gt=0.0, le=60.0, allow_inf_nan=False)
+    identifier_lookups_packed_excerpts: int = Field(default=32, ge=1, le=64)
     # Bounded follow-up search loop (ADR-0013); off refuses the field with 422. Enabling
     # needs request_deadline_s > stage budget + one search overrun.
     research_mode_enabled: bool = False
-    research_max_rounds: int = Field(default=2, ge=1, le=2)
-    research_max_searches: int = Field(default=3, ge=1, le=3)
-    research_stage_budget_s: float = Field(default=30.0, gt=0.0, le=120.0, allow_inf_nan=False)
-    research_max_packed_excerpts: int = Field(default=24, ge=1, le=64)
-    research_plan_max_excerpts: int = Field(default=16, ge=1, le=32)
+    # A round makes at most one search, so the search ceiling is the round ceiling plus one.
+    research_max_rounds: int = Field(default=2, ge=1, le=6)
+    research_max_searches: int = Field(default=3, ge=1, le=7)
+    research_stage_budget_s: float = Field(default=30.0, gt=0.0, le=900.0, allow_inf_nan=False)
+    research_max_packed_excerpts: int = Field(default=24, ge=1, le=256)
+    research_plan_max_excerpts: int = Field(default=16, ge=1, le=64)
+    # 4000 shows a whole chunk (3500 + <=500 prefix).
     research_plan_excerpt_chars: int = Field(default=2000, ge=100, le=4000)
-    research_plan_max_tokens: int = Field(default=8192, ge=32, le=16384)
+    research_plan_max_tokens: int = Field(default=8192, ge=32, le=32768)
     # Chat streams that are not tool research (ADR-0017 D6): closed-vocabulary progress frames
     # as each step starts and ends; off, such a stream carries none. Every chat stream has the
     # keepalive comments whatever this says, and a tool-research stream states its steps by its
     # own mode switch.
     chat_stream_progress_enabled: bool = False
+    # State of play (docs/agent.md#state-of-play): one model call over the chat the request
+    # carries; off refuses the field with 422. The cap is the draft's output tokens beyond the
+    # thinking reserve. The strip key lets a chat that read from z/OS be summarised with each
+    # reading's answer replaced by a name-and-time line (ADR-0012, amended 2026-12-10).
+    state_of_play_enabled: bool = False
+    state_of_play_max_tokens: int = Field(default=900, ge=32, le=16384)
+    state_of_play_zos_strip_enabled: bool = False
     # Bounded model-directed read stage (ADR-0017); off refuses the field with 422. A tool
     # runs only when the operator lists it here (comma-separated; closed set, see
     # TOOL_RESEARCH_TOOL_NAMES) and, for a z/OS tool, the bridge registers it. The limits can
-    # only lower the ceilings in agent/answer_tools.py.
+    # only lower the ceilings in agent/answer_tools.py, and their ranges are those ceilings.
     tool_research_enabled: bool = False
     tool_research_tools: str = ""
     # The secret of the docs Pipe's tool-research entry (ADR-0017 D4): a mode request needs it
     # (32+ of A-Za-z0-9_-) plus an audit tag, whether or not z/OS reads are on. Never logged.
     tool_research_entry_secret: str | None = None
-    tool_research_max_steps: int = Field(default=6, ge=1, le=6)
-    tool_research_max_zos_calls: int = Field(default=2, ge=1, le=2)
+    tool_research_max_steps: int = Field(default=6, ge=1, le=12)
+    tool_research_max_zos_calls: int = Field(default=2, ge=1, le=6)
     # Model-written manuals searches per answer, apart from the first retrieval.
-    tool_research_max_searches: int = Field(default=2, ge=1, le=2)
-    tool_research_stage_budget_s: float = Field(default=20.0, gt=0.0, le=120.0, allow_inf_nan=False)
+    tool_research_max_searches: int = Field(default=2, ge=1, le=4)
+    tool_research_stage_budget_s: float = Field(default=20.0, gt=0.0, le=900.0, allow_inf_nan=False)
     # Time kept for the one answer call after the stage: start-up counts it, and at run
     # time no wait of the stage runs into it (answer_tools.time_before_reserve).
     tool_research_answer_reserve_s: float = Field(
         default=232.0, ge=0.0, le=3600.0, allow_inf_nan=False
     )
-    tool_research_plan_max_tokens: int = Field(default=8192, ge=32, le=16384)
+    tool_research_plan_max_tokens: int = Field(default=8192, ge=32, le=32768)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
     tool_research_deadline_s: float = Field(
@@ -306,14 +351,15 @@ class Settings(BaseSettings):
     # budget = max_model_len - output and thinking reserves - fixed prompt - margin; must not
     # exceed the served window. With a verified count the reserves also
     # go out as max_tokens. Visible answers reached 2331 tokens.
-    llm_max_model_len: int = Field(default=262144, ge=512, le=262144)
-    llm_reserved_output_tokens: int = Field(default=2560, ge=128, le=16384)
+    llm_max_model_len: int = Field(default=262144, ge=512, le=1_048_576)
+    llm_reserved_output_tokens: int = Field(default=2560, ge=128, le=65536)
     # Thinking shares the completion window; 8192 is provisional until xhigh is measured.
-    llm_thinking_reserve_tokens_simple: int = Field(default=8192, ge=0, le=16384)
+    llm_thinking_reserve_tokens_simple: int = Field(default=8192, ge=0, le=65536)
     # Unpriced thinking truncated 0.81 of complex rows at a 4096 window.
-    llm_thinking_reserve_tokens_complex: int = Field(default=8192, ge=0, le=16384)
+    llm_thinking_reserve_tokens_complex: int = Field(default=8192, ge=0, le=65536)
     llm_token_safety_margin: int = Field(default=128, ge=0, le=1024)
-    # Complex-path narrative cap above the largest chunk (~1150 tokens).
+    # Complex-path narrative cap above the largest chunk (~1150 tokens); a higher cap changes
+    # nothing.
     llm_max_chunk_tokens_narrative: int = Field(default=1200, ge=50, le=2048)
     llm_tokenize_timeout_s: float = Field(default=5.0, gt=0.0, le=60.0)
     # Prompt-count source (docs/agent.md#token-count-sources); each count is bounded by
@@ -328,9 +374,10 @@ class Settings(BaseSettings):
     chat_followup_anchor_enabled: bool = True
     # Abuse-only body cap; the Pipe valve MAX_BODY_CHARS must carry the same value.
     chat_max_body_chars: int = Field(default=131072, ge=1000, le=1048576)
-    chat_max_turns: int = Field(default=10, ge=1, le=50)
-    # Characters kept of each prior chat message.
-    chat_max_prior_turn_chars: int = Field(default=4000, ge=200, le=5000)
+    chat_max_turns: int = Field(default=10, ge=1, le=200)
+    # Characters kept of each prior chat message; chat_max_body_chars refuses a longer request
+    # first.
+    chat_max_prior_turn_chars: int = Field(default=4000, ge=200, le=200_000)
     # Pasted chat images (docs/agent.md#chat-images); off until --probe-image passes.
     chat_images_enabled: bool = False
     # Decoded bytes, images per request, pixels per image (5 MiB, 3, 2048 px squared).

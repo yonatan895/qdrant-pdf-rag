@@ -289,8 +289,15 @@ def test_selected_lane_missing_from_child_fails(stub: Stub, token: Path) -> None
     assert 'job test shard(s) 3 of 4 did not run' in result.stdout
 
 
-@pytest.mark.parametrize('lane, job', [('hazards', 'hazards'), ('load', 'load'),
-                                       ('agent_probes', 'agent-probes'), ('eval_retrieval', 'gate-l1')])
+# The same LANE_JOBS lookup for every lane: one lane whose job has its own name, one folded into a
+# shared job.
+_MISSING_LANES = [
+    pytest.param('hazards', 'hazards', id='hazards-hazards'),  # the job is named after the lane
+    pytest.param('eval_retrieval', 'gate-l1', id='eval_retrieval-gate-l1'),  # the lane runs in a shared job
+]
+
+
+@pytest.mark.parametrize('lane, job', _MISSING_LANES)
 def test_manifest_lane_missing_from_lanes_yml_fails(stub: Stub, token: Path, lane: str, job: str) -> None:
     # The select job's lanes.yml and manifest disagree: the lane was required and has a GitLab job,
     # so its absence is a failure, never NOT RUN.

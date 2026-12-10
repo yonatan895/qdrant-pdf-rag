@@ -590,6 +590,199 @@ def test_alias_publish_carries_unchanged_documents_on_real_server(
         _drop_publish_fixture(qdrant_url, CARRY_ALIAS)
 
 
+PHRASE_ALIAS = "sim-phrase"
+PHRASE_PROBE = "sim-phrase-probe"
+
+
+class _WordVectors:
+    """Search-side stand-in: one sparse term per word, one fixed dense vector."""
+
+    @staticmethod
+    def _sparse(text):
+        import re
+        import zlib
+
+        ids = sorted({zlib.crc32(w.encode()) for w in re.findall(r"\w+", text.lower())})
+        return ids, [1.0] * len(ids)
+
+    def dense_query(self, queries):
+        return [[1.0, 0.0] for _ in queries]
+
+    def sparse_query(self, queries):
+        return [self._sparse(q) for q in queries]
+
+
+def _phrase_probe_collection(client, *, indexed: bool) -> None:
+    """Generated chunks: one holds PROD.PAY.MASTER, one holds its qualifiers apart, one
+    holds nothing of it, a Hebrew line holds it with a prefix letter glued on; one holds a
+    name in lower case, four hold names with $, #, @ and a hyphen, and one holds their
+    qualifiers apart."""
+    from qdrant_client import models
+
+    from mainframe_rag.ingest.qdrant_io import TEXT_PHRASE_FIELD, TEXT_PHRASE_INDEX
+
+    if client.collection_exists(PHRASE_PROBE):
+        client.delete_collection(PHRASE_PROBE)
+    client.create_collection(
+        PHRASE_PROBE,
+        vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)},
+        sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
+    )
+    if indexed:
+        client.create_payload_index(PHRASE_PROBE, field_name=TEXT_PHRASE_FIELD,
+                                    field_schema=TEXT_PHRASE_INDEX, wait=True)
+    texts = {
+        1: "//STEP010 EXEC PGM=IEBGENER\n//SYSUT1 DD DSN=PROD.PAY.MASTER,DISP=SHR",
+        2: "//STEP020 DD DSN=PROD.GL.MASTER,DISP=SHR\n//STEP030 DD DSN=TEST.PAY.HIST,DISP=OLD",
+        3: "//STEP050 EXEC PGM=SORT\n//SORTIN DD DSN=TEST.GL.DAILY,DISP=SHR",
+        4: "מעתיקים את בPROD.PAY.MASTER לסרט",  # a Hebrew prefix letter glued to the name
+        5: "//SYSUT2 DD DSN=prod.pay.lower,DISP=SHR",  # a name stored in lower case
+        6: "//SYSUT3 DD DSN=SYS1.PAY$X.MASTER,DISP=SHR",
+        7: "//SYSUT4 DD DSN=SYS1.PAY#Y.MASTER,DISP=SHR",
+        8: "//SYSUT5 DD DSN=SYS1.PAY@Z.MASTER,DISP=SHR",
+        9: "//SYSUT6 DD DSN=SYS1.PAY-W.MASTER,DISP=SHR",
+        # The qualifiers of those names apart.
+        10: "//SYSUT7 DD DSN=SYS1.PAY.HIST,DISP=SHR\n//SYSUT8 DD DSN=X.MASTER.LIST,DISP=SHR",
+    }
+    client.upsert(PHRASE_PROBE, [
+        models.PointStruct(
+            id=pid, payload={"doc_id": f"SIM-JCL-{pid}", "text": text, "chunk_type": "narrative"},
+            vector={"dense": {2: [1.0, 0.0], 4: [0.0, 1.0]}.get(pid, [0.6, 0.8]),
+                    "bm25": models.SparseVector(indices=_WordVectors._sparse(text)[0],
+                                                values=_WordVectors._sparse(text)[1])})
+        for pid, text in texts.items()
+    ], wait=True)
+
+
+def test_the_text_phrase_index_on_the_pinned_server(
+    qdrant_url, mock_url, corpus, tmp_path, monkeypatch, record_property
+):
+    """The full-text phrase index (docs/ingest.md section 8, docs/retrieval.md section 7c)
+    on the pinned server: the ingest key's carried generation holds the index as the server
+    reports it back (the read-back that keeps the next run steady), a later clone keeps the
+    index's parameters, a phrase matches the chunk that holds a dotted name and not the one
+    that holds its qualifiers apart (and, with the prefix list glued on, the Hebrew line that
+    writes a prefix letter against the name; whether the bare phrase finds that line is
+    recorded as `glued_prefix_bare_phrase`), and without the index the search with the agent key on
+    still answers (the server's own answer is recorded as the `phrase_without_index`
+    property)."""
+    from qdrant_client import QdrantClient
+    from scripts.make_synthetic_pdf import build
+
+    from mainframe_rag.config import Settings
+    from mainframe_rag.ingest.qdrant_io import (
+        TEXT_PHRASE_FIELD,
+        TEXT_PHRASE_INDEX,
+        resolve_live_collection,
+        text_phrase_index_state,
+    )
+    from mainframe_rag.retrieve.hebrew import parse_prefixes
+    from mainframe_rag.retrieve.name_phrase import dataset_names, phrase_filter
+    from mainframe_rag.retrieve.query import search
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
+    monkeypatch.delenv("INGEST_TEXT_PHRASE_INDEX_ENABLED", raising=False)
+    cache = _bm25_cache_dir()
+    _drop_publish_fixture(qdrant_url, PHRASE_ALIAS)
+    local = tmp_path / "phrase-corpus"
+    local.mkdir()
+    for pdf in corpus.iterdir():
+        shutil.copy(pdf, local / pdf.name)
+    progress = tmp_path / "inv.jsonl"
+    settings = Settings(_env_file=None, qdrant_url=qdrant_url, qdrant_collection=PHRASE_ALIAS,
+                        embed_mode="hash", allow_hash_mode=True)
+    client = QdrantClient(url=qdrant_url, timeout=30)
+
+    def run():
+        return _ingest(monkeypatch, qdrant_url, PHRASE_ALIAS, local, progress, embed="vllm",
+                       mock_url=mock_url, bm25_cache=cache)
+
+    def live():
+        return resolve_live_collection(client, settings)[0]
+
+    def stored(physical):
+        out, offset = {}, None
+        while True:
+            page, offset = client.scroll(physical, limit=256, offset=offset,
+                                         with_payload=True, with_vectors=True)
+            out.update({p.id: (p.payload, p.vector) for p in page})
+            if offset is None or not page:
+                return out
+
+    def text_params(physical):
+        params = client.get_collection(physical).payload_schema[TEXT_PHRASE_FIELD].params
+        return (params.type, params.tokenizer, params.lowercase, params.phrase_matching)
+
+    try:
+        run()
+        gen1 = live()
+        assert text_phrase_index_state(client, gen1) == "absent"
+        records = len(progress.read_text().splitlines())
+
+        monkeypatch.setenv("INGEST_TEXT_PHRASE_INDEX_ENABLED", "true")
+        run()
+        gen2 = live()
+        assert gen2 != gen1 and len(progress.read_text().splitlines()) == records
+        assert stored(gen2) == stored(gen1)
+        assert text_phrase_index_state(client, gen2) == "present"
+        assert text_phrase_index_state(client, gen1) == "absent"
+        run()
+        assert live() == gen2
+
+        build(local / "SA22-8888-02.pdf", doc_id="SA22-8888-02",
+              title="Synthetic Data Set Utility Reference", message_id="IEC900I")
+        run()
+        gen3 = live()
+        assert gen3 not in (gen1, gen2) and text_phrase_index_state(client, gen3) == "present"
+        wanted = TEXT_PHRASE_INDEX
+        assert text_params(gen3) == text_params(gen2) == (
+            wanted.type, wanted.tokenizer, wanted.lowercase, wanted.phrase_matching)
+
+        _phrase_probe_collection(client, indexed=True)
+        bare, _ = client.scroll(PHRASE_PROBE, scroll_filter=phrase_filter(["PROD.PAY.MASTER"]),
+                                limit=10)
+        record_property("glued_prefix_bare_phrase", ",".join(sorted(str(p.id) for p in bare)))
+        assert 1 in {p.id for p in bare} and 2 not in {p.id for p in bare}
+        on = Settings(_env_file=None, retrieve_name_phrase_enabled=True)
+        found, _ = client.scroll(PHRASE_PROBE, limit=10, scroll_filter=phrase_filter(
+            ["PROD.PAY.MASTER"], parse_prefixes(on.query_hebrew_prefixes)))
+        assert sorted(p.id for p in found) == [1, 4]
+        for question, holder in (("prod.pay.lower", 5), ("SYS1.PAY$X.MASTER", 6),
+                                 ("SYS1.PAY#Y.MASTER", 7), ("SYS1.PAY@Z.MASTER", 8),
+                                 ("SYS1.PAY-W.MASTER", 9)):
+            names = dataset_names(question)
+            held, _ = client.scroll(PHRASE_PROBE, scroll_filter=phrase_filter(names), limit=20)
+            assert names and holder in {p.id for p in held} and 10 not in {p.id for p in held}, question
+        hits, _, _ = search(client, _WordVectors(), PHRASE_PROBE, "which job reads prod.pay.master",
+                            limit=3, settings=on)
+        assert hits[0].chunk_id == "1"
+
+        _phrase_probe_collection(client, indexed=False)
+        unindexed = []
+        try:
+            unindexed, _ = client.scroll(
+                PHRASE_PROBE, scroll_filter=phrase_filter(["PROD.PAY.MASTER"]), limit=10)
+            answer = "matched " + ",".join(str(p.id) for p in sorted(unindexed, key=lambda p: p.id))
+        except Exception as exc:  # noqa: BLE001 - the server's answer is what is recorded
+            answer = f"refused {type(exc).__name__} {getattr(exc, 'status_code', '')}".strip()
+        record_property("phrase_without_index", answer)
+        off, _, _ = search(client, _WordVectors(), PHRASE_PROBE, "which job reads PROD.PAY.MASTER",
+                           limit=3, settings=Settings(_env_file=None))
+        hits, _, _ = search(client, _WordVectors(), PHRASE_PROBE, "which job reads PROD.PAY.MASTER",
+                            limit=3, settings=on)
+        assert hits, answer
+        if answer.startswith("refused") or 1 not in {p.id for p in unindexed}:
+            assert [h.chunk_id for h in hits] == [h.chunk_id for h in off], answer
+        else:
+            assert hits[0].chunk_id == "1", answer
+    finally:
+        with suppress(Exception):
+            client.delete_collection(PHRASE_PROBE)
+        client.close()
+        _drop_publish_fixture(qdrant_url, PHRASE_ALIAS)
+
+
 @pytest.mark.parametrize("dim", [32, 1024, 4096])
 def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim):
     """Premise of the carry seal guard: Qdrant normalises COSINE vectors on insert, yet a
@@ -3594,3 +3787,80 @@ def test_an_upgrade_with_the_dense_quantization_key_set_builds_once_and_a_key_ch
         for proc in agents:
             _stop(proc)
         _drop_publish_fixture(qdrant_url, UPGRADE_ALIAS)
+
+
+def test_name_sweep_finds_every_whole_name_through_the_phrase_index_on_the_pinned_server(qdrant_url):
+    """Premise of the name sweep (docs/retrieval.md section 7d), which local mode cannot show:
+    on the pinned server, with the full-text phrase index ingest builds, the sweep returns
+    exactly the chunks written out below for each name: ASCII case folded, national
+    characters, a name in parentheses or apostrophes, a Hebrew prefix written onto the name
+    (found through its own phrase) and one joined by a hyphen. A name with a Hebrew letter
+    written after it is the named not-found class: the server's word tokenizer joins them.
+    A subset answer fails, and so does a server that does return the joined suffix (the
+    coverage line would then name a class that does not exist). The collection config reads
+    `present`."""
+    import asyncio
+
+    from qdrant_client import AsyncQdrantClient, QdrantClient, models
+
+    from mainframe_rag.agent.where_used import phrase_index_state
+    from mainframe_rag.ingest.qdrant_io import collection_vector_configs, ensure_payload_indexes
+    from mainframe_rag.retrieve.name_sweep import SweepLimits, sweep
+
+    texts = {
+        1: "//IN       DD DSN=PROD.PAY.MASTER,DISP=SHR",
+        2: "Restore prod.pay.master from the weekly backup.",
+        3: "//OLD      DD DSN=PROD.PAY.MASTER.OLD,DISP=SHR",
+        4: "//SYM      DD DSN=&HLQ..PAY.MASTER,DISP=SHR",
+        5: "//S1       EXEC PGM=IEFBR14\n//* IEFBR14 ALLOCATES PROD.PAY.MASTER(+1)",
+        6: "//S2       EXEC PGM=XIEFBR14,PARM='IEFBR14X'",
+        7: "//PROCS    JCLLIB ORDER=(SYS1.PROCLIB,SYS2.PROCLIB)",
+        8: "//NAT      DD DSN=PAY#01.A$B.C@D(MEMBER1),DISP=SHR",
+        9: "//S3       EXEC PGM=HPGM01,PARM='HPGM01 PROD.PAY.MASTER'",
+        10: "MOUNT FILESYSTEM('OMVS.PAY.ZFS001') TYPE(ZFS)",
+        11: "קראו את בPROD.PAY.MASTER בבוקר",
+        12: "ה-SYS1.PROCLIB מכיל את הנהלים",
+        13: "גיבוי PROD.PAY.MASTERים ישנים",
+        14: "בIEFBR14 מוקצה הקובץ",
+    }
+    expected = {
+        "PROD.PAY.MASTER": {1, 2, 5, 9, 11},
+        "IEFBR14": {5, 14},
+        "SYS1.PROCLIB": {7, 12},
+        "PROCLIB": {7, 12},
+        "PAY#01.A$B.C@D": {8},
+        "HPGM01": {9},
+        "OMVS.PAY.ZFS001": {10},
+    }
+    collection = f"sim-namesweep-{uuid.uuid4().hex[:8]}"
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    try:
+        vectors_config, sparse_config = collection_vector_configs(4)
+        client.create_collection(collection, vectors_config=vectors_config,
+                                 sparse_vectors_config=sparse_config, on_disk_payload=True)
+        ensure_payload_indexes(client, collection, text_phrase=True)
+        client.upsert(collection, wait=True, points=[
+            models.PointStruct(id=n, vector={"dense": [0.1, 0.2, 0.3, 0.4]}, payload={
+                "text": text, "doc_id": f"SITE-D{n % 3}", "heading_path": f"M{n}",
+                "page_start": 0, "page_end": 0, "chunk_type": "narrative"})
+            for n, text in texts.items()
+        ])
+
+        async def run():
+            reader = AsyncQdrantClient(url=qdrant_url, timeout=30)
+            try:
+                state = await phrase_index_state(reader, collection)
+                found = {name: await sweep(reader, collection, name, SweepLimits(100, 10, 30.0),
+                                           prefixes=("ב", "ה"))
+                         for name in expected}
+            finally:
+                await reader.close()
+            return state, found
+
+        state, found = asyncio.run(run())
+        assert state == "present"
+        for name, result in found.items():
+            assert result.cut == "none", name
+            assert {int(m.chunk_id) for g in result.groups for m in g.matches} == expected[name], name
+    finally:
+        client.delete_collection(collection)

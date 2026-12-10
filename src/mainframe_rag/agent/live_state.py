@@ -26,6 +26,7 @@ from mainframe_rag.agent.zowe_mcp import ZoweMCPError
 from mainframe_rag.ports import ZoweMCP
 from mainframe_rag.retrieve.screen import screen_query
 from mainframe_rag.tracing import bind_module_tracer
+from mainframe_rag.zos_names import MVS_DSN_MAX, MVS_NAME_RE, MVS_QUALIFIER
 
 if TYPE_CHECKING:
     from mainframe_rag.config import Settings
@@ -57,13 +58,11 @@ _HYBRID_VERBS = ("failed", "fails", "abend", "dump", "ended", "rejected", "hang"
 # Hard ceiling per fetch plan (ADR-0003: bounded calls).
 MAX_TOOL_CALLS = 2
 
-# Docs-path target grammar (ADR-0012 D1, D2). ASCII classes, no IGNORECASE, so
-# a Unicode look-alike never folds into a name.
-_MVS_QUALIFIER = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
-_MVS_NAME_RE = re.compile(
-    rf"({_MVS_QUALIFIER}(?:\.{_MVS_QUALIFIER})+)(\([A-Z#$@][A-Z0-9#$@]{{0,7}}\))?"
-)
-_MVS_DSN_MAX = 44
+# Docs-path target grammar (ADR-0012 D1, D2): mainframe_rag/zos_names.py, shared with
+# the search's dotted-name phrase match.
+_MVS_QUALIFIER = MVS_QUALIFIER
+_MVS_NAME_RE = MVS_NAME_RE
+_MVS_DSN_MAX = MVS_DSN_MAX
 # A token that carries a name without being one is refused, never trimmed.
 _SHAPED_BARE_RE = re.compile(rf"{_MVS_QUALIFIER}\.{_MVS_QUALIFIER}(?:\.{_MVS_QUALIFIER}|\()")
 _ANY_CASE_QUALIFIER = r"[A-Za-z#$@][A-Za-z0-9#$@-]{0,7}"

@@ -278,10 +278,12 @@ def test_start_catalogue_is_the_operator_list_only_when_the_source_registers_all
 
 
 def test_ceilings_are_constants_and_settings_can_only_lower_them():
-    assert answer_tools.MAX_PLANNING_CALLS == 6
-    assert answer_tools.MAX_SOURCE_CALLS == 4
-    assert dict(answer_tools.SOURCE_CALL_CEILINGS) == {"zos": live_state.MAX_TOOL_CALLS} == {"zos": 2}
-    assert answer_tools.MAX_MANUALS_SEARCHES == 2
+    assert answer_tools.MAX_PLANNING_CALLS == 12
+    assert answer_tools.MAX_SOURCE_CALLS == 6
+    assert dict(answer_tools.SOURCE_CALL_CEILINGS) == {"zos": 6}
+    # The ordinary read path keeps its own two reads per request (ADR-0003 decision 7).
+    assert live_state.MAX_TOOL_CALLS == 2
+    assert answer_tools.MAX_MANUALS_SEARCHES == 4
     assert dict(answer_tools.SOURCE_TOOLS) == {"dataset_read": "zos", "manuals_search": "manuals"}
     assert tuple(answer_tools.SOURCE_TOOLS) == config.TOOL_RESEARCH_TOOL_NAMES
     for table in (answer_tools.SOURCE_TOOLS, answer_tools.SOURCE_CALL_CEILINGS):
@@ -292,9 +294,9 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert defaults.tool_research_enabled is False and defaults.tool_research_tools == ""
     assert (defaults.tool_research_max_steps, defaults.tool_research_max_zos_calls) == (6, 2)
     assert defaults.tool_research_max_searches == 2
-    for field, over in (("tool_research_max_steps", 7), ("tool_research_max_zos_calls", 3),
+    for field, over in (("tool_research_max_steps", 13), ("tool_research_max_zos_calls", 7),
                         ("tool_research_max_steps", 0), ("tool_research_max_zos_calls", 0),
-                        ("tool_research_max_searches", 3), ("tool_research_max_searches", 0)):
+                        ("tool_research_max_searches", 5), ("tool_research_max_searches", 0)):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, **{field: over})
 
@@ -356,17 +358,35 @@ async def test_the_planning_call_ceiling_holds_even_if_every_source_ceiling_were
     names = _names()
     model, reads = ScriptedModel(lambda: next(names)), Reads()
     ledger = await _run(model, reads, settings=_settings().model_copy(
-        update={"tool_research_max_zos_calls": 99}))
-    # The total source-call ceiling leaves no fifth read to offer, so no fifth planning call
-    # is made; six planning calls is the outer bound.
-    assert len(reads.calls) == answer_tools.MAX_SOURCE_CALLS == 4
-    assert ledger.stop_reason == "source_call_limit" and len(model.calls) == 4
+        update={"tool_research_max_zos_calls": 99, "tool_research_max_steps": 12}))
+    # The total source-call ceiling leaves no seventh read to offer, so no seventh planning call
+    # is made; twelve planning calls is the outer bound.
+    assert len(reads.calls) == answer_tools.MAX_SOURCE_CALLS == 6
+    assert ledger.stop_reason == "source_call_limit" and len(model.calls) == 6
     monkeypatch.setattr(answer_tools, "MAX_SOURCE_CALLS", 99)
     names = _names()
     model, reads = ScriptedModel(lambda: next(names)), Reads()
     ledger = await _run(model, reads, settings=_settings().model_copy(
         update={"tool_research_max_zos_calls": 99, "tool_research_max_steps": 99}))
-    assert (ledger.stop_reason, len(model.calls), len(reads.calls)) == ("step_limit", 6, 6)
+    assert (ledger.stop_reason, len(model.calls), len(reads.calls)) == ("step_limit", 12, 12)
+
+
+async def test_at_the_defaults_the_stage_keeps_the_limits_it_had_before_the_ceilings_were_raised():
+    """The constants are ceilings only (ADR-0017 D2 as amended 2026-12-09): with every
+    tool-research Setting at its default a planner that never says done still gets two reads and
+    two searches in four planning calls, the same stop as before the constants were raised."""
+    def asks():
+        index = 0
+        while True:
+            index += 1
+            yield _ask(f"SYS1.DATA.N{index}")
+            yield _search_ask(f"LFAREA follow-up {index}")
+
+    replies, searches, reads = asks(), Searches(), Reads()
+    model = ScriptedModel(lambda: next(replies))
+    ledger = await _run_search(model, searches, reads)
+    assert (len(reads.calls), len(searches.calls), len(model.calls)) == (2, 2, 4)
+    assert ledger.stop_reason == "search_limit"
 
 
 async def test_a_lowered_zos_setting_lowers_the_ceiling():
@@ -938,7 +958,7 @@ async def test_a_lowered_search_setting_lowers_the_ceiling_and_none_can_raise_it
     ledger = await _run_search(
         ScriptedModel(lambda: next(queries)), searches,
         settings=_search_settings().model_copy(update={"tool_research_max_searches": 99}))
-    assert (len(searches.calls), ledger.stop_reason) == (2, "search_limit")
+    assert (len(searches.calls), ledger.stop_reason) == (answer_tools.MAX_MANUALS_SEARCHES, "search_limit")
 
 
 async def test_searches_and_source_calls_are_counted_apart(monkeypatch):
@@ -953,15 +973,16 @@ async def test_searches_and_source_calls_are_counted_apart(monkeypatch):
     assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("source_call_limit", 4, 4)
     assert ledger.summary() == {
         "stop_reason": "source_call_limit", "steps": 4, "source_calls": 2, "searches": 2}
-    # ...nor from the total of source calls: with the z/OS ceiling lifted, four reads still fit.
+    # ...nor from the total of source calls: with the z/OS ceiling lifted, the total's reads
+    # still fit beside the two searches.
     monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 99})
     replies = [_search_ask("first follow-up"), _ask("SYS1.DATA.N1"), _search_ask("second follow-up"),
-               _ask("SYS1.DATA.N2"), _ask("SYS1.DATA.N3"), _ask("SYS1.DATA.N4")]
+               *(_ask(f"SYS1.DATA.N{index}") for index in range(2, 8))]
     model, searches, reads = ScriptedModel(*replies), Searches(), Reads()
     ledger = await _run_search(model, searches, reads, settings=_search_settings().model_copy(
-        update={"tool_research_max_zos_calls": 99}))
+        update={"tool_research_max_zos_calls": 99, "tool_research_max_steps": 12}))
     assert (len(searches.calls), len(reads.calls)) == (2, answer_tools.MAX_SOURCE_CALLS)
-    assert (ledger.stop_reason, ledger.steps) == ("step_limit", 6)
+    assert (ledger.stop_reason, ledger.steps) == ("source_call_limit", 8)
 
 
 @pytest.mark.parametrize(("query", "stop"), [
@@ -1279,7 +1300,8 @@ async def test_at_the_search_ceiling_the_search_is_not_offered_and_a_read_is_sti
 
     model = ScriptedModel(follow_the_list)
     ledger = await _run_search(model, searches, reads)
-    assert len(searches.calls) == answer_tools.MAX_MANUALS_SEARCHES == 2
+    # The default search ceiling, tool_research_max_searches.
+    assert len(searches.calls) == 2
     assert reads.calls == [("dataset_read", "SYS1.DATA.N1", 3)]
     assert (ledger.stop_reason, ledger.steps) == ("model_done", 4)
     prompts = [call["messages"] for call in model.calls]
@@ -1306,7 +1328,8 @@ async def test_at_a_source_ceiling_its_tool_is_not_offered_and_a_search_is_still
 
     model = ScriptedModel(follow_the_list)
     ledger = await _run_search(model, searches, reads)
-    assert len(reads.calls) == answer_tools.SOURCE_CALL_CEILINGS["zos"] == 2
+    # The default z/OS ceiling, tool_research_max_zos_calls.
+    assert len(reads.calls) == 2
     assert searches.calls == [("follow-up query 1", 3)]
     assert (ledger.stop_reason, ledger.steps) == ("model_done", 4)
     prompts = [call["messages"] for call in model.calls]
@@ -1319,8 +1342,6 @@ async def test_at_a_source_ceiling_its_tool_is_not_offered_and_a_search_is_still
     assert prompts[2] == answer_tools.build_plan_messages(
         searched=("What is LFAREA?",), catalogue=("manuals_search",),
         observations=ledger.observations, hits=[_hit()])
-    # The total of source calls is a ceiling of every source tool as well.
-    assert answer_tools.MAX_SOURCE_CALLS == 4
 
 
 @pytest.mark.parametrize(("catalogue", "lowered", "replies", "stop", "told"), [

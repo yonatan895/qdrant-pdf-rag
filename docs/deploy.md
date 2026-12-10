@@ -281,8 +281,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
 - Optional application budgets (`LLM_MAX_MODEL_LEN`, `LLM_RESERVED_OUTPUT_TOKENS`,
   `LLM_THINKING_RESERVE_TOKENS_SIMPLE` / `COMPLEX`), reasoning efforts
   (`LLM_REASONING_EFFORT_SIMPLE` / `COMPLEX`), `LLM_STREAM` and the chat history
-  caps (`CHAT_MAX_TURNS` 1..50, `CHAT_MAX_PRIOR_TURN_CHARS` 200..5000)
-  and the retrieval depth (`ANSWER_HIT_LIMIT` 1..32, `RETRIEVE_MAX_CHUNKS_PER_DOC`
+  caps (`CHAT_MAX_TURNS` 1..200, `CHAT_MAX_PRIOR_TURN_CHARS` 200..200000)
+  and the retrieval depth (`ANSWER_HIT_LIMIT` 1..100, `RETRIEVE_MAX_CHUNKS_PER_DOC`
   1..10), and the agent's pasted-image limits (`CHAT_IMAGE_MAX_BYTES`
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432) follow that same precedence/export path into
@@ -1692,9 +1692,11 @@ collection created with the selected policy, and refuses unless the copy
 holds exactly the source's point ids; the cutover gates then verify the
 staging pair's distribution and placement. A physical collection squatting
 on the alias name (the pre-publication layout) is unsupported and refused,
-never migrated; deploy and validate refuse it before any change, and the
-upgrade from it is the maintenance-window procedure in
-[install and operations](install_and_ops.md#upgrade-from-a-legacy-flat-collection). Supported recovery from lost distributed storage is
+never migrated; deploy and validate refuse it before any change. Its
+migration stages are retired ([ADR-0021](adr/0021-retire-flat-collection-migration.md)):
+the refusal names 5bdf0ece as the last release with them, and a direct upgrade
+is supported from release 2cd8f67d or later
+([install and operations](install_and_ops.md#upgrade-from-a-legacy-flat-collection)). Supported recovery from lost distributed storage is
 still a fresh complete generation rebuilt from the protected originals
 (accepted downtime). Node-addressed restore, replacement-peer
 join and replica repair stay unqualified until site evidence exists. The
@@ -2839,6 +2841,30 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   ordinary answer under the default entry (ADR-0013 point 13 accepts this fallback). The grant row
   stays unused.
 
+<a id="state-of-play"></a>
+**State of play.** Off by default. One site tunable, `STATE_OF_PLAY_ENABLED=true` in
+`airgap.env` (chart `tunables.agent.STATE_OF_PLAY_ENABLED`, [site tunables](#site-tunables)),
+sets both sides: the agent's switch for the `state_of_play` field ([agent
+contract](agent.md#state-of-play)) and, with Open WebUI on, `RAG_STATE_OF_PLAY=true` on the Open
+WebUI pod, which makes the docs Pipe list one more entry, `mainframe_rag_docs.state_of_play`
+"State of play", last. Unset or `false` renders no Open WebUI variable, so the Open WebUI objects
+and every Pipe request are unchanged; `false` renders the agent variable as `"false"`.
+- **Grant the entry.** As for the other entries, an admin grants
+  `mainframe_rag_docs.state_of_play` to the docs group after the deploy.
+- **Answer length.** `STATE_OF_PLAY_MAX_TOKENS` (200..4000, unset 900, the rehearsed value)
+  caps the draft's text; the thinking reserve is added to it. It stops a runaway draft; the
+  draft's length is the prompt's job.
+- **z/OS readings.** `STATE_OF_PLAY_ZOS_STRIP_ENABLED` (unset: off). Off, a chat that holds a
+  z/OS observation gets the fixed refusal and no draft. On, each answer that read from z/OS is
+  replaced, before the model call, by a line naming what was read and when; what a later answer
+  quoted from a reading is not taken out and can reach the draft, and a person may commit the
+  draft to the team's repository. Turn it on only while every reader of that repository may read
+  every allowlisted library ([ADR-0012](adr/0012-zos-dataset-read-pilot.md), amendment of
+  2026-12-10). The lines it writes are proposed, pending the maintainer.
+- **Sharing a draft.** The entry does not share anything. Sharing a chat, the draft included, is
+  the separate chart value `openwebui.chats.share` ("Share links and temporary chats" above),
+  off by default.
+
 <a id="research-packed-cap"></a>
 **Packed-excerpt cap of research mode and tool research (ADR-0013 D4; ADR-0017 D2).** One
 optional `airgap.env` key, `RESEARCH_MAX_PACKED_EXCERPTS` (an integer from 1 to 64; a
@@ -2883,6 +2909,55 @@ deploy are unchanged.
 - **Tool research.** The key bounds tool research only through `manuals_search`
   ([below](#owui-tool-research)). Where that tool is not listed, the site observes the key
   through research mode alone, and the ledger's "in the answer" count is out of reach there.
+
+<a id="identifier-lookups"></a>
+**Identifier lookups of a long pasted message.** Off by default. Five optional `airgap.env`
+keys, all [site tunables](#site-tunables) of the agent: `IDENTIFIER_LOOKUPS_ENABLED`
+(`true`/`false`), `IDENTIFIER_LOOKUPS_MAX` (1 to 64, default 24),
+`IDENTIFIER_LOOKUPS_CONCURRENCY` (1 to 16, default 4), `IDENTIFIER_LOOKUPS_BUDGET_S` (1 to
+60, default 10) and `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS` (1 to 64, default 32). Unset (the
+default) renders no variable: manifests, release values, the output of validate and deploy,
+and every answer are unchanged.
+- **What it does.** A Docs message longer than the query length (2,000 characters) that
+  holds more identifiers than its retrieval query carries (a pasted job log) gets one exact
+  lookup per identifier, in the order they appear, and the answer opens with a line such as
+  `No supplied excerpt has an entry for: IEASYS00, DFS058I. Not checked (too many
+  identifiers or out of time): 12.` ([agent contract](agent.md#long-messages)). The line
+  claims nothing about the collection: an entry stored under a family form (`IEASYSxx` for
+  `IEASYS00`) is not an entry for the pasted identifier, so that identifier is named. No model call is added.
+- **What the numbers do.** `IDENTIFIER_LOOKUPS_MAX` lookups per message at most, later
+  identifiers counted as not checked; `IDENTIFIER_LOOKUPS_CONCURRENCY` Qdrant reads at
+  a time; after `IDENTIFIER_LOOKUPS_BUDGET_S` the lookups still running are dropped and the
+  answer goes on. A failed lookup is counted the same way and never fails the answer. `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS` bounds the retrieved excerpts a turn
+  holds once the lookups have added theirs, by research mode's rule
+  ([packed cap](#research-packed-cap)): 32 beside 16 ordinary hits leaves 16 for entries.
+- **Time.** The budget adds at most its own seconds before the answer starts. Nothing
+  compares it with `REQUEST_DEADLINE_S` (270 s in the chart; the budget's maximum is 60 s):
+  keep it well below a deadline you lower, or a long paste can end in `deadline_exceeded`.
+- **Trying it at a site.** Set `IDENTIFIER_LOOKUPS_ENABLED=true`, run `airgap:validate`
+  (it names the key under "Site tunables set" and as a measured key away from its default)
+  and `airgap:deploy`. Paste a real job log in a Docs chat and compare the answer with the
+  key unset.
+- **What to watch.** The trace of a turn that looked up carries
+  `rag.identifier_lookup_identifiers`, `_searches`, `_absent`, `_failed` and `_added` (counts
+  only; no log line or metric changes). A larger prompt takes the model longer to read, and
+  `evidence_omitted` in the response counts excerpts the prompt budget trimmed.
+- **Going back.** Remove the lines and re-run `airgap:deploy`.
+
+<a id="currency-line"></a>
+**The currency line.** Off by default. One optional `airgap.env` key, a
+[site tunable](#site-tunables) of the agent: `ANSWER_CURRENCY_LINE_ENABLED`
+(`true`/`false`). Unset renders no variable: manifests, release values, the
+output of validate and deploy, and every answer are unchanged. With it on, a
+chat answer that cites a document whose stored chunks carry the unified
+form's header ends with one line per such document, such as ``Document
+SITE-PROC-BACKUP-2026: version `3.2`, owner `Storage team`, status `current`.``
+(each value an inline code span)
+([agent contract](agent.md#the-currency-line)). The values come from the
+cited chunks' own stored header; no model call or other read is added. The
+line is only as good as the header: run the book check before ingest
+([install and ops](install_and_ops.md), "The site book check"). Going back:
+remove the line and re-run `airgap:deploy`.
 
 <a id="owui-tool-research"></a>
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured.
@@ -2954,7 +3029,18 @@ release value or script output changes, whatever the keys below hold.
   registration. The mode alone, or a list with a tool the bridge does not register, is accepted
   and lists no entry: the agent then offers nothing (it offers the whole list or none of it)
   and refuses every tool-research turn.
-- **Before turning it on.** For `dataset_read` only: z/OS reads are deployed and their probes
+- **Before turning it on.** Each tool is switched on only after its qualification receipt
+  (ADR-0017 D8): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>`, read-only,
+  works with the mode still off, and exits 0 only when every row meets the thresholds
+  ([tool-research qualification](eval.md#tool-research-qualification)). Exit 0 is necessary,
+  not sufficient. Still owed before the switch: the maintainer's approval of the thresholds
+  (until then every receipt says `thresholds` `proposed`, and an exit 0 qualifies nothing);
+  D8's paced-stream check at the site (a stream with keepalives outlives the router's idle
+  limit), recorded with the receipt; and, before the run, the agent container's memory
+  headroom, because the run loads a second agent app in that container (about 165 MB measured
+  in process with a mock model; a container that runs out of memory restarts, serving
+  included). The run calls the site's model about 20 times per pass on the pod's own gateway
+  key. For `dataset_read` only: z/OS reads are deployed and their probes
   pass ([z/OS reads](#zos-read-deploy)). The manuals search needs none of that. The agent
   refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget (20 s) and
   the answer reserve (232 s) together stay strictly below it, whatever tools are listed.
@@ -3969,7 +4055,8 @@ repeats the refusals for a direct `helm` render in
   the RACF ID is bound to one egress address. Environment: `MCP_FTP_HOST`,
   `MCP_FTP_PORT`, `MCP_FTP_TRANSPORT_MODE`, `MCP_FTP_PLAIN_ACCEPTED` (plain
   only) or `MCP_FTP_CA_FILE` (ftps only), `MCP_FTP_ENCODING`,
-  `MCP_DATASET_ALLOWLIST`, `MCP_ENABLED_TOOLS` and the optional JES prefix
+  `MCP_DATASET_ALLOWLIST`, `MCP_LIBRARY_ALLOWLIST` (only when
+  `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS` and the optional JES prefix
   lists. The credentials are Secret references only: `MCP_FTP_USER` and
   `MCP_FTP_PASSWORD` (keys `ftp-user` and `ftp-password`, the dedicated
   READ-only ID, Secret `ZOS_READ_SECRET`) and `MCP_BRIDGE_AUTH_TOKEN` (key
@@ -4016,6 +4103,43 @@ repeats the refusals for a direct `helm` render in
   scoped). Cluster-admin creates exactly one, with its `podSelector` scoped to
   `app: rag-mcp-ftp`, and the site binds the RACF ID to its terminal alias
   (D4, D8(b)). The label is part of that site contract.
+
+**What the bridge may read (D2, as amended 2026-12-09).** Two lists, both empty
+by default; reads on need at least one.
+- `ZOS_READ_DATASET_ALLOWLIST` (`zosRead.datasetAllowlist`): exact
+  sequential dataset or `DSN(MEMBER)` names. A request is read only when its
+  name equals an entry.
+- `ZOS_READ_LIBRARY_ALLOWLIST` (`zosRead.libraryAllowlist`): exact library
+  (partitioned dataset) names, such as a PROCLIB or a PARMLIB, with no member.
+  A request for `LIB(MEMBER)` is read when `LIB` equals an entry, for any
+  member name that passes the bridge's name rule. The entry is a whole name,
+  never a prefix: `SYS1.PROC` does not admit `SYS1.PROCLIB(X)`, and a name
+  one qualifier longer or shorter is a different dataset. A request for the
+  bare library is refused (no `NLST` listing), and an entry with a member,
+  wildcard, quote or relative generation is refused at validate and render.
+
+In `airgap.env`, write each of the two lists and the two JES prefix lists
+once, on one line (optionally `export` and leading blanks), as one literal:
+unquoted text without blanks, one single-quoted string or one double-quoted
+string, followed by the line end or by blanks and an optional `#` comment
+(a `#` right after a closing quote is not a comment, so that line is refused).
+Single-quote a value that holds `$`, for example
+`ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'`. The file is sourced by `sh`,
+which would turn `$#` or `$$`, a backslash or a continued line into another
+name, so after sourcing, validate and deploy compare each of the four values
+the file set with its literal (quotes removed, nothing else interpreted) and
+refuse the file unless they are byte-identical. A value set by `eval`,
+`read`, `${KEY:=...}`, another sourced file, a second assignment line or a
+quoted value spread over lines (even single-quoted) is refused the same way.
+A value that comes only from the process environment, not from the file, has
+no literal to compare with and is not checked.
+
+Either way each read is one `RETR` of one named member or dataset, with the
+same size, decoding, screening, breaker and audit rules, and the same fixed
+messages and codes. Names are upper-cased, so case is not a different dataset.
+Every member of a listed library, including one added later, is readable by
+every sign-in holder: list a library only when every holder may read all of
+it with their own ID (the D3(a) premise review covers both lists).
 
 **Refused combinations.** Both layers refuse before any cluster change, with a
 fixed message that names keys and never values (roles, dataset names,
@@ -4068,13 +4192,22 @@ addresses and paths are never shown):
   (the site security owner's written acceptance) is refused, and so is `ftps`
   without a `ZOS_FTP_CA_FILE` that holds only loadable PEM certificates.
 - D2 and D7: a dataset name that is not exact (wildcard, quote, relative
-  generation), `ZOS_READ_ENABLED_TOOLS` outside `dataset_read`, `job_status`
-  and `jes_spool_read` (`uss_read` stays unapproved), and JES tools without a
-  jobname or owner prefix. The name, prefix and tool rules are the bridge's
+  generation), a library entry that names a member, `ZOS_READ_ENABLED_TOOLS`
+  outside `dataset_read`, `job_status` and `jes_spool_read` (`uss_read`
+  stays unapproved), and JES tools without a jobname or owner prefix. The name, prefix and tool rules are the bridge's
   own, pinned against `mainframe_rag.mcp.bridge` in `tests/test_map_values.py`.
-- Missing `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_FTP_HOST`, `ZOS_FTP_HOST_IP` (it
-  defaults to an IPv4 `ZOS_FTP_HOST`) or `ZOS_FTP_PASSIVE_PORTS`. An IPv4 host
+- Missing both `ZOS_READ_DATASET_ALLOWLIST` and `ZOS_READ_LIBRARY_ALLOWLIST`
+  (the message names `ZOS_READ_DATASET_ALLOWLIST`, as it did before the library
+  list), or missing `ZOS_FTP_HOST`, `ZOS_FTP_HOST_IP` (it defaults to an
+  IPv4 `ZOS_FTP_HOST`) or `ZOS_FTP_PASSIVE_PORTS`. An IPv4 host
   that differs from `ZOS_FTP_HOST_IP` is refused: the bridge reaches one host.
+- A `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`,
+  `ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES` value the
+  env file set that is not byte-identical to its one one-line literal, reads
+  on or off: `sh` changed it when sourcing the file, or the file set it
+  without such a line, so the bridge would get a name the operator did not
+  write. The message names the key and the file, asks for the value written
+  once on one line, single-quoted when it holds `$`, and never shows it.
 - `FEEDBACK_ENABLED=true` is **not** refused (D6, Option 7A): the agent
   suppresses the answer record on observation-bearing turns instead.
 
@@ -4214,7 +4347,9 @@ else follows from the entry.
 - **What one entry gives.** `airgap:validate`, `airgap:config -- check` and the values mapper
   refuse a value outside the entry, before any change, with one fixed message that shows no
   value: `KEY must be an integer from A to B`, `KEY must be a number from A to B`,
-  `KEY must be true/false` or `KEY must be one of a, b`. The mapper writes
+  `KEY must be true/false`, `KEY must be one of a, b` or, for a text key, `KEY must be`
+  followed by the shape it takes (`QUERY_HEBREW_PREFIXES must be one to 40 prefixes of one
+  or two Hebrew letters, separated by commas`). The mapper writes
   `tunables.<pod>.<KEY>` only for a key that is set, and one block shared by the pod templates
   (`mainframe-rag.tunablesEnv`) renders the variable into each pod the entry lists: the agent
   Deployment, the ingest Job, or both. A generations Job gets none. With no tunable set, no
@@ -4223,7 +4358,8 @@ else follows from the entry.
   typed.
 - **One spelling.** An integer is plain decimal digits with an optional leading minus, a
   number is a plain decimal with an optional fraction, a boolean is exactly `true` or
-  `false`, and `KEY=` is unset. Digits are the ASCII ones; leading zeros are taken and
+  `false`, a text key's value matches its entry's pattern whole (the chart schema holds the
+  same pattern), and `KEY=` is unset. Digits are the ASCII ones; leading zeros are taken and
   rendered plainly (`0024` renders 24). `+24`, `24.0` for an integer, `1_0`, an exponent
   and a value with a blank or a line end are refused. The scripts are stricter than the
   application's own parser and never looser: every value they accept is the value the pod
@@ -4249,7 +4385,8 @@ else follows from the entry.
   `KEY is a site tunable, which the task command line does not carry: set it in the operator file (airgap.env) or the environment`.
 - **Operator range.** It lies inside the Setting's own range and is listed beside the key in
   the generated block of `airgap.env.example`. No value in it switches a guard off or means
-  "no limit"; where the Setting's default does (`TOOL_RESEARCH_DEADLINE_S`, whose 0 keeps the
+  "no limit" (one exception, by the maintainer's decision of 2026-12-10:
+  `STATE_OF_PLAY_ZOS_STRIP_ENABLED`, under its premise, [state of play](#state-of-play)); where the Setting's default does (`TOOL_RESEARCH_DEADLINE_S`, whose 0 keeps the
   request deadline), the key has no spelling for it and unset keeps it.
 - **What validate and deploy print.** With any tunable set, one line
   `Site tunables set: KEY=value, ...`. An entry's class is `operational` (a timeout, retry
@@ -4269,6 +4406,42 @@ else follows from the entry.
   hand edits: delete the Setting's name from that file's `UNKEYED` list when it is listed
   there as not yet keyed (the completeness test fails with the name until then), and name
   the key in the Setting's row of the Settings catalogue in [agent.md](agent.md).
+
+<a id="search-fixes-rollout"></a>
+**Hebrew prefix variants and dotted-name phrases (default off).** Two query-side search
+fixes, each a measured agent key with no model call ([retrieval](retrieval.md#hebrew-prefix-variants)
+§§7b, 7c, with the numbers measured on generated documents on a dev host).
+`QUERY_HEBREW_PREFIX_VARIANTS_ENABLED=true` needs nothing else; `QUERY_HEBREW_PREFIXES` and
+`QUERY_HEBREW_VARIANT_MAX_TERMS` tune it. The phrase match needs the index first: set
+`INGEST_TEXT_PHRASE_INDEX_ENABLED=true`, deploy, run an ordinary ingest (a live generation
+without the index gets a carried generation: no re-embed, no model calls when carry
+applies, a second generation's storage until the superseded one is disposed of, and again
+after each hand re-point to a generation without the index), and confirm that a later
+ingest run logged `action: text_phrase_index` with `index: present`. Then set
+`RETRIEVE_NAME_PHRASE_ENABLED=true` and deploy. If the generation being served has no index
+(the order skipped, or a hand re-point), a phrase request the server refuses makes the
+search the ordinary one and each such search logs a `name_phrase_fallback` warning (error
+type only); a server that scans instead answers more slowly, and past
+`RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (2000 by default) the search is again the ordinary one with
+that warning (expected from the client, proved by the sim lane, not observed on the dev
+host). A crash while a carried generation
+is being copied makes the next run re-embed every document, as for any clone; remove the
+partial generation, its control collection and the publish state file before the rerun
+and it carries instead ([ingest](ingest.md#dotted-name-phrase-index)). Turning a key off is
+the rollback; the index stays and search does not read it while the agent key is off (its
+memory and build time on a production-size collection are not measured).
+
+<a id="name-sweep-rollout"></a>
+**Where-used by exact name (default off).** `POST /v1/where-used` reads the same index
+([retrieval](retrieval.md#name-sweep) §7d): publish an ingest run with
+`INGEST_TEXT_PHRASE_INDEX_ENABLED=true` as above; without the index the route refuses with
+`name_sweep_index_missing` and scans nothing. Before turning the route on, compare counts in
+the agent pod with `python -m mainframe_rag.tools.name_sweep_count NAME --doc-id <the
+converted library>` against the operator's own ISPF search of that library (counts and states
+only; it needs no route key; exit codes in retrieval §7d). The sweep also finds each
+`QUERY_HEBREW_PREFIXES` prefix written straight onto the name. Then set `NAME_SWEEP_ENABLED=true` and deploy;
+`NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_MAX_PAGES` and `NAME_SWEEP_TIMEOUT_S` bound one sweep.
+Unsetting the key removes the route.
 
 Maintenance modes follow the same path:
 `INGEST_REINGEST`, `INGEST_RETIRE_DOCS` and `INGEST_AUTHORIZE_FROM_CATALOG` are `OPERATOR_ENV_KEYS` validated by
