@@ -125,9 +125,11 @@ html_theme_options = {
 # protected (some modules' bytes are the ingest rules version), so these are
 # filtered here rather than edited. Real failures stay fatal under -W: import
 # errors (autodoc.import_object), unresolved toctree entries and broken
-# references to documented objects. The ambiguous ``type`` cross-reference
-# between CoreToken.type and CoreFinal.type is dropped by one exact-message
-# filter below, so ``ref.python`` stays fatal for every other broken reference.
+# references to documented objects. Two ambiguous cross-references are dropped
+# by exact-message filters below (``type`` between CoreToken.type and
+# CoreFinal.type; ``Tool``, the name of both the gateways' tool record and the
+# page-image arm's run record, where a signature outside either module names
+# it), so ``ref.python`` stays fatal for every other broken reference.
 suppress_warnings = ["docutils"]
 
 
@@ -158,13 +160,17 @@ def _skip_mock_artifacts(app, what, name, obj, skip, options):
 _KNOWN_AMBIGUOUS = (
     "more than one target found for cross-reference 'type': "
     "mainframe_rag.agent.answer_core.CoreToken.type, "
-    "mainframe_rag.agent.answer_core.CoreFinal.type"
+    "mainframe_rag.agent.answer_core.CoreFinal.type",
+    "more than one target found for cross-reference 'Tool': "
+    "mainframe_rag.eval.page_image_arm.Tool, "
+    "mainframe_rag.gateways.common.Tool",
 )
 
 
 class _DropKnownAmbiguity(logging.Filter):
     def filter(self, record):
-        return _KNOWN_AMBIGUOUS not in record.getMessage()
+        message = record.getMessage()
+        return not any(known in message for known in _KNOWN_AMBIGUOUS)
 
 
 def _install_filter(app):
