@@ -357,7 +357,9 @@ they wrap `retire_legacy.sh`, `images/openwebui/Containerfile` and
 `airgap:config` joins them: `show`/`check` over the operator-key
 registry's surfaces, wrapped by `scripts/airgap/config.sh`. `airgap:qualify-tools` wraps
 `scripts/airgap/qualify_tools.sh` (read-only; [tool-research qualification](eval.md#tool-research-qualification))
-and takes its flags after `--`.
+and takes its flags after `--`. `airgap:read-whole-probe` wraps `scripts/airgap/read_whole_probe.sh`
+(read-only; [read whole](deploy.md#read-whole)) and takes `DOCUMENT=` and an optional `MEMBER=`
+as Task variables.
 
 ### Retained local Helm acceptance and maintenance
 
