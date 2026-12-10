@@ -3969,6 +3969,28 @@ def test_every_spelling_of_the_paced_check_record_gives_one_verdict_at_every_lay
         ("manuals_search", "splunk_search"), 301.0)
 
 
+def test_a_lifting_spelling_of_the_record_still_holds_the_deadline_below_the_unset_route(monkeypatch, mapper_env,
+                                                                                         tmp_path, capsys):
+    """With ROUTE_TIMEOUT_S unset the route is 300 s: a mode deadline of 301 is refused at validate
+    and deploy whichever spelling lifts the range (the agent, which never sees the route, starts)."""
+    from scripts.airgap import model_config
+
+    _splunk_env(monkeypatch, tmp_path, config=_smf_gateway_doc())
+    for key, value in {**_SPLUNK_TOOL, "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "Yes",
+                       "TOOL_RESEARCH_DEADLINE_S": "301"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("ROUTE_TIMEOUT_S", raising=False)
+    refused = "TOOL_RESEARCH_DEADLINE_S must be below ROUTE_TIMEOUT_S: a tool-research turn's own deadline"
+    assert model_config.main([]) == 1 and refused in capsys.readouterr().err
+    r, _ = mapper_env()
+    assert r.returncode != 0 and refused in r.stderr
+    started = _agent_settings(monkeypatch, {}, REQUEST_DEADLINE_S="270", TOOL_RESEARCH_ENABLED="true",
+                              TOOL_RESEARCH_TOOLS="manuals_search,splunk_search", TOOL_RESEARCH_DEADLINE_S="301",
+                              TOOL_RESEARCH_SPLUNK_PACED_CHECK="Yes", TOOL_RESEARCH_SPLUNK_URL="http://gw:8080",
+                              TOOL_RESEARCH_SPLUNK_SECRET="k" * 32, ZOWE_MCP_ENABLED="false")
+    assert started.tool_research_deadline_s == 301.0
+
+
 # The layer table's cross product: every combination the mapper (validate, deploy) accepts the
 # agent starts with, and every one the mapper refuses the agent refuses too, but for the rules
 # named here, which only the mapper holds. (The chart is held

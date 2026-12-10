@@ -202,7 +202,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   was retired and an explicit false fails closed.
   `validate.sh` rejects any other value before the pipeline pushes
   images; the diagnostic names the key, never the value. One parser
-  (`model_config.parse_strict_bool`) serves preflight and `map_values.py`.
+  (`tunables.parse_strict_bool`, re-exported by `model_config`) serves preflight,
+  `map_values.py` and the paced-check record's lifted deadline range.
 - `validate.sh` and `deploy.sh` need only a namespace-admin identity.
   The validate reachability probe is
   API discovery (`get --raw /api`): an anonymous or invalid identity fails, and
