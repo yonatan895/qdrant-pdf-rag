@@ -34,7 +34,12 @@ from mainframe_rag.agent.live_state import (
     ZOS_WINDOW_SHARE,
     ZosObservation,
 )
-from mainframe_rag.agent.prompt_frames import EXCERPT_CLOSE, EXCERPT_OPEN, neutralize_frames
+from mainframe_rag.agent.prompt_frames import (
+    EXCERPT_CLOSE,
+    EXCERPT_OPEN,
+    neutralize_before,
+    neutralize_frames,
+)
 from mainframe_rag.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION, SplunkObservation
 from mainframe_rag.agent.tokenizer import PromptWindowExceededError, estimate_tokens
 from mainframe_rag.agent.user_message import (
@@ -1630,6 +1635,7 @@ def _build_prompt(
 
     parts: list[str] = []
     context_entries: list[str] = []
+    splunk_entry: str | None = None
     context_bits = []
     if product:
         context_bits.append(f"product: {product}")
@@ -1644,7 +1650,8 @@ def _build_prompt(
         # Cap caller telemetry like chunk text so one huge Splunk dump cannot starve excerpts.
         if len(splunk_text) > splunk_context_max_chars:
             splunk_text = splunk_text[:splunk_context_max_chars].rstrip() + _TRUNCATED_SUFFIX
-        context_entries.append(f"{SPLUNK_HEADER}\n" + splunk_text)
+        splunk_entry = f"{SPLUNK_HEADER}\n" + splunk_text
+        context_entries.append(splunk_entry)
     if spl:
         system_content = SYSTEM_PROMPT + SYSTEM_PROMPT_COMPLEX_EXTENSION + SYSTEM_PROMPT_SPL_EXTENSION
     elif coding:
@@ -1705,6 +1712,11 @@ def _build_prompt(
             context_entries.append(zos_block)
             zos_omitted_each.append(omitted)
         zos_omitted = zos_omitted_each[0]
+        if splunk_entry is not None:
+            # Once more joined to the observation block after it, whose header is code-written:
+            # the context's end must not complete a delimiter with that header's words.
+            at = context_entries.index(splunk_entry)
+            context_entries[at] = neutralize_before(splunk_entry, "\n\n" + context_entries[at + 1])
     message_text = query
     # Estimator under-pricing of the fitted message (0 within `query_max_chars`).
     message_drift = 0

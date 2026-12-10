@@ -26,10 +26,15 @@ then:
   first), the bracket rewritten as `&lt;`.
 
 A form outside this folding is not found: a confusable missing from `_FOLD`, a letter that
-only looks like another in some fonts (a capital I for an l), a misspelling, an encoding such
-as HTML entities. Neutralising reduces forgery; it cannot exclude it. Each builder neutralises
-a frame's body after its parts are joined and cuts and prices the neutralised text, so a
-rewrite never grows a prompt past a cut. Text that holds no delimiter is returned unchanged.
+only looks like another in some fonts (a capital I for an l), a misspelling, a synonym or the
+words reordered, an encoding such as HTML entities, punctuation between the words, brackets of
+another shape. Neutralising reduces forgery; it cannot exclude it. Each builder neutralises a
+frame's body after its parts are joined and cuts and prices the neutralised text; two prices
+are approximate and the final count of the whole prompt holds them: an excerpt's header and
+body are priced apart but shipped joined, and `neutralize_before` checks the caller's Splunk
+context against the code-written block after it once that block is built. The z/OS bridge
+neutralises each part of a job-log window before it measures and trims it. Text that holds no
+delimiter is returned unchanged.
 
 Covered: retrieved excerpts, site-source reads, image transcriptions and the caller's Splunk
 context (text the user did not type), and every text the planning prompts show. Not covered:
@@ -239,6 +244,17 @@ def neutralize_frames(text: str) -> str:
     """`text` with every delimiter of every listed frame, found under the stated folding,
     rewritten inert; text with none is returned unchanged."""
     return _rewritten(text, _edits(text, observations_only=False))
+
+
+def neutralize_before(text: str, following: str) -> str:
+    """`neutralize_frames(text)`, then every delimiter that starts in it and is completed by
+    `following` (code-written text placed right after it, left unchanged) rewritten as far
+    as the end of `text`: a join with what comes next cannot spell a delimiter either."""
+    safe = neutralize_frames(text)
+    edits = [(start, min(end, len(safe)), replacement)
+             for start, end, replacement in _edits(safe + following, observations_only=False)
+             if start < len(safe)]
+    return _rewritten(safe, edits)
 
 
 def neutralized_cut(cut: Callable[[int], str], limit: int) -> str:

@@ -221,7 +221,8 @@ def build_plan_messages(
     sections.append(f"Searched query: {neutralize_frames(query)}")
     if prior_followups:
         listed = "\n".join(f"- {neutralize_frames(item)}" for item in prior_followups)
-        sections.append(f"Already searched follow-up queries:\n{listed}")
+        # Once more over the joined list: a delimiter split between two follow-ups.
+        sections.append(f"Already searched follow-up queries:\n{neutralize_frames(listed)}")
     # Once more over the joined body: a delimiter split between a heading and its text.
     excerpt_blocks = neutralize_frames(excerpt_blocks)
     sections.append(f"{data_open(EXCERPTS_DATA)}\n{excerpt_blocks}\n{data_close(EXCERPTS_DATA)}")
