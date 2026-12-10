@@ -9,6 +9,7 @@ here, preserve the "filters in prefetch" contract. architecture.md 4.5.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 import unicodedata
@@ -24,6 +25,7 @@ from qdrant_client import models
 if TYPE_CHECKING:
     from mainframe_rag.config import Settings
 
+from mainframe_rag.logs import error_type, json_log
 from mainframe_rag.ports import (
     AsyncQdrantReader,
     AsyncReaderAdapter,
@@ -39,6 +41,12 @@ from mainframe_rag.retrieve.filters import (
     parse_query,
     query_kind,
 )
+from mainframe_rag.retrieve.hebrew import parse_prefixes, sparse_variant_text
+from mainframe_rag.retrieve.name_phrase import (
+    dataset_names,
+    phrase_filter,
+    phrase_slots,
+)
 from mainframe_rag.retrieve.rewrite import expand_query, should_rewrite
 from mainframe_rag.retrieve.screen import screen_query
 from mainframe_rag.retrieve.split import split_query
@@ -47,6 +55,7 @@ from mainframe_rag.tracing import bind_module_tracer, start_as_current_span
 # Proxy tracer: no-op until a real provider is installed (issue #83 — the
 # agent's lifespan installs one when OTEL_EXPORTER_OTLP_ENDPOINT is set).
 tracer = trace.get_tracer("mainframe-rag.retrieve")
+log = logging.getLogger("retrieve")
 bind_module_tracer(__name__, "tracer", "mainframe-rag.retrieve")
 
 PREFETCH_LIMIT = 40
@@ -610,6 +619,33 @@ def diversify_hits(
     return selected
 
 
+def _phrase_candidates(
+    named: list[SearchHit],
+    ordinary: list[SearchHit],
+    limit: int,
+    max_per_page: int,
+    max_per_doc: int,
+) -> list[SearchHit]:
+    """The dotted-name rule's candidate order (docs/retrieval.md section 7c): the phrase
+    pool's hits first, in their own order, at most phrase_slots(limit) of them and within
+    both diversification caps on their own (no backfill), then the ordinary hits without
+    those. diversify_hits then runs over the whole list as it does over the ordinary one,
+    so the ordinary fill counts the phrase hits' pages and documents."""
+    head: list[SearchHit] = []
+    pages: dict[tuple[str, str], int] = {}
+    docs: dict[str, int] = {}
+    for hit in named:
+        if len(head) >= phrase_slots(limit):
+            break
+        page, doc = _page_key(hit), hit.doc_id
+        if pages.get(page, 0) < max_per_page and docs.get(doc, 0) < max_per_doc:
+            pages[page] = pages.get(page, 0) + 1
+            docs[doc] = docs.get(doc, 0) + 1
+            head.append(hit)
+    taken = {hit.chunk_id for hit in head}
+    return head + [hit for hit in ordinary if hit.chunk_id not in taken]
+
+
 _memoized_reranker: tuple[tuple[object, ...], Reranker | None] | None = None
 
 
@@ -688,6 +724,26 @@ def _effective_query(settings: Settings | None, query: str) -> str:
     if settings and settings.acronym_expansion_enabled and should_rewrite(query):
         return expand_query(query)
     return query
+
+
+def sparse_query_text(settings: Settings | None, text: str) -> str:
+    """The text one retrieval leg hands the BM25 query encoder: the leg's text, plus its
+    Hebrew prefix variants when that key is on (retrieve/hebrew.py). The dense leg, the
+    filters and the rerank text keep the leg's own text. No model call."""
+    if settings is None or not settings.query_hebrew_prefix_variants_enabled:
+        return text
+    return sparse_variant_text(
+        text, parse_prefixes(settings.query_hebrew_prefixes), settings.query_hebrew_variant_max_terms
+    )
+
+
+def name_phrase_filter(settings: Settings | None, query: str) -> models.Filter | None:
+    """The dotted-name phrase filter of the operator's question when that key is on and the
+    question names a data set (retrieve/name_phrase.py), each name also with every prefix of
+    QUERY_HEBREW_PREFIXES glued on (whether or not the Hebrew variants are on); else None."""
+    if settings is None or not settings.retrieve_name_phrase_enabled:
+        return None
+    return phrase_filter(dataset_names(query), parse_prefixes(settings.query_hebrew_prefixes))
 
 
 def _split_paths_for(settings: Settings | None, query: str) -> tuple[list[str], str]:
@@ -1040,6 +1096,42 @@ async def _prefetch_leg_points(
     )
 
 
+async def _phrase_prefetch(
+    client: AsyncQdrantReader,
+    collection: str,
+    leg_vecs: list[tuple[list[float], list[int], list[float]]],
+    flt: models.Filter | None,
+    phrase_flt: models.Filter,
+    prefetch_limit: int,
+    dense_params: models.SearchParams | None = None,
+    timeout_s: float | None = None,
+) -> list[tuple[list[models.ScoredPoint], list[models.ScoredPoint]]] | None:
+    """The dotted-name key's own prefetch: per leg, one batched dense + BM25 query under the
+    query's filter AND the name phrase (docs/retrieval.md section 7c). None when the server
+    errors, refuses it (a generation without the phrase index, say) or takes longer than
+    `timeout_s` (RETRIEVE_NAME_PHRASE_TIMEOUT_MS): the search then runs as with the key off,
+    and a text-free warning names only the error type. Tried once per search, never
+    retried."""
+    named = phrase_flt if flt is None else models.Filter(must=[flt, phrase_flt])
+
+    async def one_leg(
+        dense_vec: list[float], sparse_idx: list[int], sparse_val: list[float]
+    ) -> tuple[list[models.ScoredPoint], list[models.ScoredPoint]]:
+        dense_req, sparse_req = _build_prefetch_requests(
+            dense_vec, sparse_idx, sparse_val, named, prefetch_limit, dense_params
+        )
+        responses = await client.query_batch_points(collection, requests=[dense_req, sparse_req])
+        return responses[0].points, responses[1].points
+
+    try:
+        return await asyncio.wait_for(
+            _gather_fail_fast(*(one_leg(*leg) for leg in leg_vecs)), timeout_s
+        )
+    except Exception as exc:  # noqa: BLE001 - any failure falls back to the ordinary search
+        log.warning(json_log("retrieve", "name_phrase_fallback", error=error_type(exc)))
+        return None
+
+
 async def async_search(
     client: AsyncQdrantReader,
     embedder: Embedder,
@@ -1058,6 +1150,7 @@ async def async_search(
     When reranking is enabled, fused candidates (top-50) are scored by the cross-encoder."""
     identifiers = parse_query(query)
     flt, fallback_flt = _query_filters(identifiers, product, version)
+    phrase_flt = name_phrase_filter(settings, query)
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
         settings, reranker, query, identifiers.has_identifiers
@@ -1098,7 +1191,9 @@ async def async_search(
                 asyncio.to_thread(embedder.dense_query, list(eff_legs))
             )
             sparse_task = asyncio.create_task(
-                asyncio.to_thread(embedder.sparse_query, list(eff_legs))
+                asyncio.to_thread(
+                    embedder.sparse_query, [sparse_query_text(settings, leg) for leg in eff_legs]
+                )
             )
             try:
                 dense_vecs, sparse_vecs = await asyncio.gather(dense_task, sparse_task)
@@ -1133,7 +1228,7 @@ async def async_search(
             },
         ):
             t0 = time.monotonic()
-            prefetched = await _prefetch_leg_points(
+            ordinary = _prefetch_leg_points(
                 client,
                 collection,
                 leg_vecs,
@@ -1143,6 +1238,24 @@ async def async_search(
                 _dense_search_params(settings),
                 retrieve_payload_fields(settings),
             )
+            phrase_prefetched = None
+            if phrase_flt is None:
+                prefetched = await ordinary
+            else:
+                phrase_task = asyncio.create_task(
+                    _phrase_prefetch(
+                        client, collection, leg_vecs, flt, phrase_flt, prefetch_limit,
+                        _dense_search_params(settings),
+                        settings.retrieve_name_phrase_timeout_ms / 1000 if settings else None,
+                    )
+                )
+                try:
+                    prefetched = await ordinary
+                except BaseException:
+                    phrase_task.cancel()
+                    await asyncio.gather(phrase_task, return_exceptions=True)
+                    raise
+                phrase_prefetched = await phrase_task
             leg_dense_points = [dense for dense, _, _ in prefetched]
             leg_sparse_points = [sparse for _, sparse, _ in prefetched]
             filter_fallback = any(retried for _, _, retried in prefetched)
@@ -1167,65 +1280,89 @@ async def async_search(
             else [parse_query(sub).message_ids for sub in sub_queries]
         )
 
-        if rerank_active and active_reranker is not None:
-            from mainframe_rag.retrieve.rerank import rerank_candidates
+        async def _ranked(
+            leg_dense_points: list[list[models.ScoredPoint]],
+            leg_sparse_points: list[list[models.ScoredPoint]],
+        ) -> list[SearchHit]:
+            """One prefetched pool fused and reranked when active (not yet diversified)."""
+            if rerank_active and active_reranker is not None:
+                from mainframe_rag.retrieve.rerank import rerank_candidates
 
-            rrf_limit = settings.rerank_candidates if settings else 50
-            fused_lists = [
-                _fuse_with_span(dp, sp, w, k, rrf_limit, type_boosts=boosts, entry_ids=eids)
-                for (dp, sp), w, eids in zip(
-                    zip(leg_dense_points, leg_sparse_points, strict=True),
-                    leg_weights,
-                    leg_entry_ids,
-                    strict=True,
-                )
-            ]
-            if split_mode == "single":
-                fused = fused_lists[0]
-            elif split_mode == "comparative":
-                fused = interleave_split_hits(fused_lists, k, rrf_limit)
+                rrf_limit = settings.rerank_candidates if settings else 50
+                fused_lists = [
+                    _fuse_with_span(dp, sp, w, k, rrf_limit, type_boosts=boosts, entry_ids=eids)
+                    for (dp, sp), w, eids in zip(
+                        zip(leg_dense_points, leg_sparse_points, strict=True),
+                        leg_weights,
+                        leg_entry_ids,
+                        strict=True,
+                    )
+                ]
+                if split_mode == "single":
+                    fused = fused_lists[0]
+                elif split_mode == "comparative":
+                    fused = interleave_split_hits(fused_lists, k, rrf_limit)
+                else:
+                    fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, rrf_limit)
+                t_rr = time.monotonic()
+                # Cross-encoder scoring is sync HTTP (batches of settings.rerank_batch_size);
+                # offload like the embed leg above (review S1).
+                with start_as_current_span(
+                    tracer,
+                    "retrieve.rerank",
+                    kind=SpanKind.CLIENT,
+                    attributes={"rag.candidates": len(fused)},
+                ) as rr_span:
+                    fusion_alpha = settings.rerank_fusion_alpha if settings else 1.0
+                    reranked = await asyncio.to_thread(
+                        rerank_candidates, query, fused, active_reranker, alpha=fusion_alpha
+                    )
+                    rr_span.set_attributes(
+                        {
+                            "rag.rerank_scores": ",".join(f"{h.score:.3f}" for h in reranked[:5]),
+                            "rag.rerank_alpha": fusion_alpha,
+                        }
+                    )
+                timings["rerank_ms"] = timings.get("rerank_ms", 0) + int((time.monotonic() - t_rr) * 1000)
+                fused = reranked
             else:
-                fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, rrf_limit)
-            t_rr = time.monotonic()
-            # Cross-encoder scoring is sync HTTP (batches of settings.rerank_batch_size);
-            # offload like the embed leg above (review S1).
-            with start_as_current_span(
-                tracer,
-                "retrieve.rerank",
-                kind=SpanKind.CLIENT,
-                attributes={"rag.candidates": len(fused)},
-            ) as rr_span:
-                fusion_alpha = settings.rerank_fusion_alpha if settings else 1.0
-                reranked = await asyncio.to_thread(
-                    rerank_candidates, query, fused, active_reranker, alpha=fusion_alpha
-                )
-                rr_span.set_attributes(
-                    {
-                        "rag.rerank_scores": ",".join(f"{h.score:.3f}" for h in reranked[:5]),
-                        "rag.rerank_alpha": fusion_alpha,
-                    }
-                )
-            timings["rerank_ms"] = int((time.monotonic() - t_rr) * 1000)
-            fused = reranked
-        else:
-            fuse_limit = max(limit * 3, 24)
-            fused_lists = [
-                _fuse_with_span(dp, sp, w, k, fuse_limit, type_boosts=boosts, entry_ids=eids)
-                for (dp, sp), w, eids in zip(
-                    zip(leg_dense_points, leg_sparse_points, strict=True),
-                    leg_weights,
-                    leg_entry_ids,
-                    strict=True,
-                )
-            ]
-            if split_mode == "single":
-                fused = fused_lists[0]
-            elif split_mode == "comparative":
-                fused = interleave_split_hits(fused_lists, k, fuse_limit)
-            else:
-                fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, fuse_limit)
+                fuse_limit = max(limit * 3, 24)
+                fused_lists = [
+                    _fuse_with_span(dp, sp, w, k, fuse_limit, type_boosts=boosts, entry_ids=eids)
+                    for (dp, sp), w, eids in zip(
+                        zip(leg_dense_points, leg_sparse_points, strict=True),
+                        leg_weights,
+                        leg_entry_ids,
+                        strict=True,
+                    )
+                ]
+                if split_mode == "single":
+                    fused = fused_lists[0]
+                elif split_mode == "comparative":
+                    fused = interleave_split_hits(fused_lists, k, fuse_limit)
+                else:
+                    fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, fuse_limit)
+            return fused
 
+        # The dotted-name rule (section 7c): phrase hits first, at most half of the result,
+        # then the ordinary hits, all under the same diversification caps; the ordinary pool
+        # alone when the key is off, the question names no data set, no chunk holds the
+        # name, or the phrase request failed.
+        named_hits: list[SearchHit] = []
+        if phrase_prefetched and any(dense or sparse for dense, sparse in phrase_prefetched):
+            named_hits = await _ranked(
+                [dense for dense, _ in phrase_prefetched],
+                [sparse for _, sparse in phrase_prefetched],
+            )
+        fused = await _ranked(leg_dense_points, leg_sparse_points)
+        if named_hits:
+            fused = _phrase_candidates(named_hits, fused, limit, max_per_page, max_per_doc)
         hits = _diversify_with_span(fused, limit, max_per_page, max_per_doc)
+        if phrase_flt is not None:
+            span.set_attribute(
+                "rag.name_phrase",
+                "error" if phrase_prefetched is None else ("hits" if named_hits else "none"),
+            )
         span.set_attributes(
             {
                 "rag.query_kind": query_kind(identifiers),

@@ -151,7 +151,7 @@ class QdrantPoints(QdrantReader, Protocol):
         collection_name: str,
         *,
         field_name: str,
-        field_schema: models.PayloadSchemaType,
+        field_schema: models.PayloadSchemaType | models.PayloadSchemaParams,
     ) -> models.UpdateResult: ...
 
     def update_collection(

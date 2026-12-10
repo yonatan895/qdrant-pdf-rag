@@ -3050,6 +3050,7 @@ SERVING_ENTRY_MODULES = (
     "mainframe_rag.ops.__main__",
     "mainframe_rag.ops.cli",
     "mainframe_rag.eval.tool_qualification",
+    "mainframe_rag.tools.name_sweep_count",
 )
 PDF_SCOPE_ENTRY_MODULES = (
     "mainframe_rag.ingest.run_ingest",

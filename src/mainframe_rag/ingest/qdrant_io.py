@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from qdrant_client import models
@@ -29,6 +29,17 @@ BULK_INDEXING_THRESHOLD_KB = 1 << 30
 DEFAULT_INDEXING_THRESHOLD_KB = 20000
 
 _KEYWORD_INDEXES = ("vendor", "product", "version", "doc_id", "chunk_type", "message_ids", "members", "system_codes", "sha256", "source_rev")
+# The full-text index the dotted-name phrase match reads (INGEST_TEXT_PHRASE_INDEX_ENABLED,
+# docs/ingest.md section 8): word tokens, lower case, positions for phrases, held on disk.
+# Built from the stored text alone: no re-embed, no point changes.
+TEXT_PHRASE_FIELD = "text"
+TEXT_PHRASE_INDEX = models.TextIndexParams(
+    type=models.TextIndexType.TEXT,
+    tokenizer=models.TokenizerType.WORD,
+    lowercase=True,
+    phrase_matching=True,
+    memory=models.Memory.COLD,
+)
 
 
 def scroll_all_points(
@@ -169,7 +180,7 @@ def collection_vector_configs(
     }
 
 
-def ensure_payload_indexes(client: QdrantPoints, collection: str) -> None:
+def ensure_payload_indexes(client: QdrantPoints, collection: str, *, text_phrase: bool = False) -> None:
     for field in _KEYWORD_INDEXES:
         client.create_payload_index(
             collection, field_name=field, field_schema=models.PayloadSchemaType.KEYWORD
@@ -177,6 +188,44 @@ def ensure_payload_indexes(client: QdrantPoints, collection: str) -> None:
     client.create_payload_index(
         collection, field_name="page_start", field_schema=models.PayloadSchemaType.INTEGER
     )
+    if text_phrase:
+        client.create_payload_index(
+            collection, field_name=TEXT_PHRASE_FIELD, field_schema=TEXT_PHRASE_INDEX
+        )
+
+
+TextPhraseIndexState = Literal["present", "absent", "unknown"]
+
+
+def text_phrase_index_state(client: QdrantReader, collection: str) -> TextPhraseIndexState:
+    """The phrase index as the collection's server config reports it: `present` (a
+    phrase-enabled full-text index on the stored text), `absent` (a readable schema that
+    holds this release's keyword indexes and nothing on the text), else `unknown` (an
+    unreadable config, a schema without the keyword indexes, as local mode reports, or a
+    text index of other parameters). Only `absent` ever starts a build."""
+    try:
+        schema = client.get_collection(collection).payload_schema
+    except Exception:  # noqa: BLE001 - an unreadable config never triggers a build
+        return "unknown"
+    return text_phrase_index_state_of(schema)
+
+
+def text_phrase_index_state_of(schema: object) -> TextPhraseIndexState:
+    """`text_phrase_index_state` of a payload schema already read (the agent reads it with
+    its own async client for the name sweep)."""
+    if not isinstance(schema, dict) or not set(_KEYWORD_INDEXES) <= set(schema):
+        return "unknown"
+    index = schema.get(TEXT_PHRASE_FIELD)
+    if index is None:
+        return "absent"
+    params = getattr(index, "params", None)
+    if (
+        getattr(index, "data_type", None) == models.PayloadSchemaType.TEXT
+        and isinstance(params, models.TextIndexParams)
+        and bool(params.phrase_matching)
+    ):
+        return "present"
+    return "unknown"
 
 
 def ensure_collection(client: QdrantPoints, settings: Settings) -> None:
@@ -199,7 +248,7 @@ def ensure_collection(client: QdrantPoints, settings: Settings) -> None:
             )
         check_collection_distribution(client, collection, settings)
         # Pre-existing collections need the indexes too: unindexed filters become scans.
-        ensure_payload_indexes(client, collection)
+        ensure_payload_indexes(client, collection, text_phrase=settings.ingest_text_phrase_index_enabled)
         return
 
     vectors_config, sparse_vectors_config = collection_vector_configs(dim, settings.dense_quantization)
@@ -210,7 +259,7 @@ def ensure_collection(client: QdrantPoints, settings: Settings) -> None:
         on_disk_payload=True,
         **settings.collection_distribution_kwargs(),
     )
-    ensure_payload_indexes(client, collection)
+    ensure_payload_indexes(client, collection, text_phrase=settings.ingest_text_phrase_index_enabled)
 
 
 def stored_doc_revisions(
@@ -412,7 +461,14 @@ def clone_collection(
         **settings.collection_distribution_kwargs(),
     )
     for field, index in sorted((getattr(info, "payload_schema", None) or {}).items()):
-        client.create_payload_index(dst, field_name=field, field_schema=index.data_type)
+        # A full-text index keeps its tokenizer and phrase setting; any other index is
+        # recreated from its type, as before.
+        schema = (
+            index.params
+            if index.data_type == models.PayloadSchemaType.TEXT and index.params is not None
+            else index.data_type
+        )
+        client.create_payload_index(dst, field_name=field, field_schema=schema)
     offset: int | str | UUID | None = None
     want: set[str] = set()
     # wait=False pipelining only on an explicit 1/1/1 policy: errors of wait=False batches go

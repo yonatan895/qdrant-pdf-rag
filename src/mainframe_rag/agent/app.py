@@ -51,8 +51,9 @@ from pydantic import (
 )
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
+from starlette.routing import BaseRoute
 
-from mainframe_rag.agent import state_of_play
+from mainframe_rag.agent import state_of_play, where_used
 from mainframe_rag.agent.admission import (
     AdmissionController,
     AdmissionRejected,
@@ -163,6 +164,7 @@ from mainframe_rag.agent.sse import (
 )
 from mainframe_rag.agent.tokenizer import build_tokenizer
 from mainframe_rag.agent.user_message import derive_retrieval_query
+from mainframe_rag.agent.where_used import WhereUsedRequest, WhereUsedResponse
 from mainframe_rag.agent.zowe_mcp import build_zowe_mcp, probe_zowe_mcp
 from mainframe_rag.config import (
     QDRANT_CLIENT_KEEPALIVE_EXPIRY_S,
@@ -192,6 +194,8 @@ from mainframe_rag.ports import (
     ZoweMCP,
     maybe_await,
 )
+from mainframe_rag.retrieve.name_sweep import scope_filter as sweep_scope
+from mainframe_rag.retrieve.name_sweep import sweep as name_sweep
 from mainframe_rag.retrieve.query import SearchHit, embedded_texts
 from mainframe_rag.retrieve.query import async_search as retrieve_search
 from mainframe_rag.retrieve.rerank import build_reranker, probe_reranker
@@ -1322,6 +1326,10 @@ async def lifespan(_app: FastAPI):
             # LIFO: unpublish first, so no late submit lands in a closing queue.
             owned.callback(_unpublish_feedback)
             feedback = feedback_client
+        # POST /v1/where-used exists only while NAME_SWEEP_ENABLED is on (agent/where_used.py):
+        # unset, every route and response is that of a deployment without it.
+        if settings.name_sweep_enabled:
+            owned.callback(_remove_route, _add_where_used_route())
         yield
 
 
@@ -2125,6 +2133,75 @@ async def _search_response(req, response, owner):
             for hit in hits
         ],
     )
+
+
+async def v1_where_used(request: Request, req: WhereUsedRequest) -> WhereUsedResponse:
+    """Every stored chunk that holds one exact name, grouped, with the coverage line
+    (agent/where_used.py): no model, embed or rerank call. Added by the lifespan only while
+    NAME_SWEEP_ENABLED is on; logs and spans carry counts, never the name or text."""
+    request_id = request.state.request_id
+    started = time.monotonic()
+    root_span = start_span(
+        tracer,
+        "v1.where_used",
+        context=parent_context(request.headers),
+        kind=SpanKind.SERVER,
+        attributes={"http.request_id": request_id},
+    )
+    with _request_span(request, root_span, "where_used", started) as owner:
+        await _admit(owner)
+        return await _within_deadline(owner, _where_used_response(owner, req))
+
+
+async def _where_used_response(owner, req):
+    request_id, started = owner.request.state.request_id, owner.started
+    physical = bound_settings(await serving_generation()).qdrant_collection
+    index = await where_used.phrase_index_state(qdrant, physical)
+    if index == "unreadable":
+        log.warning(json_log(request_id, "where_used", outcome="index_unreadable"))
+        raise AppError(503, where_used.UNREADABLE_INDEX_CODE, where_used.UNREADABLE_INDEX_MESSAGE)
+    if index != "present":
+        log.warning(json_log(request_id, "where_used", outcome="no_phrase_index", index=index))
+        raise AppError(422, where_used.NO_INDEX_CODE, where_used.NO_INDEX_MESSAGE)
+    try:
+        result = await name_sweep(
+            qdrant, physical, req.name, where_used.sweep_limits(settings),
+            scope=sweep_scope(req.product, req.version, req.doc_id),
+            prefixes=where_used.sweep_prefixes(settings),
+        )
+    except Exception as exc:
+        _span_error(owner.span, exc)
+        log.error(json_log(request_id, "where_used", error=error_type(exc)))
+        raise AppError(502, "upstream_error", "retrieval failed") from exc
+    owner.span.set_attributes({"rag.where_used.chunks": result.chunks, "rag.where_used.cut": result.cut})
+    log.info(
+        json_log(
+            request_id,
+            "where_used",
+            outcome="ok",
+            chunks=result.chunks,
+            groups=len(result.groups),
+            documents=result.documents,
+            candidates=result.candidates,
+            pages=result.pages,
+            cut=result.cut,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+        )
+    )
+    return where_used.response(request_id, result)
+
+
+def _add_where_used_route() -> BaseRoute:
+    app.router.add_api_route(
+        where_used.PATH, v1_where_used, methods=["POST"], response_model=WhereUsedResponse,
+        include_in_schema=False,
+    )
+    return app.router.routes[-1]
+
+
+def _remove_route(route: BaseRoute) -> None:
+    with contextlib.suppress(ValueError):
+        app.router.routes.remove(route)
 
 
 def evidence_service() -> EvidenceService:

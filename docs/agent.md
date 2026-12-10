@@ -38,6 +38,21 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   scroll of the control collection per page, no chunk text, no model call);
   builds published without a catalog answer 503. Contract:
   [evidence contract, Sources](evidence-contract.md#sources-profile).
+- `POST /v1/where-used` — only while `NAME_SWEEP_ENABLED` is on (default off): the lifespan
+  adds the route and removes it at shutdown, so with the key unset every method on the path is
+  the router's `not_found` 404, as on a deployment without it, and the OpenAPI document never
+  lists it. `WhereUsedRequest{name, product?, version?, doc_id?}` (unknown fields refused;
+  `name` one exact name, [retrieval §7d](retrieval.md#name-sweep)) → `WhereUsedResponse{request_id,
+  name, coverage, complete, cut, chunks, groups_count, documents, groups[{doc_id, title, heading,
+  chunks, mentions, hits[{chunk_id, page_label, page_start, page_end, chunk_type,
+  mentions}]}]}`: every stored chunk of the served generation whose text holds the name whole,
+  grouped by document and member or section, and the code-written coverage line. No chunk
+  text: the response stays up to about 3.6 KB a chunk (retrieval §7d, bytes). No model,
+  embed or rerank call; serving credentials, read-only; bounded by `NAME_SWEEP_MAX_CHUNKS`,
+  `NAME_SWEEP_MAX_PAGES` and `NAME_SWEEP_TIMEOUT_S` (`cut` names the one that ended it).
+  Refused without a confirmed full-text phrase index on the served generation (§2). Logs and
+  span attributes carry counts and the cut, never the name or text; RED metrics do not observe
+  the route (a path label would count the key-off 404 too).
 - `GET /v1/evidence/{reference}?max_bytes&product&version` — exact stored
   evidence for one cited chunk: `EvidenceResponse{request_id,
   reference, digest, completeness ("complete"), build_id, chunk_id,
@@ -502,6 +517,8 @@ request and of a chat stream refused before its response starts.
 | `overloaded` / `the service is at capacity; retry later` | 503 + `Retry-After: 1` | Request admission refused: all `request_max_concurrent` slots busy and the bounded wait queue full or its wait expired; only when a limit is selected. Also the request-body budget refused: `request_body_budget_bytes` held by other bodies for the whole `request_queue_wait_s`, before any body byte is read. Raised before the serving gate and any retrieval/model work; on `/v1/chat*` before the body is read or validated, on other routes after framework validation |
 | `invalid_request` / `request body exceeds the <REQUEST_MAX_BODY_BYTES>-byte limit` | 413 | Request body over `request_max_body_bytes`: by `Content-Length` before anything reads it, or by the streaming count once a chunked or understated body passes it. Every route with a body. The connection stays open: the server discards the rest of the body without buffering it, so a client still uploading receives the envelope (a close would reset the socket and lose it) |
 | `deadline_exceeded` / `request deadline exceeded` | 504 | Total request deadline (`request_deadline_s`; on a tool-research turn its operation deadline `tool_research_deadline_s` when set, §6a) expired before the response began, or on a streaming `/v1/chat*` turn before its answer call, where it is the chat error frame with this code and message (also a non-chat body still being read when the deadline, counted from arrival, expires; `/v1/chat*` reads its body inside the handler deadline); on an already-open stream it is an `error` event (no `final`, `generation_incomplete`) instead. Only when a deadline is selected |
+| `name_sweep_index_missing` / `the name sweep needs the full-text phrase index as ingest builds it: publish an ingest run with INGEST_TEXT_PHRASE_INDEX_ENABLED=true` | 422 | `POST /v1/where-used` (key on): the served generation's payload schema shows no text index on `text`, one of other parameters (tokenizer, case, stemmer, stop words, token lengths or no phrase matching), or no schema as ingest writes it ([retrieval §7d](retrieval.md#name-sweep)); refused before any scroll, never a scan. A storage fault during the sweep is `upstream_error` / `retrieval failed` (502, no fallback) and a name outside the grammar is `invalid_request` / `request body failed validation` |
+| `name_sweep_index_unreadable` / `the name sweep could not read the index state; retry later` | 503 | `POST /v1/where-used` (key on): reading the served generation's config failed; refused before any scroll |
 | `unknown_answer` / `this answer is not recorded, or not yet; it cannot be rated now` | 404 | Rating (`/v1/feedback`) for a `request_id` the feedback store does not hold: still queued, or dropped, failed or purged |
 | `feedback_disabled` / `feedback is not enabled on this deployment` | 404 | `/v1/feedback` while `FEEDBACK_ENABLED` is false |
 | `feedback_unavailable` / `feedback is temporarily unavailable` | 503 | `/v1/feedback`: the feedback service is unreachable, times out or answers an unexpected status (type logged only) |
@@ -1497,6 +1514,9 @@ readers:
 | `rrf_k` / `rrf_weight_*` / `rrf_sparse_boost_syntax` / `rrf_sparse_boost_table` / `retrieve_max_chunks_per_page|doc` | 60 / 1.0,1.0 – 1.0,3.0 / 1.0 / 1.0 / 1, 3 | retrieve fusion + diversification |
 | `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 / `true` / 2.0 (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (`retrieval.md` §2; measured in `records/2026-10-22-search-params.md`) |
 | `acronym_expansion_enabled` / `comparative_split_enabled` / `diagnostic_dualpath_enabled` | `false` / `true` / `false` | rewrite + multipath (see `retrieval.md` §§3b,7) |
+| `query_hebrew_prefix_variants_enabled` / `query_hebrew_prefixes` / `query_hebrew_variant_max_terms` | `false` / the 20 measured prefixes / 1024 (1-4096) | Hebrew prefix variants on the sparse query (`retrieval.md` §7b). Agent only; measured site tunables `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES`, `QUERY_HEBREW_VARIANT_MAX_TERMS` |
+| `name_sweep_enabled` / `name_sweep_max_chunks` / `name_sweep_max_pages` / `name_sweep_timeout_s` | `false` / 2000 (1-5000) / 16 (1-200) / 10.0 (1-120 as a site key) | `POST /v1/where-used` and its ceilings (`retrieval.md` §7d). Agent only; operational site tunables `NAME_SWEEP_ENABLED`, `NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_MAX_PAGES`, `NAME_SWEEP_TIMEOUT_S` |
+| `retrieve_name_phrase_enabled` / `retrieve_name_phrase_timeout_ms` / `ingest_text_phrase_index_enabled` | `false` / 2000 (100-10000) / `false` | dotted data set names as a phrase on stored text, the phrase request's own time limit, and the full-text index ingest builds for it (`retrieval.md` §7c, `ingest.md` §8). Site tunables `RETRIEVE_NAME_PHRASE_ENABLED`, `RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (agent, measured) and `INGEST_TEXT_PHRASE_INDEX_ENABLED` (ingest Job, operational) |
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9) |
 | `ingest_hold_before_switch` | `false` | publication stops before the alias switch once the new generation is built, sealed and verified; the same run without it resumes that build, embeds nothing, verifies again and switches ([two-step re-embed](install_and_ops.md#upgrade-across-a-rules-change)). Ingest Job only; site tunable `INGEST_HOLD_BEFORE_SWITCH` |
 | `ingest_text_md_enabled` / `ingest_text_txt_enabled` / `ingest_max_text_bytes` / `ingest_max_text_line_chars` | `true` / `false` / 8388608 (1024-67108864) / 16384 (256-1000000) | text documents beside PDFs: which suffixes ingest walks, and the per-document refusals that have no unbounded value (`docs/ingest.md` §§1, 2, 9). Ingest Job only; site tunables `INGEST_TEXT_MD_ENABLED`, `INGEST_TEXT_TXT_ENABLED`, `INGEST_MAX_TEXT_BYTES`, `INGEST_MAX_TEXT_LINE_CHARS` |

@@ -1,11 +1,16 @@
 """Query filter + hybrid search tests with a mocked Qdrant client."""
 
 import asyncio
+import json
+import logging
 import re
+import zlib
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from qdrant_client import models
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from mainframe_rag.config import Settings
 from mainframe_rag.ports import AsyncReaderAdapter, Embedder
@@ -1354,3 +1359,260 @@ def test_identifier_coverage_on_a_synthetic_log_with_lookups_off_and_on(embedder
         "identifiers": 20, "in_evidence": 17, "not_found_as_written": 3}
     assert on.hits[: len(off.hits)] == off.hits  # ordinary hits first, untouched
 
+
+
+# --- Query-side fixes for Hebrew questions and named data sets (retrieval.md §§7b, 7c) ---
+
+class _WordEmbedder:
+    """Sparse: one term per Unicode word (the BM25 tokenizer keeps Hebrew words, the hash
+    embedder drops them), each at weight 1. Dense: a fixed 2-d vector per text, so the
+    dense leg prefers the distractor and only the sparse leg or the filter can lift the
+    target."""
+
+    def __init__(self, dense: dict[str, list[float]]):
+        self._dense = dense
+
+    @staticmethod
+    def _sparse(text):
+        ids = sorted({zlib.crc32(w.encode()) for w in re.findall(r"\w+", text.lower())})
+        return ids, [1.0] * len(ids)
+
+    def dense(self, texts):
+        return [self._dense.get(t, [0.0, 1.0]) for t in texts]
+
+    def dense_query(self, queries):
+        return [[1.0, 0.0] for _ in queries]
+
+    def sparse(self, texts):
+        return [self._sparse(t) for t in texts]
+
+    def sparse_query(self, queries):
+        return [self._sparse(q) for q in queries]
+
+
+def _word_collection(texts: dict[str, str], dense: dict[str, list[float]]):
+    from qdrant_client import QdrantClient
+
+    client = QdrantClient(":memory:")
+    client.create_collection("c", vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)},
+                             sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)})
+    embedder = _WordEmbedder({texts[pid]: vec for pid, vec in dense.items()})
+    points = []
+    for pid, text in texts.items():
+        indices, values = embedder.sparse([text])[0]
+        points.append(models.PointStruct(
+            id=pid, payload={"doc_id": f"SITE-{pid}", "text": text, "chunk_type": "narrative"},
+            vector={"dense": embedder.dense([text])[0], "bm25": models.SparseVector(indices=indices, values=values)}))
+    client.upsert("c", points)
+    return client, embedder
+
+
+# Generated procedure sections: the target writes its nouns with attached prefixes, the
+# distractor holds other words and wins the dense leg.
+_HEBREW = {
+    1: "בשלב הראשון בודקים את הקובץ ומוודאים כי הגיבוי זמין",
+    2: "יש לפנות אל מפעיל המשמרת ולתעד את האירוע ביומן",
+    3: "הפעולה על המדפסת מתבצעת פעם ביום",
+}
+
+
+@pytest.mark.parametrize(("enabled", "first"), [(False, "2"), (True, "1")], ids=["unset", "on"])
+def test_hebrew_prefix_variants_find_a_section_that_writes_the_words_with_prefixes(enabled, first):
+    client, embedder = _word_collection(_HEBREW, {2: [1.0, 0.0], 1: [0.6, 0.8]})
+    settings = _settings(query_hebrew_prefix_variants_enabled=enabled)
+    hits, kind, _ = search(client, embedder, "c", "קובץ גיבוי", limit=3, settings=settings)
+    assert kind == "nl" and hits[0].chunk_id == first
+
+
+# Generated JCL: the target holds the name; the distractor holds the same qualifiers in other
+# names, more often, and wins the dense leg.
+_JCL = {
+    1: "//STEP010 EXEC PGM=IEBGENER\n//SYSUT1 DD DSN=PROD.PAY.MASTER,DISP=SHR",
+    2: "//STEP020 DD DSN=PROD.PAY.HIST,DISP=SHR\n//STEP030 DD DSN=TEST.PAY.MASTER,DISP=OLD\n"
+       "//STEP040 DD DSN=PROD.GL.MASTER,DISP=SHR",
+    3: "//STEP050 EXEC PGM=SORT\n//SORTIN DD DSN=TEST.GL.DAILY,DISP=SHR",
+}
+
+
+@pytest.mark.parametrize(("question", "enabled", "first"), [
+    ("which job reads prod.pay.master", False, "2"),
+    ("which job reads prod.pay.master", True, "1"),
+], ids=["unset", "on"])
+def test_a_named_data_set_puts_the_chunk_that_holds_it_first(question, enabled, first):
+    client, embedder = _word_collection(_JCL, {2: [1.0, 0.0], 1: [0.6, 0.8]})
+    hits, _, _ = search(client, embedder, "c", question, limit=3,
+                        settings=_settings(retrieve_name_phrase_enabled=enabled))
+    assert hits[0].chunk_id == first
+
+
+def test_a_name_written_with_a_member_keeps_the_member_chunk():
+    """NAME(MEMBER) is left to the identifier lane: a member's own text does not name its
+    library, so a phrase on the library would drop it for a manual chunk that names both."""
+    from qdrant_client import QdrantClient
+
+    client = QdrantClient(":memory:")
+    client.create_collection("c", **_REAL_COLLECTION_KW)
+    client.upsert("c", [
+        models.PointStruct(id=1, vector={"dense": [0.1] * 4, "bm25": models.SparseVector(indices=[3], values=[1.0])},
+                           payload={"doc_id": "SITE-PARMLIB-IEASYS00", "chunk_type": "narrative",
+                                    "text": "CLOCK=00,CMD=(00,01)", "members": ["IEASYS00"]}),
+        models.PointStruct(id=2, vector={"dense": [0.1] * 4, "bm25": models.SparseVector(indices=[3], values=[1.0])},
+                           payload={"doc_id": "SA23-1380-60", "chunk_type": "narrative",
+                                    "text": "The IEASYS00 member of SYS1.PARMLIB holds system parameters.",
+                                    "members": ["IEASYS00"]}),
+    ])
+    hits, _, _ = search(client, FakeEmbedder(), "c", "SYS1.PARMLIB(IEASYS00)", limit=5,
+                        settings=_settings(retrieve_name_phrase_enabled=True))
+    assert sorted(h.chunk_id for h in hits) == ["1", "2"]
+
+
+def test_a_question_naming_a_data_set_keeps_its_topic_chunk_after_the_name_chunk():
+    """Phrase hits come first, at most half of the result; the ordinary search fills the
+    rest, so a question that names a data set and asks about a procedure step gets both
+    the chunk that holds the name and the procedure."""
+    named = {pid: f"//STEP0{pid}0 DD DSN=PROD.PAY.MASTER,DISP=SHR" for pid in (1, 3, 4, 5)}
+    texts = {**named, 2: "שלב הגיבוי: מעתיקים את הקובץ לסרט לפני הריצה"}
+    client, embedder = _word_collection(texts, {2: [1.0, 0.0], **{pid: [0.0, 1.0] for pid in named}})
+    hits, _, _ = search(client, embedder, "c", "מה שלב הגיבוי של PROD.PAY.MASTER", limit=4,
+                        settings=_settings(retrieve_name_phrase_enabled=True))
+    ids = [h.chunk_id for h in hits]
+    assert len(ids) == 4 and "2" in ids and set(ids[:2]) <= {"1", "3", "4", "5"}
+
+
+class _PhraseFailing:
+    """A reader whose phrase requests fail as `failure` says; every other request is the
+    wrapped client's."""
+
+    def __init__(self, client, failure: Exception):
+        self._client, self._failure, self.phrase_calls = client, failure, 0
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def query_batch_points(self, collection_name, requests, **kwargs):
+        if any("MatchPhrase" in repr(r.filter) for r in requests):
+            self.phrase_calls += 1
+            raise self._failure
+        return self._client.query_batch_points(collection_name, requests=requests, **kwargs)
+
+
+@pytest.mark.parametrize("failure", [
+    ConnectionError("connection reset"),
+    UnexpectedResponse(400, "Bad Request", b'{"status":{"error":"Bad request: Index required but not found"}}',
+                       httpx.Headers()),
+], ids=["error", "no-index refusal"])
+def test_a_failed_phrase_request_falls_back_to_the_ordinary_search_once(failure, caplog):
+    client, embedder = _word_collection(_JCL, {2: [1.0, 0.0], 1: [0.6, 0.8]})
+    question = "which job reads PROD.PAY.MASTER"
+    off, _, _ = search(client, embedder, "c", question, limit=3, settings=_settings())
+    failing = _PhraseFailing(client, failure)
+    with caplog.at_level(logging.WARNING, logger="retrieve"):
+        on, _, _ = search(failing, embedder, "c", question, limit=3,
+                          settings=_settings(retrieve_name_phrase_enabled=True))
+    assert [h.chunk_id for h in on] == [h.chunk_id for h in off] and failing.phrase_calls == 1
+    [record] = [r for r in caplog.records if "name_phrase_fallback" in r.getMessage()]
+    assert json.loads(record.getMessage())["error"] == type(failure).__name__
+    assert "PROD" not in record.getMessage()
+
+
+@pytest.mark.parametrize(("question", "names"), [
+    ("ב-PROD.PAY.MASTER", ["PROD.PAY.MASTER"]),
+    ("see www.ibm.com or com.ibm.mq", []),
+    ("https://SYS1.FOO.BAR/x", []),
+], ids=["hebrew prefix and hyphen", "lower-case host and package", "url"])
+def test_which_dotted_tokens_are_data_set_names(question, names):
+    from mainframe_rag.retrieve.name_phrase import dataset_names
+
+    assert dataset_names(question) == names
+
+
+def _scored(pid: int, doc: str, page: int) -> models.ScoredPoint:
+    return models.ScoredPoint(id=pid, version=0, score=1.0, payload={
+        "doc_id": doc, "page_start": page, "page_label": str(page), "text": "t",
+        "heading_path": "h", "chunk_type": "narrative"})
+
+
+class _Pools:
+    """Phrase requests get `named`, every other request `ordinary`, in the same order on
+    both legs (so fusion keeps the order); a phrase request first waits `delay` seconds."""
+
+    def __init__(self, named, ordinary, delay: float = 0.0):
+        self.named, self.ordinary, self.delay, self.phrase_calls = named, ordinary, delay, 0
+
+    async def query_batch_points(self, collection_name, *, requests):
+        phrase = any("MatchPhrase" in repr(r.filter) for r in requests)
+        if phrase:
+            self.phrase_calls += 1
+            await asyncio.sleep(self.delay)
+        return [SimpleNamespace(points=list(self.named if phrase else self.ordinary)) for _ in requests]
+
+
+# One document D: name chunks 1-3 (pages 1-3), topic chunks 4-6 (pages 4-6), chunk 7 on
+# page 1 again; twenty other documents of one chunk each (101-120).
+_NAME_CHUNKS = [_scored(pid, "SITE-D", pid) for pid in (1, 2, 3)]
+_OTHERS = [_scored(100 + n, f"SITE-O{n}", 1) for n in range(1, 21)]
+
+
+@pytest.mark.parametrize(("named", "ordinary", "per_doc", "limit", "expected"), [
+    (_NAME_CHUNKS, [_scored(pid, "SITE-D", pid) for pid in (4, 5, 6)] + _OTHERS, 1, 4,
+     ["1", "101", "102", "103"]),
+    (_NAME_CHUNKS, [_scored(pid, "SITE-D", pid) for pid in (4, 5, 6)] + _OTHERS, 2, 8,
+     ["1", "2", "101", "102", "103", "104", "105", "106"]),
+    (_NAME_CHUNKS[:1], [_scored(7, "SITE-D", 1)] + _OTHERS, 5, 8,
+     ["1", "101", "102", "103", "104", "105", "106", "107"]),
+], ids=["per-document cap 1", "per-document cap 2", "same page"])
+def test_the_phrase_first_result_keeps_the_diversification_caps(named, ordinary, per_doc, limit, expected):
+    from mainframe_rag.retrieve.query import async_search
+
+    settings = _settings(retrieve_name_phrase_enabled=True, retrieve_max_chunks_per_doc=per_doc)
+    hits, _, _ = asyncio.run(async_search(_Pools(named, ordinary), FakeEmbedder(), "c",
+                                          "which job reads PROD.PAY.MASTER", limit=limit, settings=settings))
+    assert [h.chunk_id for h in hits] == expected
+
+
+def test_a_phrase_request_past_its_time_limit_falls_back_to_the_ordinary_search():
+    from mainframe_rag.retrieve.query import async_search
+
+    question = "which job reads PROD.PAY.MASTER"
+    slow = _Pools(_NAME_CHUNKS, _OTHERS, delay=30.0)
+    on, _, _ = asyncio.run(async_search(slow, FakeEmbedder(), "c", question, limit=4, settings=_settings(
+        retrieve_name_phrase_enabled=True, retrieve_name_phrase_timeout_ms=100)))
+    off, _, _ = asyncio.run(async_search(_Pools([], _OTHERS), FakeEmbedder(), "c", question, limit=4,
+                                         settings=_settings()))
+    assert [h.chunk_id for h in on] == [h.chunk_id for h in off] and slow.phrase_calls == 1
+
+
+def test_a_name_no_chunk_holds_falls_back_to_the_ordinary_search():
+    client, embedder = _word_collection(_JCL, {2: [1.0, 0.0], 1: [0.6, 0.8]})
+    question = "which job reads PROD.PAY.NOSUCH"
+    on, _, _ = search(client, embedder, "c", question, limit=3, settings=_settings(retrieve_name_phrase_enabled=True))
+    off, _, _ = search(client, embedder, "c", question, limit=3, settings=_settings())
+    assert on and [h.chunk_id for h in on] == [h.chunk_id for h in off]
+
+
+def test_with_the_keys_unset_the_sparse_text_and_the_requests_are_the_ordinary_ones():
+    """The seam: a Hebrew question naming a data set, every key at its default, sends the
+    BM25 encoder the question itself and one batch per leg under the ordinary filter."""
+    from mainframe_rag.retrieve.query import async_search
+
+    question = "איך מטפלים בקובץ PROD.PAY.MASTER לפני הגיבוי"
+    sparse_sent: list[list[str]] = []
+    batches: list[list] = []
+
+    class Recording:
+        def dense_query(self, queries):
+            return [[0.1] * 4 for _ in queries]
+
+        def sparse_query(self, queries):
+            sparse_sent.append(list(queries))
+            return [([1], [1.0]) for _ in queries]
+
+    class Reader(AsyncReaderAdapter):
+        async def query_batch_points(self, collection_name, *, requests):
+            batches.append(requests)
+            return await super().query_batch_points(collection_name, requests=requests)
+
+    fake = FakeQdrant(dense=[_point("d1")], sparse=[_point("s1")])
+    asyncio.run(async_search(Reader(fake), Recording(), "c", question, limit=5, settings=_settings()))
+    assert sparse_sent == [[question]]
+    assert len(batches) == 1 and [r.filter for r in batches[0]] == [None, None]
