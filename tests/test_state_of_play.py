@@ -480,3 +480,26 @@ def test_citations_are_carried_from_an_answer_the_pipe_stored_with_its_image_rea
                                 ChatMessage(role="user", content="State of play")],
                                strip_zos=False, room_tokens=10**6)
     assert (draft.citations, draft.citations_dropped) == ((CITE_A,), 0)
+
+
+_READS_OPEN = "\n\n<details>\n<summary>What Rosetta read from your image</summary>\n"
+
+
+@pytest.mark.parametrize(("tail", "dropped"), [
+    (_READS_OPEN + "\n**Image 1**\n\n```\nx\n```\n" * 2_000 + "</detailsX", 0),
+    (_READS_OPEN + "\n**Image 1**\n\n```\n" + "x\n" * 50_000, 0),
+    (_READS_OPEN + "\n**Image 1**\n\n````\n" + "```\n`````\n" * 25_000, 0),
+    ("\n- DOC-1 " + "a, " * 30_000 + "p.\n- DOC-2 x," + " " * 60_000 + "y", 2),
+], ids=["repeated-blocks-wrong-end", "unclosed-fence", "many-candidate-fences", "long-lines"])
+def test_a_hostile_tail_after_the_citations_is_read_in_one_pass_and_refused(tail, dropped):
+    """History is client-supplied. The tail after a validated list is read by a line scan and a
+    carried line is bounded before the citation grammar reads it: each of these, which a
+    pattern with a repeated wildcard group (or the grammar's lazy fields on an unbounded line)
+    would take minutes or more on, completes and carries nothing."""
+    answer = "A.\n\n**Citations:**\n- SA22-0000-00 Guide, Ch 2 > X, p. 1-6" + tail
+    draft = state_of_play.plan([ChatMessage(role="user", content="q"),
+                                ChatMessage(role="assistant", content=answer),
+                                ChatMessage(role="user", content="State of play")],
+                               strip_zos=False, room_tokens=10**7)
+    expected = ("SA22-0000-00 Guide, Ch 2 > X, p. 1-6",) if dropped else ()
+    assert (draft.citations, draft.citations_dropped) == (expected, dropped)

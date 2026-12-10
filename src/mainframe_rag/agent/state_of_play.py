@@ -133,14 +133,16 @@ _UNMARKED_HISTORY_NOTICE = ZOS_HISTORY_NOTICE.removeprefix(ZOS_OBSERVATION_MARKE
 _CITATIONS_OPEN = "**Citations:**"
 # The docs Pipe's tail, exactly as it stores it after the list: the image-reads block
 # (docs_pipe._image_reads_block, IMAGE_READS_SUMMARY) and the answer reference (REFERENCE_LINE).
-_PIPE_READS = (
-    r"\n<details>\n<summary>What Rosetta read from your image</summary>\n"
-    r"(?:\n\*\*Image [1-9][0-9]?\*\*\n\n(`{3,})\n.*?\n\1\n)+</details>"
-)
-_PIPE_REFERENCE = r"Answer reference: `[0-9a-f]{12}`"
-_PIPE_TAIL = re.compile(
-    rf"(?:{_PIPE_READS}(?:\n\n{_PIPE_REFERENCE})?|(?:\n{_PIPE_REFERENCE})?)\s*", re.DOTALL
-)
+# Read by a line scan (`_is_pipe_tail`), never by a pattern over free text: history is
+# client-supplied, and a repeated group around a wildcard backtracks exponentially.
+_READS_HEAD = ["<details>", "<summary>What Rosetta read from your image</summary>"]
+_READS_END = "</details>"
+_IMAGE_LINES = frozenset(f"**Image {n}**" for n in range(1, 100))
+_REFERENCE = re.compile(r"Answer reference: `[0-9a-f]{12}`")
+# A carried line longer than this is dropped and counted before the citation grammar reads it:
+# that grammar's lazy fields cost the square of a line's length, and a real citation (doc id,
+# title, heading path, page) is far shorter.
+_CITATION_MAX_CHARS = 512
 _FENCE = re.compile(r"[ \t]*(?:```|~~~)")
 
 
@@ -242,16 +244,55 @@ def _validated_section(content: str) -> list[str]:
     while end < len(lines) and lines[end].startswith("- "):
         items.append(lines[end][2:])
         end += 1
-    if _PIPE_TAIL.fullmatch("\n".join(lines[end:])) is None:
+    if not _is_pipe_tail(lines[end:]):
         return []
     return items
+
+
+def _is_pipe_tail(lines: list[str]) -> bool:
+    """Whether the lines after the validated list are nothing, or exactly the docs Pipe's tail:
+    a blank line, then the image-reads block (its head, one or more items, its end), then a
+    blank line and the answer reference; either part may be absent. An item is a blank line,
+    the exact "**Image N**" line, a blank line, a fence of three or more backticks alone on its
+    line, and the text up to the first line that is that same fence. Trailing white space is
+    ignored. One pass: every line is looked at once."""
+    tail = "\n".join(lines).rstrip().split("\n")
+    if tail == [""]:
+        return True
+    if tail[0] != "":
+        return False
+    pos = 1
+    if tail[pos:pos + 2] == _READS_HEAD:
+        pos += 2
+        items = 0
+        while pos + 3 < len(tail) and tail[pos] == "" and tail[pos + 1] in _IMAGE_LINES \
+                and tail[pos + 2] == "":
+            fence = tail[pos + 3]
+            if len(fence) < 3 or fence.strip("`"):
+                return False
+            close = pos + 4
+            while close < len(tail) and tail[close] != fence:
+                close += 1
+            if close == len(tail):
+                return False
+            pos, items = close + 1, items + 1
+        if not items or pos == len(tail) or tail[pos] != _READS_END:
+            return False
+        pos += 1
+        if pos == len(tail):
+            return True
+        if tail[pos] != "":
+            return False
+        pos += 1
+    return pos == len(tail) - 1 and _REFERENCE.fullmatch(tail[pos]) is not None
 
 
 def _well_formed(citation: str) -> bool:
     """A manual citation line as the agent's validator accepts one, its doc id being the
     leading token: "<doc id> <title>, <heading>, p. <page>"."""
-    doc_id = citation.split(" ", 1)[0]
-    return citation == citation.strip() and is_citation_shaped(citation, frozenset({doc_id}))
+    if len(citation) > _CITATION_MAX_CHARS or citation != citation.strip():
+        return False
+    return is_citation_shaped(citation, frozenset({citation.split(" ", 1)[0]}))
 
 
 def _carried_citations(answers: Sequence[ChatMessage]) -> tuple[tuple[str, ...], int]:
