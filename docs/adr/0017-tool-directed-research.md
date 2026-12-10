@@ -561,7 +561,12 @@
      router's idle limit (D6).
    - *Thresholds* are set once from the stand-in calibration and approved
      by the maintainer before the first site run; stand-in results are
-     labelled as such.
+     labelled as such. *(Amended, accepted 2026-12-10: no stand-in lane
+     exists, so this replaces the stand-in calibration. The thresholds are
+     proposed from the scripted rung (D9 rung 1) and brought to the
+     maintainer; the first run on a development namespace with the site's
+     model is recorded as the calibration and labelled so. The thresholds
+     stay proposed until the maintainer approves them.)*
    - *Fallback.* A site that fails keeps the mode off, and loses nothing:
      the deterministic read of ADR-0012 is unchanged for ordinary requests.
      In a running request, a model that fails mid-loop leaves step 0's
@@ -585,7 +590,8 @@
      behaviour.
    - *Rungs.* (1) Hermetic CI with a scripted model proves every bound and
      refusal. (2) Stand-in calibration sets the model-dependent Settings and
-     the thresholds. (3) The site qualification receipt gates each tool's
+     the thresholds *(amended 2026-12-10, D8: the first development-namespace
+     run with the site's model, labelled as the calibration)*. (3) The site qualification receipt gates each tool's
      switch at that site, as a labelled opt-in pilot. (4) A default is its
      own approved concern and needs the paired run at the production
      profile; this record does not open it.
@@ -616,7 +622,12 @@
        bridge: bounds, ledger, generalised frame, audit, feedback
        suppression, hermetic rung 1.
     3. The scenario set, the qualification command and the stand-in
-       calibration record.
+       calibration record. *As built (2026-12-10):* the set and the command
+       ([tool-research qualification](../eval.md#tool-research-qualification)),
+       for the two tools on main, with thresholds proposed and pending the
+       maintainer; the calibration record (D8 as amended 2026-12-10), the
+       cross-source join and trap classes, the paired deterministic-only
+       report and the paced check are not part of it.
     4. The Pipe entry, chart switches and render guards, with the Open
        WebUI lane.
     5. The Splunk tool, only after step 1's paced check and an approved
