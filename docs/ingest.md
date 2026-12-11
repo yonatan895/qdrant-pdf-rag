@@ -1160,14 +1160,15 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   `embed_batch` sends the same string and `payload.point_payload` stores its digest,
   for every point, in every embed mode. It is a record of what was embedded, nothing
   more: never indexed, filtered, ranked on, embedded or logged, and no skip, carry,
-  completion marker, manifest, generation fingerprint or serving check reads it. A
+  completion marker, manifest, generation fingerprint or serving check reads it; only the
+  report of [dense reuse](#dense-reuse) reads it, from the live generation. A
   carried point keeps the value its build wrote; the content seal covers it as part
   of the payload. It binds only the string handed to the embedder: anything the
   embedding server does after it (an instruction prefix, truncation, pooling, the
   weights behind the model name) is not bound. A point written before the field has
   none; such a generation is of an earlier rules version (§9), so ordinary ingest
-  refuses it and `--reingest` rebuilds it whole. Nothing reuses a stored vector by
-  this digest: a rules change still re-embeds every chunk.
+  refuses it and `--reingest` rebuilds it whole. No stored vector is taken by this
+  digest: a rules change still re-embeds every chunk, whatever `INGEST_DENSE_REUSE` says.
 - <a id="reading-position"></a>`reading_position`: the chunk's index in its document's
   `make_chunks` output (§4), 0 to n-1 per source revision with no gap or repeat: its place in
   the document's reading order across sections and pages, a page where several sections
@@ -1842,6 +1843,59 @@ thread pool.
   in its own form: before the switch the run logs `action: dense_quantization` with
   `candidate`, its form and the selected one (a held candidate always logs it), and the next
   run builds the selected form by clone and carry, a third generation.
+- <a id="dense-reuse"></a>**Dense reuse, report only** (`ingest/dense_reuse.py`, site
+  tunable `INGEST_DENSE_REUSE` of the ingest Job: `fresh`, the default, or `report`;
+  `reuse` is refused at start-up). A change of the extraction rules forces a full
+  re-embed of the corpus, though most chunks' dense inputs are byte-identical across it.
+  Dense reuse would let such a rebuild take a chunk's dense vector from the live generation
+  when the point id and the stored [`dense_input_sha256`](#dense-input-digest) equal this
+  build's and the declared embedder is the same. Taking a stored vector is not built:
+  `report` measures what it would take, and stores nothing different.
+  - **When it runs.** Only in a forced build attempt (`--reingest`) with the key at
+    `report`, once at the attempt's start, before planning. With `fresh`, on an
+    unforced attempt (a spent `--reingest` included: "What a publish run builds", step 2)
+    and on a dry run nothing is read and nothing logged. A document's lookup runs after its
+    completion and is not counted in its upsert seconds.
+  - **Eligibility** (`ineligible_reason`), against the live generation the build
+    started from (`previous`): `no_live` (none, or no committed manifest in its control
+    collection); `manifest_differs` (live's manifest differs from this run's on a
+    re-embed field other than `extraction_rules`: model, revision, dimension, embed mode,
+    contextual or sparse settings, schema); `rules_equal` (same extraction rules: a repair
+    on unchanged rules never looks anything up); `vector_config_differs` (live's dense
+    size or distance, as the server reports them, differ from the staging's). Quantisation
+    is not compared: it is derived from the stored float32 originals.
+  - **Drift guard** (`run_guard`): one payload scan of live, then the 100 points with the
+    longest stored text and 100 drawn uniformly, seeded by the staging name, read whole.
+    A sample is admitted only when its stored payload rebuilds (`embed_text.build_embed_text`)
+    the string whose digest it stores; admitted strings are embedded now and compared by
+    cosine with the stored vectors. `pass` needs at least 150 admitted, a median of at
+    least 0.9995 and a minimum of at least 0.99; fewer admitted is `guard_unusable`, lower
+    figures `guard_failed`; no point with a digest is `no_digest` (a generation written
+    before the field), which looks nothing up. The thresholds are constants of the module.
+  - **Lookup** (`lookup`, `Report.observe`): after each document's completion, its
+    chunks' stored points are read from live by id (`retrieve`, digest and vectors),
+    paired by the id the server returns, and a chunk is a hit only when live's stored digest
+    equals the digest of this build's dense string. For each hit the fresh vector is
+    compared with the stored one by cosine. In report mode lookups run for every eligible
+    live with digests, whatever the guard found, so the hit rate is measured either way.
+  - **Logs** (counts, figures and codes; never text): at the start one
+    `action: dense_reuse` line with `mode`, `live`, `result` (`report` when lookups run,
+    `fresh` when not), `reason` (an eligibility code, a guard result other than `pass`, or
+    `error` with `error_type`; null for an eligible live whose guard passed) and `guard`
+    (`sampled`, `admitted`, `median`, `minimum`; null when nothing was sampled); per
+    document `action: dense_reuse_doc` with `doc_id`, `chunks`, `hits`, or `result: error`
+    with `error_type`; after the attempt's documents `action: dense_reuse_done` with
+    `documents`, `chunks`, `hits`, `hit_rate`, `cosine` (`min`, `p1`, `p10`, `median`,
+    `max` of the hits) and `errors`. The counts are per attempt: a resumed attempt does not
+    count the documents an earlier attempt completed. Existing log lines are unchanged.
+  - **What it never does.** Report mode observes: a failed read of live or of the guard logs
+    its code and the document and the build go on as with `fresh`. Live is only read. Every
+    chunk is embedded and written exactly as with `fresh`: the stored points, markers,
+    manifest, staging name, rules version and generation fingerprint are the same for both
+    values (the key is in none of them), and the next ordinary run after a report build is
+    as after any other. Cost: one payload scan of live, a read of up to 200 points and one
+    embedding request of up to 200 inputs at the start, then one read of each document's
+    chunk points from live.
 - **Rollback / disposal (operator actions, never automatic):** superseded
   data/control pairs and immutable build aliases remain retained; safety
   snapshots remain until an operator deletes them with the guarded

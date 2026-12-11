@@ -134,6 +134,21 @@ def test_efforts_outside_the_served_set_refuse_startup(monkeypatch, overrides, f
     assert field in message and "maximal-private" not in message
 
 
+def test_dense_reuse_takes_fresh_or_report_and_refuses_reuse_with_a_fixed_text(monkeypatch):
+    """Taking stored vectors is not built yet: INGEST_DENSE_REUSE=reuse refuses start-up with
+    one fixed text, whatever else is set."""
+    from pydantic import ValidationError
+
+    assert Settings(_env_file=None).ingest_dense_reuse == "fresh"
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "report")
+    assert Settings(_env_file=None).ingest_dense_reuse == "report"
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    with pytest.raises(ValidationError) as caught:
+        Settings(_env_file=None)
+    assert [error["msg"] for error in caught.value.errors()] == [
+        "Value error, INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report"]
+
+
 def test_reasoning_effort_validation():
     import pytest
     from pydantic import ValidationError
@@ -464,6 +479,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_bulk_load": False,
     "ingest_alias_publish": True,
     "dense_quantization": "scalar_int8",
+    "ingest_dense_reuse": "fresh",
     "bm25_model": "Qdrant/bm25",
     "bm25_cache_dir": None,
     "bm25_weights_revision": "22b8d2af71a76161e18dd432d2cee0eefa66e412",

@@ -6431,3 +6431,128 @@ def test_an_unreadable_index_schema_never_starts_a_build(tmp_path, monkeypatch):
     monkeypatch.setenv("INGEST_TEXT_PHRASE_INDEX_ENABLED", "true")
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert fake.aliases[ALIAS] == gen1 and parsed == [] and _gen_collections(fake) == [gen1]
+
+
+# ---------------------------------------------------------------- dense reuse, report mode
+def _dense_reuse_lines(capsys) -> list[dict]:
+    """The run's dense reuse log lines since the last read, without the stamp fields."""
+    rows = []
+    for line in capsys.readouterr().err.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and str(row.get("action", "")).startswith("dense_reuse"):
+            rows.append({k: v for k, v in row.items() if k not in ("ts", "level", "logger")})
+    return rows
+
+
+def _generation_content(fake: PublishFake) -> dict:
+    """The serving generation's name, its points (ids, payloads, both vectors) and its control
+    points (markers, manifest, receipt), without what differs between any two builds: the time a
+    marker records, the receipt's random build id and the content seal bound to that id (the
+    points it digests are compared whole)."""
+    live = fake.aliases[ALIAS]
+    points = sorted((p.model_dump() for p in fake.collections[live]), key=lambda d: str(d["id"]))
+    controls = sorted(
+        ({k: v for k, v in (p.payload or {}).items() if k not in ("finished_at", "build_id", "content_seal")}
+         for p in fake.collections[live + "__completions"]),
+        key=lambda d: json.dumps(d, sort_keys=True, default=str))
+    return {"name": live, "points": points, "controls": controls}
+
+
+def _vector_reads(monkeypatch, fake, collection: str) -> list[int]:
+    """Each read of stored vectors from `collection` from now on, by the number of ids asked for."""
+    reads: list[int] = []
+    real = fake.retrieve
+
+    def counted(name, ids, **kwargs):
+        if fake._physical(name) == collection and kwargs.get("with_vectors"):
+            reads.append(len(ids))
+        return real(name, ids, **kwargs)
+
+    monkeypatch.setattr(fake, "retrieve", counted)
+    return reads
+
+
+def test_a_report_build_stores_what_a_fresh_build_stores_and_logs_what_reuse_would_take(
+        tmp_path, monkeypatch, capsys):
+    """Across a rules change, a --reingest build with INGEST_DENSE_REUSE=report writes the same
+    generation, under the same name, as one with the key at fresh from the same store and work
+    volume: every point, payload and vector, every marker and the manifest. It logs the guard
+    and, since only the rules changed, a hit for every chunk with a fresh vector equal to the
+    stored one. The next ordinary run builds nothing."""
+    import copy
+    import shutil
+
+    from mainframe_rag.ingest import run_ingest
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path / "report", monkeypatch)
+    fresh_fake = copy.deepcopy(fake)
+    fresh_progress = tmp_path / "fresh" / progress.name
+    shutil.copytree(progress.parent, fresh_progress.parent, ignore=shutil.ignore_patterns("corpus"))
+    contents = {}
+    for key, store, work in (("fresh", fresh_fake, fresh_progress), ("report", fake, progress)):
+        monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings, store=store: store)
+        monkeypatch.setenv("INGEST_DENSE_REUSE", key)
+        capsys.readouterr()
+        assert _run_main(monkeypatch, corpus, work, "--reingest") == 0
+        contents[key] = _generation_content(store)
+        lines = _dense_reuse_lines(capsys)
+        if key == "fresh":
+            assert lines == []
+            continue
+        chunks = len(store.collections[store.aliases[ALIAS]])
+        start, *docs, done = lines
+        assert start == {"action": "dense_reuse", "mode": "report", "live": gen_a, "result": "report",
+                         "reason": "guard_unusable",
+                         "guard": {"sampled": chunks, "admitted": chunks, "median": 1.0, "minimum": 1.0}}
+        assert sorted(d["doc_id"] for d in docs) == [DOC_A, DOC_B]
+        assert all(d["action"] == "dense_reuse_doc" and d["hits"] == d["chunks"] for d in docs)
+        assert done["action"] == "dense_reuse_done" and done["errors"] == 0
+        assert (done["documents"], done["chunks"], done["hits"], done["hit_rate"]) == (2, chunks, chunks, 1.0)
+        assert done["cosine"]["min"] == 1.0 and done["cosine"]["median"] == 1.0
+        # The next ordinary run is steady: nothing parsed, nothing built, alias unchanged.
+        parsed, before = _capture_parses(monkeypatch), _store_state(store)
+        assert _run_main(monkeypatch, corpus, work) == 0
+        assert parsed == [] and _store_state(store) == before
+        assert _dense_reuse_lines(capsys) == []
+    assert contents["report"] == contents["fresh"]
+
+
+def test_report_over_a_live_of_the_same_rules_names_its_reason_and_reads_no_stored_vector(
+        tmp_path, monkeypatch, capsys):
+    """A --reingest repair on unchanged rules never looks anything up: one line names the
+    reason, and live's vectors are never read."""
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    live = fake.aliases[ALIAS]
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "report")
+    reads = _vector_reads(monkeypatch, fake, live)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert reads == []
+    assert _dense_reuse_lines(capsys) == [{"action": "dense_reuse", "mode": "report", "live": live,
+                                           "result": "fresh", "reason": "rules_equal", "guard": None}]
+
+
+def test_a_failed_read_of_live_in_report_mode_never_fails_a_document(tmp_path, monkeypatch, capsys):
+    """Report mode only observes: a lookup that cannot read live counts an error and the
+    document is written and published as with the key unset."""
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "report")
+    real = fake.retrieve
+
+    def failing(name, ids, **kwargs):
+        if fake._physical(name) == gen_a and kwargs.get("with_payload") == ["dense_input_sha256"]:
+            raise RuntimeError("injected read failure")
+        return real(name, ids, **kwargs)
+
+    monkeypatch.setattr(fake, "retrieve", failing)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] != gen_a
+    lines = _dense_reuse_lines(capsys)
+    errors = [d for d in lines if d["action"] == "dense_reuse_doc"]
+    assert sorted(d["doc_id"] for d in errors) == [DOC_A, DOC_B]
+    assert all(d["result"] == "error" and d["error_type"] == "RuntimeError" for d in errors)
+    assert lines[-1]["action"] == "dense_reuse_done" and lines[-1]["errors"] == 2 and lines[-1]["hits"] == 0
