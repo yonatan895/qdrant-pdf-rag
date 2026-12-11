@@ -4985,6 +4985,9 @@ def test_carry_addition_embeds_only_the_new_document_and_chains(tmp_path, monkey
         assert _doc_points(fake, gen2, doc) == old_points[doc]
         _assert_carried(fake, gen2, doc, gen1)
     assert [m.get("carried_from") for m in _doc_markers(fake, gen2, DOC_C)] == [None]
+    # The stored input digest rides every point, carried or new, and never enters a marker.
+    assert all(len(p.payload["dense_input_sha256"]) == 64 for p in fake.collections[gen2])
+    assert not any("dense_input_sha256" in m for d in (DOC_A, DOC_B, DOC_C) for m in _doc_markers(fake, gen2, d))
     assert [p.model_dump() for p in fake.collections[gen1]] == gen1_before
     assert verify_publication_seal(fake, gen2 + "__completions")
     assert verify_build_catalog(fake, gen2 + "__completions")

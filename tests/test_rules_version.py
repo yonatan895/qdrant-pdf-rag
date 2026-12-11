@@ -28,7 +28,7 @@ def test_version_is_stable_and_covers_all_payload_producers() -> None:
     }
 
 
-RULES_VERSION_PIN = "e17801dd9e992824"
+RULES_VERSION_PIN = "abf3a9302fe13eaf"
 
 
 def test_rules_version_changes_only_deliberately() -> None:
@@ -137,7 +137,9 @@ def test_the_embedded_string_is_owned_by_a_rule_module_and_unchanged_by_the_move
     hashed = {p.resolve() for p in rule_module_paths()}
     assert Path(inspect.getfile(embed_text.build_embed_text)).resolve() in hashed
     assert Path(inspect.getfile(embed_text.chunk_embed_text)).resolve() in hashed
-    assert embed.chunk_embed_text is embed_text.chunk_embed_text  # what embed_batch calls
+    # What embed_batch calls, and the dense string the stored digest covers.
+    assert embed.dense_embed_input is embed_text.dense_embed_input
+    assert embed.sparse_embed_input is embed_text.sparse_embed_input
     compared = 0
     for parsed, chunks in generated_documents(tmp_path).values():
         for chunk in chunks:

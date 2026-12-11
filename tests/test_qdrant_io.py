@@ -177,6 +177,46 @@ def test_upsert_chunks_payload_is_slimmed_without_embed_text():
     assert payload["system_codes"] == []  # the indexed field exists even on code-free points
 
 
+def test_every_point_stores_the_sha256_of_its_dense_embedding_input():
+    """The field is the SHA-256 (64 hex) of the UTF-8 bytes the dense leg embeds: the header,
+    title, heading path, the contextual prefix when one was used, and the body. The expected
+    values were computed outside the code under test (printf ... | sha256sum)."""
+    from mainframe_rag.ingest.chunk import Chunk
+    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+
+    class UpsertRecordingClient(RecordingClient):
+        def __init__(self):
+            super().__init__()
+            self.upserted_points = []
+
+        def upsert(self, collection_name, *, points, wait=True):
+            self.upserted_points.extend(points)
+            return True
+
+    parsed = ParsedDoc(path="manual.pdf", doc_id="SC14-7315-70", sha256="abc123", vendor="IBM",
+                       product="z/OS", version="3.2", title="Sample Manual", page_count=10)
+
+    def chunk(chunk_id, heading_path, text):
+        return Chunk(chunk_id=chunk_id, doc_id="SC14-7315-70", heading_path=heading_path, page_start=1,
+                     page_label="1-1", chunk_type="narrative", text=text, message_ids=[], members=[],
+                     ordinal=0)
+
+    chunks = [
+        # Hashed: "z/OS 3.2 SC14-7315-70\nSample Manual\nChapter 1 > Overview\nSituating gist.\n" + body
+        chunk("00000000-0000-0000-0000-000000000001", "Chapter 1 > Overview", "נוהל IPL של המערכת: IEA101A"),
+        # Hashed: "z/OS 3.2 SC14-7315-70\nSample Manual\n" + body (no heading, no prefix)
+        chunk("00000000-0000-0000-0000-000000000002", "", "This is the main body text of the chunk."),
+    ]
+    client = UpsertRecordingClient()
+    upsert_chunks(client, _settings(4), parsed, chunks, [([0.1] * 4, ([1], [1.0]))] * 2,
+                  {"00000000-0000-0000-0000-000000000001": "Situating gist."})
+    assert [p.payload["dense_input_sha256"] for p in client.upserted_points] == [
+        "05e44d68328ae6ee59bccf66238492f16bfa6f8d5c009060c888e74b427c3057",
+        "4c41a5f11ffe4637676a6151de7af31d5794620f2f2874d0658150a645c37c3f",
+    ]
+
+
 
 def test_physical_page_span_round_trips_payload_to_citation():
     from mainframe_rag.agent.cites import valid_citations

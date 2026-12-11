@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from mainframe_rag.ingest.chunk import Chunk
+from mainframe_rag.ingest.embed_text import dense_embed_input, dense_input_sha256
 from mainframe_rag.ingest.ibm_pdf import ParsedDoc
 from mainframe_rag.ingest.identity import parsed_source_rev
 
@@ -59,6 +60,11 @@ def point_payload(
         "sha256": parsed.sha256,
         "rules_v": rules_v,
         "text": chunk.text,
+        # What the dense leg embedded (docs/ingest.md section 8): a checksum of the exact
+        # input, with the prefix when one was used. Never indexed, filtered or ranked on.
+        "dense_input_sha256": dense_input_sha256(
+            dense_embed_input(chunk, parsed.product, parsed.version, parsed.title, context)
+        ),
     }
     # Atomic-unit spans (issue #368): stored only for structured chunks
     # (non-empty span list). Prose chunks omit the key, so their
