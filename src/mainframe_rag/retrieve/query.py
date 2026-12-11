@@ -298,6 +298,12 @@ class NeighbourHit(SearchHit):
         self._window_slot = slot
         return self
 
+    def out_of_window(self) -> NeighbourHit:
+        """A copy of this neighbour without a window slot: an ordinary entry again."""
+        copy = self.model_copy()
+        copy._window_slot = None
+        return copy
+
 
 def window_slot(hit: SearchHit) -> int | None:
     """The reading-window slot of a packed entry; None for every other hit."""

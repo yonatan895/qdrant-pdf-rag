@@ -18,7 +18,7 @@ from mainframe_rag.agent.model_adapter import ModelAdapter
 from mainframe_rag.agent.tokenizer import FallbackTokenizer
 from mainframe_rag.config import Settings
 from mainframe_rag.ports import AsyncReaderAdapter, ChatResult, TokenUsage
-from mainframe_rag.retrieve.query import SearchHit, hit_from_payload
+from mainframe_rag.retrieve.query import SearchHit, hit_from_payload, window_slot
 
 COLLECTION = "whole"
 QUESTION = "How is the widget service restarted?"
@@ -360,3 +360,51 @@ async def test_read_whole_off_never_enters_the_stage_and_changes_nothing(store, 
                           read_whole_max_documents=1, read_whole_budget_s=1.0)
     assert (keyed[0], keyed[1].calls, keyed[2]) == (plain[0], plain[1].calls, plain[2])
     assert not any(key.startswith("rag.read_whole") for key in keyed[2])
+
+
+def _restart_and_pdf_hits(client, docs) -> list[SearchHit]:
+    """A procedure chunk ranked first, then every chunk of the three PDFs (never read whole)."""
+    pdf = [c for name in ("SITE-PROCLIB", "SITE-LIBREP", "widget-guide") for c in docs[name]]
+    return [_hit(client, docs["SITE-PROC-RESTART"][1]), *(_hit(client, c) for c in pdf)]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("model_len", [24576, 32768])
+async def test_a_document_read_whole_is_whole_with_the_reading_window_on(store, model_len):
+    """The window reads the procedure's chunks around its hit; read whole then packs the
+    procedure. Those chunks are the document's, not the window's: at a budget that binds, the
+    procedure and the retrieved hits are packed exactly as with the window off."""
+    client, docs = store
+    procedure = _ids(docs["SITE-PROC-RESTART"])
+    hits = _restart_and_pdf_hits(client, docs)
+    runs = {}
+    for window_on in (False, True):
+        out, _, attributes = await _answer(client, hits, read_whole_enabled=True,
+                                           llm_max_model_len=model_len, answer_window_enabled=window_on)
+        runs[window_on] = out, attributes
+    (off, _), (on, attributes) = runs[False], runs[True]
+    shown = {*procedure, *(hit.chunk_id for hit in hits)}
+
+    def entries(out):
+        return [(e.prompt_index, e.chunk_id, e.start_char, e.included_chars, e.truncated)
+                for e in out.evidence.entries if e.chunk_id in shown]
+
+    assert attributes["rag.expand_window_added"] > 0
+    assert entries(on) == entries(off)
+    assert _packed(on)[:len(procedure)] == procedure
+    assert [window_slot(hit) for hit in on.hits if hit.chunk_id in procedure] == [None] * len(procedure)
+
+
+@pytest.mark.anyio
+async def test_a_window_chunk_outside_any_document_read_whole_keeps_its_place_in_the_window(store):
+    """The mirror case: the PDFs' window chunks keep the slots they have with read whole off."""
+    client, docs = store
+    procedure = set(_ids(docs["SITE-PROC-RESTART"]))
+    hits = [_hit(client, docs[name][0]) for name in ("SITE-PROC-RESTART", "SITE-PROCLIB", "SITE-LIBREP")]
+    slots = []
+    for whole in (False, True):
+        out, _, _ = await _answer(client, hits, read_whole_enabled=whole, llm_max_model_len=32768,
+                                  answer_window_enabled=True)
+        slots.append({hit.chunk_id: window_slot(hit) for hit in out.hits
+                      if hit.chunk_id not in procedure and window_slot(hit) is not None})
+    assert slots[0] and slots[1] == slots[0]

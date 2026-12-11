@@ -379,14 +379,18 @@ def _assemble(hits: Sequence[SearchHit], state: _State) -> list[SearchHit]:
 def _as_hits(
     records: Sequence[models.Record], best: str, held: dict[str, SearchHit],
 ) -> list[SearchHit]:
-    """A held hit keeps its object; any other chunk is a separate hit built from its stored
-    payload, carrying the best hit's score and its id as `neighbour_of`."""
+    """A held hit keeps its object, except that a reading-window chunk gives up its slot: it
+    is packed as part of the unit, in the unit's place. Any other chunk is a separate hit built
+    from its stored payload, carrying the best hit's score and its id as `neighbour_of`."""
     score = held[best].score
     out: list[SearchHit] = []
     for record in records:
         chunk_id = str(record.id)
         if chunk_id in held:
-            out.append(held[chunk_id])
+            hit = held[chunk_id]
+            if isinstance(hit, NeighbourHit) and hit.window_slot() is not None:
+                hit = hit.out_of_window()
+            out.append(hit)
         else:
             out.append(NeighbourHit(
                 **hit_from_payload(chunk_id, record.payload or {}, score).model_dump(),
