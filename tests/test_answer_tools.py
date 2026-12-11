@@ -2347,6 +2347,7 @@ class _GitLab:
         self.client = gitlab_gateway.GitLabGateway(
             "http://gw", AGENT_SECRET, transport=httpx2.ASGITransport(app=self.gateway.app))
         self.schemas: dict[str, object] = {}
+        self.seen: list[httpx2.Request] = []
 
     async def start(self) -> _GitLab:
         self.schemas = dict(await self.client.list_tools())
@@ -2580,6 +2581,76 @@ async def test_a_failed_gitlab_read_is_its_fixed_outcome_with_no_text(
                                  f"outcome: {outcome} ({code}): {message}.")
     if code == "project_not_allowed":
         assert gl.fake.requests == []  # refused by the allowlist before any GitLab request
+
+
+_UPSTREAM_TEXT = "UPSTREAM-TEXT-7731 Traceback at /srv/gitlab"
+
+
+def _gitlab_upstream_500(gl: _GitLab) -> None:
+    gl.fake.routes["/api/v4/projects/7/repository/files/ci%2Fbuild.yml/raw"] = httpx2.Response(
+        500, content=_UPSTREAM_TEXT.encode())
+
+
+def _gitlab_redirect(gl: _GitLab) -> None:
+    def redirect(request: httpx2.Request) -> httpx2.Response:
+        gl.seen.append(request)
+        return httpx2.Response(307, headers={"location": "https://elsewhere.example.test/mcp"},
+                               content=_UPSTREAM_TEXT.encode())
+    gl.client._transport = httpx2.MockTransport(redirect)
+
+
+def _gitlab_mock(gl: _GitLab, answer: Callable[[httpx2.Request], httpx2.Response]) -> None:
+    def record(request: httpx2.Request) -> httpx2.Response:
+        gl.seen.append(request)
+        return answer(request)
+    gl.client._transport = httpx2.MockTransport(record)
+
+
+def _gitlab_error(code: str) -> Callable[[httpx2.Request], httpx2.Response]:
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        error = {"code": code, "message": _UPSTREAM_TEXT}
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": json.loads(request.content)["id"], "result": {
+            "isError": True, "content": [{"type": "text", "text": json.dumps(error)}]}})
+    return answer
+
+
+@pytest.mark.parametrize(("break_it", "code", "message"), [
+    # GitLab answers 500: the gateway reports it unavailable, never its text.
+    (_gitlab_upstream_500, "upstream_unavailable", "GitLab is unavailable"),
+    # The agent's secret is not the one the gateway holds: refused before any tool runs.
+    (lambda gl: setattr(gl.client, "_secret", "q" * 40), "unauthorized", "the GitLab gateway refused the agent"),
+    # The gateway does not answer in time: the client's timeout, at once.
+    (lambda gl: _gitlab_mock(gl, _timeout), "timeout", "the GitLab read timed out"),
+    # The gateway's own upstream timeout reads as this client's.
+    (lambda gl: _gitlab_mock(gl, _gitlab_error("upstream_timeout")), "timeout", "the GitLab read timed out"),
+    (lambda gl: _gitlab_mock(gl, _gitlab_error("upstream_too_large")), "upstream_too_large",
+     "the file was too large to read"),
+    # A code the agent does not know, with text of its own: the generic failure, no text.
+    (lambda gl: _gitlab_mock(gl, _gitlab_error("internal_" + _UPSTREAM_TEXT)), "upstream_error",
+     "the GitLab gateway call failed"),
+    # A redirect is not followed: one request, to the gateway only, so the agent's bearer goes
+    # to no other host.
+    (_gitlab_redirect, "upstream_error", "the GitLab gateway call failed"),
+    (lambda gl: _gitlab_mock(gl, lambda request: httpx2.Response(502, content=_UPSTREAM_TEXT.encode())),
+     "upstream_error", "the GitLab gateway call failed"),
+])
+async def test_a_failed_gitlab_call_is_its_fixed_outcome_with_no_upstream_text_and_no_other_host(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, break_it: Callable[[_GitLab], None], code: str, message: str,
+):
+    """Every failure of the agent's gateway call is a fixed outcome: no text of the gateway's or
+    GitLab's reaches the observation, the ledger or the log, and the call goes to the gateway's
+    URL alone, with the agent's bearer only there."""
+    gl = await _GitLab(tmp_path).start()
+    break_it(gl)
+    with caplog.at_level(logging.DEBUG):
+        obs = await gl.read("read_file", project="team/app", file_path="ci/build.yml")
+    assert (obs.outcome, obs.code, obs.body, obs.has_content) == ("unavailable", code, "", False)
+    assert obs.ledger_line() == (f"GitLab read of {obs.target} not used, acquired_at {obs.acquired_at}, "
+                                 f"outcome: unavailable ({code}): {message}.")
+    shown = json.dumps(obs.fields()) + obs.ledger_line() + caplog.text
+    assert "UPSTREAM-TEXT-7731" not in shown and AGENT_SECRET not in caplog.text
+    assert all((r.url.host, r.url.path, r.method) == ("gw", "/mcp", "POST") for r in gl.seen)
+    assert len(gl.seen) <= 1
 
 
 def test_a_read_past_the_agents_byte_bound_keeps_the_start_of_a_file_and_the_end_of_a_log():
