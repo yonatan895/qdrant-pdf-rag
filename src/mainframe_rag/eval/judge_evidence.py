@@ -9,8 +9,11 @@ without a mark.
 
 Evidence within the bound is the cited passages joined as rule 1 joined them, byte for byte.
 Above it no passage is dropped whole: passages no longer than an equal share of the room stay
-whole, the rest split what is left, and each cut passage ends with `CUT_MARKER`. The L2 row
-records the evidence size and whether anything was cut.
+whole, the rest split what is left, and each cut passage ends with `CUT_MARKER`. The judge never
+gets less than rule 1 gave it: when the bound is below `RULE_1_EVIDENCE_CHARS` and the evidence
+does not fit whole, or a cut passage would keep no character, there is no evidence to judge and
+the row is not judged (`UNJUDGED_REASON`). The L2 row records the evidence size and whether
+anything was cut.
 
 Rule versions (`JUDGE_EVIDENCE_RULE`, recorded in every L2 metrics block and L4 reference):
 1 cut the joined evidence to its first 6,000 characters (records without the field);
@@ -30,11 +33,15 @@ JUDGE_EVIDENCE_RULE_VERSION = "2"
 JUDGE_RESERVED_TOKENS = 4096
 PASSAGE_SEPARATOR = "\n\n---\n\n"
 CUT_MARKER = "\n…[truncated for the judge]"
+# What rule 1 showed the judge: the floor of this rule's evidence.
+RULE_1_EVIDENCE_CHARS = 6000
+UNJUDGED_REASON = "the cited evidence does not fit the judge's window"
 
 
 def _rule_digest() -> str:
     """sha256 over the rule's literals, then this module's and `eval.judging`'s exact bytes."""
-    literals = [JUDGE_EVIDENCE_RULE_VERSION, str(JUDGE_RESERVED_TOKENS), PASSAGE_SEPARATOR, CUT_MARKER]
+    literals = [JUDGE_EVIDENCE_RULE_VERSION, str(JUDGE_RESERVED_TOKENS), PASSAGE_SEPARATOR, CUT_MARKER,
+                str(RULE_1_EVIDENCE_CHARS)]
     digest = hashlib.sha256(json.dumps(literals).encode("utf-8"))
     for path in (Path(__file__).resolve(), Path(str(_judging.__file__)).resolve()):
         digest.update(path.name.encode("utf-8") + b"\0")
@@ -102,11 +109,15 @@ def expanded_cited_passages(
     return passages, unmapped
 
 
-def judge_evidence(passages: list[str], max_chars: int) -> tuple[str, int, bool]:
-    """(evidence text, characters before any cut, whether anything was cut) for `max_chars`."""
+def judge_evidence(passages: list[str], max_chars: int) -> tuple[str | None, int, bool]:
+    """(evidence text, characters before any cut, whether anything was cut) for `max_chars`;
+    the text is None when the row cannot be judged (fewer than rule 1's characters, or a cut
+    passage left with none)."""
     whole = PASSAGE_SEPARATOR.join(passages)
     if len(whole) <= max_chars:
         return whole, len(whole), False
+    if max_chars < RULE_1_EVIDENCE_CHARS:
+        return None, len(whole), True
     room = max_chars - len(PASSAGE_SEPARATOR) * (len(passages) - 1)
     kept: dict[int, str] = {}
     left, remaining = room, len(passages)
@@ -116,6 +127,8 @@ def judge_evidence(passages: list[str], max_chars: int) -> tuple[str, int, bool]
         kept[i] = passages[i]
         left -= len(passages[i])
         remaining -= 1
-    share = max(0, (left - remaining * len(CUT_MARKER)) // remaining) if remaining else 0
+    share = (left - remaining * len(CUT_MARKER)) // remaining
+    if share < 1:
+        return None, len(whole), True
     shown = [kept[i] if i in kept else passages[i][:share] + CUT_MARKER for i in range(len(passages))]
     return PASSAGE_SEPARATOR.join(shown), len(whole), True

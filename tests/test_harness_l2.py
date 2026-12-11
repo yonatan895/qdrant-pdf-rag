@@ -953,7 +953,7 @@ def test_l2_expansion_off_keeps_the_buffered_request_and_row(monkeypatch):
     assert metrics.pop("judge_evidence_rule")["version"] == "2"
     assert metrics == {**_OFF_METRICS, "pool_depth": 16,
                        "faithfulness": {**_OFF_METRICS["faithfulness"],
-                                        "evidence_n": 1, "evidence_cut": 0}}
+                                        "evidence_n": 1, "evidence_cut": 0, "unjudged": 0}}
     assert prompts == _OFF_PROMPTS
 
 
@@ -1020,16 +1020,42 @@ def test_l2_judge_evidence_past_the_window_bound_is_cut_per_passage_and_marked(m
     long one keeps what is left and ends with the cut marker, and the row and metrics say so."""
     from mainframe_rag.eval.judge_evidence import JUDGE_RESERVED_TOKENS
 
-    short, long = "P1-HEAD " + "x" * 100, "P2-HEAD " + "y" * 2000
-    # One character per token: 600 characters of evidence fit beside the answer and the reserve.
-    window = JUDGE_RESERVED_TOKENS + len(_L2_ANSWER) + 600
+    short, long = "P1-HEAD " + "x" * 100, "P2-HEAD " + "y" * 8000
+    # One character per token: 6,100 characters of evidence fit beside the answer and the reserve.
+    window = JUDGE_RESERVED_TOKENS + len(_L2_ANSWER) + 6100
     row, metrics, prompts, _ = _cited_pool_row(monkeypatch, [short, long], window=window)
-    # 600 - 7 (separator) - 108 (the short passage) - 27 (the marker) = 458 characters of the long one.
-    evidence = f"{short}\n\n---\n\n{long[:458]}\n…[truncated for the judge]"
-    assert len(evidence) == 600
+    # 6,100 - 7 (separator) - 108 (the short passage) - 27 (the marker) = 5,958 of the long one.
+    evidence = f"{short}\n\n---\n\n{long[:5958]}\n…[truncated for the judge]"
+    assert len(evidence) == 6100
     assert prompts == [f"EXCERPTS:\n{evidence}\n\nANSWER:\n{_L2_ANSWER}"]
-    assert (row["judge_evidence_chars"], row["judge_evidence_cut"]) == (108 + 7 + 2008, True)
+    assert (row["judge_evidence_chars"], row["judge_evidence_cut"]) == (108 + 7 + 8008, True)
     assert (metrics["faithfulness"]["evidence_n"], metrics["faithfulness"]["evidence_cut"]) == (1, 1)
+    assert metrics["faithfulness"]["unjudged"] == 0
+
+
+def test_l2_row_whose_evidence_cannot_get_six_thousand_characters_is_not_judged(monkeypatch, tmp_path):
+    """At a 4,096 window the judge could not see even the old rule's 6,000 characters: the row is
+    not judged (no call, no label), stays out of the faithfulness rates and is counted apart."""
+    from mainframe_rag.eval.answer_tier import write_summary
+
+    passage = "STEP1 open the panel. " + "Filler sentence. " * 500 + "STEP2 verify the status."
+    row, metrics, prompts, _ = _cited_pool_row(monkeypatch, [passage], window=4096)
+    assert prompts == []
+    assert "judge_label" not in row and row["verdict"] == "pass", row["failures"]
+    assert row["judge_unjudged"] == "the cited evidence does not fit the judge's window"
+    assert row["judge_evidence_chars"] == 8546
+    f = metrics["faithfulness"]
+    assert (f["judged"], f["entailed"], f["unjudged"], f["evidence_n"]) == (0, None, 1, 0)
+    write_summary(tmp_path / "l2.md", [row], metrics)
+    assert ("- judge evidence not judged: 1 answers whose cited evidence does not fit the judge's "
+            "window (out of the faithfulness rates)") in (tmp_path / "l2.md").read_text().splitlines()
+
+
+def test_judge_evidence_never_shows_a_cited_passage_as_the_marker_alone():
+    """When even the bound cannot give every cut passage one character, nothing is shown."""
+    from mainframe_rag.eval.judge_evidence import judge_evidence
+
+    assert judge_evidence(["a" * 50] * 300, 6000) == (None, 300 * 50 + 299 * 7, True)
 
 
 @pytest.mark.parametrize("expand_enabled", [False, True], ids=["expand-off", "expand-on"])
@@ -1331,3 +1357,73 @@ def test_l2_join_round_trips_the_agent_stream_final(
     assert row["cited_doc_ids"] == ["SYN-0001-00"]
     assert _judge_join(expanded_cited_passages(
         row["citations"], pool, join.hits, join.supplied)) == (evidence, [])
+
+
+def _stored_report(tmp_path, rows: list[tuple[str, list[str]]]):
+    """An answer-eval report kept with excerpt text: per row the answer, its cited flags and texts."""
+    import json
+
+    path = tmp_path / "report.json"
+    results = []
+    for n, (answer, texts) in enumerate(rows, 1):
+        results.append({
+            "id": f"R{n}", "path": "llm", "expected_behavior": "answer", "verdict": "pass",
+            "failures": [], "answer": answer, "citations": [f"SYN-0001-00 Synthetic, p. {n}"],
+            "supplied_evidence_meta": [{"index": i, "cited": True} for i, _ in enumerate(texts, 1)]
+                                      + [{"index": len(texts) + 1, "cited": False}],
+            "supplied_evidence_text": [{"index": i, "text": t} for i, t in enumerate(texts, 1)]
+                                      + [{"index": len(texts) + 1, "text": "UNCITED"}],
+        })
+    path.write_text(json.dumps({"params": {"keep_evidence_text": True}, "results": results}))
+    return path
+
+
+def test_rule_comparison_rejudges_stored_answers_under_both_rules_and_prints_counts(
+        monkeypatch, tmp_path, capsys):
+    """Same stored answers, judged once per evidence rule; the output holds counts only."""
+    import json
+    from types import SimpleNamespace
+
+    from mainframe_rag import config
+    from mainframe_rag.agent import answer as answer_mod
+    from mainframe_rag.eval import judge_rule_compare
+
+    long = "Opening line. " + "Filler sentence. " * 400 + "SUPPORT-TAIL"
+    report = _stored_report(tmp_path, [("Short answer.", ["SUPPORT-TAIL short."]),
+                                       ("Long answer.", [long])])
+    seen: list[str] = []
+
+    class Judge:
+        def __init__(self, settings):
+            pass
+
+        def chat(self, messages, *, temperature, reasoning_effort):
+            seen.append(messages[1].content)
+            supported = "SUPPORT-TAIL" in messages[1].content
+            return SimpleNamespace(content='{"label": "%s"}' % ("entailed" if supported else "neutral"))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(answer_mod, "HttpxLLMClient", Judge)
+    monkeypatch.setattr(config, "load_settings", lambda: SimpleNamespace(llm_max_model_len=262144))
+    assert judge_rule_compare.main(["--report", str(report)]) == 0
+    out = capsys.readouterr().out
+    assert json.loads(out) == {
+        "answers": 2, "judged_both": 2, "verdicts_equal": 1,
+        "verdicts_changed": {"neutral->entailed": 1}, "old_rule_cut": 1,
+        "new_rule_unjudged": 0, "judge_errors": 0}
+    assert len(seen) == 4 and not any(word in out for word in ("SUPPORT", "Filler", "answer."))
+
+
+def test_rule_comparison_refuses_a_report_without_evidence_text(tmp_path, capsys):
+    import json
+
+    from mainframe_rag.eval import judge_rule_compare
+
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"params": {"keep_evidence_text": False}, "results": []}))
+    assert judge_rule_compare.main(["--report", str(path)]) == 2
+    assert capsys.readouterr().err.strip() == (
+        "judge-rule comparison: the report holds no evidence text; rerun the answer eval "
+        "with --keep-evidence-text")

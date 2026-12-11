@@ -227,6 +227,40 @@ def test_l4_reports_record_the_judge_evidence_rule(tmp_path: Path):
             in out.read_text().splitlines())
 
 
+@pytest.mark.parametrize("entailed", [0.7, 0.2], ids=["rates-in-band", "rates-out-of-band"])
+def test_l4_does_not_compare_faithfulness_judged_under_another_evidence_rule(tmp_path: Path, entailed):
+    """A run judged under the new evidence rule against a reference with no recorded rule (the
+    old 6,000-character prefix): faithfulness is not compared, so those rates can neither pass
+    nor fail the gate; the other metrics gate as before and the verdict holds, never passes."""
+    from mainframe_rag.eval.quality import write_summary
+
+    rule = {"version": "2", "sha256": "ab" * 32}
+    faith = {"judge_errors": 0, "entailed": entailed, "neutral": 0.1, "contradiction": 0.1}
+    summary = summarize_l4([_run(judge_evidence_rule=rule, faithfulness=faith)] * 2)
+    reason = ("faithfulness not compared: the run judged under evidence rule 2 (abababababab), "
+              "the reference under rule 1 (not recorded; the first 6,000 characters); record a "
+              "reference under the run's rule to compare")
+    assert gate_l4(summary, _thresholds()) == ("hold", [reason], [])
+    out = tmp_path / "summary.md"
+    write_summary(out, summary, "hold", [reason], _thresholds(), tmp_path / "queue.json", 0)
+    lines = out.read_text().splitlines()
+    assert "| faithfulness.entailed | min | 0.7000 | " + f"{entailed:.4f} | not comparable |" in lines
+    # Another metric outside its band still fails, with the comparison named as not made.
+    worse = summarize_l4([_run(judge_evidence_rule=rule, faithfulness=faith, grounded_rate=0.1)] * 2)
+    verdict, reasons, _ = gate_l4(worse, _thresholds())
+    assert verdict == "fail" and reasons[-1] == reason
+
+
+def test_l4_compares_faithfulness_under_the_same_evidence_rule():
+    rule = {"version": "2", "sha256": "ab" * 32}
+    low = {"judge_errors": 0, "entailed": 0.2, "neutral": 0.1, "contradiction": 0.1}
+    summary = summarize_l4([_run(judge_evidence_rule=rule, faithfulness=low)] * 2)
+    verdict, reasons, _ = gate_l4(summary, _thresholds(meta={"judge_evidence_rule": rule}))
+    assert verdict == "fail" and reasons[0].startswith("faithfulness.entailed 0.2000 outside")
+    assert gate_l4(summarize_l4([_run(judge_evidence_rule=rule)] * 2),
+                   _thresholds(meta={"judge_evidence_rule": rule}))[0] == "pass"
+
+
 def test_record_blockers_allow_structural_debt():
     # Product structural fails are a finding, not broken measurement —
     # they gate every run on their own and must not block recording.

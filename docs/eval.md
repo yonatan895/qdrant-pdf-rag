@@ -2060,16 +2060,33 @@ citation membership claims that a claim follows from the evidence.
   within the bound is every cited passage, joined as before. Above it no
   passage is dropped whole: passages within an equal share of the room stay
   whole, the rest split what is left, and each cut passage ends with
-  `…[truncated for the judge]`. A prompt that still overflows fails the
+  `…[truncated for the judge]`. The judge never gets less than rule 1's
+  6,000 characters: when the bound is below that and the evidence does not
+  fit whole, or a cut passage would keep no character, the row is not
+  judged (`judge_unjudged`: "the cited evidence does not fit the judge's
+  window"), stays out of the faithfulness rates and is counted in
+  `metrics.faithfulness.unjudged`. A prompt that still overflows fails the
   judge call, which gates. Each judged row records
   `judge_evidence_chars` (before any cut) and `judge_evidence_cut`;
   `metrics.faithfulness` counts `evidence_n` and `evidence_cut`; every
   L2 metrics block, L4 summary and new L4 reference `_meta` records
   `judge_evidence_rule` (`version`, and a `sha256` over the rule and the
-  exact bytes of `judge_evidence.py` and `judging.py`), report-only,
-  never gated. Rule 1, every record or reference without the field, judged
-  the first 6,000 characters of the joined evidence, so its faithfulness
-  rates are not like for like with rule 2's on answers that cited more.
+  exact bytes of `judge_evidence.py` and `judging.py`). Rule 1, every
+  record or reference without the field, judged the first 6,000 characters
+  of the joined evidence, so its faithfulness rates are not like for like
+  with rule 2's on answers that cited more. The L4 gate compares
+  `faithfulness.*` only when every repeat and the reference recorded the
+  same rule; otherwise those rates neither pass nor fail (summary cell
+  `not comparable`), the other metrics gate as before, and a verdict that
+  would pass is `hold` with the reason naming both rules. A reference
+  re-recorded under the run's rule compares normally.
+- `python -m mainframe_rag.eval.judge_rule_compare --report REPORT`
+  re-judges the answers of an answer-eval report written with
+  `--keep-evidence-text` under both rules (same answer, same cited
+  excerpts, the judge and window from the environment's settings) and
+  prints counts only: `answers`, `judged_both`, `verdicts_equal`,
+  `verdicts_changed` by direction, `old_rule_cut`, `new_rule_unjudged`,
+  `judge_errors`. It refuses (exit 2) a report without evidence text.
   Citations are validated against the final supplied-evidence manifest,
   so a cited hit is a retained excerpt; prose excerpts may still be
   char-trimmed during packing, so the judge can see marginally more text

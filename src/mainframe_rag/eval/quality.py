@@ -164,14 +164,41 @@ def classify(value: float, reference: float, tolerance: float, direction: str) -
     return "fail"
 
 
+def _rule_key(rule: Any) -> tuple[str, str] | None:
+    """A recorded judge-evidence rule; None is rule 1 (a record without the field)."""
+    if isinstance(rule, dict):
+        return str(rule.get("version")), str(rule.get("sha256"))
+    return None
+
+
+def _rule_name(key: tuple[str, str] | None) -> str:
+    return "1 (not recorded; the first 6,000 characters)" if key is None else f"{key[0]} ({key[1][:12]})"
+
+
+def faithfulness_not_compared(summary: dict[str, Any], thresholds: dict[str, Any]) -> str | None:
+    """Why faithfulness rates are not compared with the reference: every repeat and the
+    reference must have judged under one evidence rule. None when they did."""
+    per_run = summary.get("per_run") or [{"judge_evidence_rule": summary.get("judge_evidence_rule")}]
+    runs = {_rule_key(metrics.get("judge_evidence_rule")) for metrics in per_run}
+    reference = _rule_key(thresholds["_meta"].get("judge_evidence_rule"))
+    if runs == {reference}:
+        return None
+    run_name = _rule_name(next(iter(runs))) if len(runs) == 1 else "mixed across repeats"
+    return (f"faithfulness not compared: the run judged under evidence rule {run_name}, the "
+            f"reference under rule {_rule_name(reference)}; record a reference under the run's "
+            "rule to compare")
+
+
 def gate_l4(summary: dict[str, Any], thresholds: dict[str, Any]) -> tuple[str, list[str], list[str]]:
     """Verdict from the repeat summary. Fail-closed: structural faults fail
     even when every rate is healthy; an uncomputed metric fails rather than
-    vanishing from the gate."""
+    vanishing from the gate. Faithfulness rates judged under another evidence rule than the
+    reference's are not compared: they neither pass nor fail, and the verdict cannot pass."""
     tolerance = float(thresholds["_meta"]["tolerance"])
     refs = thresholds["metrics"]
     failures: list[str] = []
     borderline: list[str] = []
+    not_compared = faithfulness_not_compared(summary, thresholds)
     if summary["structural_fails"]:
         failures.append(f"{summary['structural_fails']} structural failure(s)")
     if summary["errors"]:
@@ -179,6 +206,8 @@ def gate_l4(summary: dict[str, Any], thresholds: dict[str, Any]) -> tuple[str, l
     if summary["judge_errors"]:
         failures.append(f"{summary['judge_errors']} judge infra error(s)")
     for name, direction in GATED_METRICS:
+        if not_compared and name.startswith("faithfulness."):
+            continue
         value = summary["metrics"].get(name)
         if value is None:
             failures.append(f"{name}: not computed in every repeat")
@@ -192,9 +221,12 @@ def gate_l4(summary: dict[str, Any], thresholds: dict[str, Any]) -> tuple[str, l
         elif verdict == "borderline":
             borderline.append(name)
     if failures:
-        return "fail", failures, borderline
+        return "fail", failures + ([not_compared] if not_compared else []), borderline
+    held = [f"borderline metric(s): {', '.join(borderline)}"] if borderline else []
+    if not_compared:
+        return "hold", held + [not_compared], borderline
     if borderline:
-        return "hold", [f"borderline metric(s): {', '.join(borderline)}"], borderline
+        return "hold", held, borderline
     return "pass", [], borderline
 
 
@@ -291,10 +323,13 @@ def write_summary(
         "| metric | direction | reference | mean | verdict |",
         "|---|---|---|---|---|",
     ]
+    not_compared = faithfulness_not_compared(summary, thresholds)
     for name, direction in GATED_METRICS:
         value = summary["metrics"].get(name)
         shown = f"{value:.4f}" if value is not None else "—"
-        if value is None:
+        if not_compared and name.startswith("faithfulness."):
+            cell = "not comparable"
+        elif value is None:
             cell = "fail (uncomputed)"
         else:
             cell = classify(float(value), float(refs[name]), tolerance, direction)
