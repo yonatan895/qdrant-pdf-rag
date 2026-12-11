@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from mainframe_rag.eval.judge_evidence import rule_label
 from mainframe_rag.eval.judging import RELEVANCE_LABELS
 
 # ~2.3 sigma of a 3-repeat mean at N=24; a 0.05 band flagged noise as regressions
@@ -107,6 +108,8 @@ def summarize_l4(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "queries_per_run": runs[0]["metrics"].get("queries", 0),
         # Citation pool depth: report-only, never a gated metric.
         "pool_depth": _pool_depth(runs),
+        # The judge-evidence rule every repeat used: report-only, never a gated metric.
+        "judge_evidence_rule": _judge_evidence_rule(runs),
         "structural_fails": sum(r["metrics"]["structural_fails"] for r in runs),
         "errors": sum(r["metrics"]["errors"] for r in runs),
         "judge_errors": sum(
@@ -129,6 +132,13 @@ def _pool_depth(runs: list[dict[str, Any]]) -> int | None:
         return None
     (depth,) = depths
     return depth if isinstance(depth, int) else None
+
+
+def _judge_evidence_rule(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The judge-evidence rule every repeat recorded; None when unrecorded or mixed."""
+    rules = [r["metrics"].get("judge_evidence_rule") for r in runs]
+    first = rules[0]
+    return first if isinstance(first, dict) and all(rule == first for rule in rules) else None
 
 
 def _sum_state_histograms(runs: list[dict[str, Any]]) -> dict[str, int]:
@@ -268,6 +278,13 @@ def write_summary(
             f"- citation pool depth: {summary.get('pool_depth')} "
             f"(reference: {thresholds['_meta'].get('pool_depth', 'not recorded; older records used 8')})"
         ),
+        (
+            f"- judge evidence rule: {rule_label(summary.get('judge_evidence_rule'))} (reference: "
+            + (rule_label(thresholds['_meta']['judge_evidence_rule'])
+               if thresholds['_meta'].get('judge_evidence_rule')
+               else "not recorded; older records cut the evidence at 6,000 characters")
+            + ")"
+        ),
         f"- human-review queue: {queue_n} row(s) -> {queue_path.name}",
         f"- VERDICT: {verdict}",
         "",
@@ -323,6 +340,7 @@ def save_thresholds(path: Path, summary: dict[str, Any], settings: Any, repeats:
             "queries_per_run": summary["queries_per_run"],
             "structural_fails": summary["structural_fails"],
             "pool_depth": summary.get("pool_depth"),
+            "judge_evidence_rule": summary.get("judge_evidence_rule"),
         },
         "metrics": {name: round(float(value), 4) for name, value in summary["metrics"].items()},
     }

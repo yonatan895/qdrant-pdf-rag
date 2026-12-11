@@ -333,7 +333,8 @@ def test_run_l2_http_sequence_attribution_and_next_run(monkeypatch, relevance_en
 
     monkeypatch.setattr(app_mod, "app", app)
     monkeypatch.setattr(answer_mod, "HttpxLLMClient", Judge)
-    monkeypatch.setattr(config, "load_settings", lambda: SimpleNamespace(answer_hit_limit=16))
+    monkeypatch.setattr(config, "load_settings",
+                        lambda: SimpleNamespace(answer_hit_limit=16, llm_max_model_len=262144))
     entries = [_entry("A", gold=["doc"]), _entry("B", gold=["doc"]),
                {**_entry("C", gold=["doc"]), "query": "missing"}]
     judge_events = [("judge", "faithfulness")]
@@ -428,9 +429,18 @@ def test_judge_evidence_is_bounded_before_the_prompt():
 # -------------------------------------------- neighbour expansion join
 
 
+def _judge_join(passages_unmapped: tuple[list[str], list[str]]) -> tuple[str, list[str]]:
+    """The judge's evidence within the window bound (the passages joined) and the unmapped."""
+    from mainframe_rag.eval.judge_evidence import PASSAGE_SEPARATOR
+
+    passages, unmapped = passages_unmapped
+    return PASSAGE_SEPARATOR.join(passages), unmapped
+
+
 def test_pool_join_keeps_the_first_match_for_shared_cites():
     """Same-page chunks share a cite line; the judge sees the first hit's text once per citation."""
-    from mainframe_rag.eval.judging import citation_to_hit, evidence_for_citations
+    from mainframe_rag.eval.judge_evidence import cited_passages
+    from mainframe_rag.eval.judging import citation_to_hit
 
     shared_cite = "SA23-1380-70 z/OS MVS Init Tuning Ref, IEASYSxx > LFAREA, p. 100"
     hits = [
@@ -440,7 +450,7 @@ def test_pool_join_keeps_the_first_match_for_shared_cites():
     ]
     assert citation_to_hit(f"[3] {shared_cite}", hits) == hits[0]
     assert cited_doc_ids([shared_cite, f"[3] {shared_cite}"], hits) == ({"SA23-1380-70"}, [])
-    assert evidence_for_citations([shared_cite, shared_cite], hits) == (
+    assert _judge_join(cited_passages([shared_cite, shared_cite], hits)) == (
         "Parent chunk step 1.\n\n---\n\nParent chunk step 1.", [])
 
 
@@ -520,7 +530,8 @@ def _run_l2_buffered(monkeypatch, pool: list[dict], supplied: list[dict]):
 
     monkeypatch.setattr(app_mod, "app", app)
     monkeypatch.setattr(answer_mod, "HttpxLLMClient", Judge)
-    monkeypatch.setattr(config, "load_settings", lambda: SimpleNamespace(answer_hit_limit=16))
+    monkeypatch.setattr(config, "load_settings",
+                        lambda: SimpleNamespace(answer_hit_limit=16, llm_max_model_len=262144))
     rows, metrics = run_l2([_entry("EXP-1", gold=["SA23-1380-70"])], None, judge_enabled=True)
     [row] = rows
     return row, metrics, prompts
@@ -584,7 +595,7 @@ def _response_hit(chunk_id: str, cite: str, doc_id: str, text: str, parent: str 
 
 
 def _stub_l2_stack(monkeypatch, pool: list[dict], answer_fields: dict, *, expand_enabled: bool,
-                   hit_limit: int = 16):
+                   hit_limit: int = 16, window: int = 262144):
     """/v1/search returns 'pool' cut to the limit; /v1/answer serves 'answer_fields' buffered
     or as the SSE 'final'. Returns the judge prompts and the answer and search request bodies."""
     import json
@@ -639,17 +650,19 @@ def _stub_l2_stack(monkeypatch, pool: list[dict], answer_fields: dict, *, expand
     monkeypatch.setattr(answer_mod, "HttpxLLMClient", Judge)
     monkeypatch.setattr(config, "load_settings",
                         lambda: SimpleNamespace(answer_expand_enabled=expand_enabled,
-                                                answer_hit_limit=hit_limit))
+                                                answer_hit_limit=hit_limit,
+                                                llm_max_model_len=window))
     return prompts, requests, searches
 
 
-def _run_l2_stub(monkeypatch, pool: list[dict], answer_fields: dict, *, expand_enabled: bool):
+def _run_l2_stub(monkeypatch, pool: list[dict], answer_fields: dict, *, expand_enabled: bool,
+                 window: int = 262144):
     """run_l2 over '_stub_l2_stack'. Returns the row, the metrics, the
     faithfulness judge's prompts and the /v1/answer request bodies."""
     from mainframe_rag.eval.answer_tier import run_l2
 
     prompts, requests, _ = _stub_l2_stack(monkeypatch, pool, answer_fields,
-                                          expand_enabled=expand_enabled)
+                                          expand_enabled=expand_enabled, window=window)
     rows, metrics = run_l2([_entry("EXP-1", gold=["SA23-1380-70"])], None, judge_enabled=True)
     [row] = rows
     return row, metrics, prompts, requests
@@ -934,9 +947,13 @@ def test_l2_expansion_off_keeps_the_buffered_request_and_row(monkeypatch):
         expand_enabled=False)
     assert requests == [{"query": "q", "temperature": None}]
     assert isinstance(row.pop("elapsed_ms"), int)
-    assert row == _OFF_ROW
-    # The only addition to the recorded output: the run records its pool depth.
-    assert metrics == {**_OFF_METRICS, "pool_depth": 16}
+    # Additions to the recorded output: the row records the size of the evidence the judge was
+    # given and whether any of it was cut; the run records its pool depth and judging rule.
+    assert row == {**_OFF_ROW, "judge_evidence_chars": 44, "judge_evidence_cut": False}
+    assert metrics.pop("judge_evidence_rule")["version"] == "2"
+    assert metrics == {**_OFF_METRICS, "pool_depth": 16,
+                       "faithfulness": {**_OFF_METRICS["faithfulness"],
+                                        "evidence_n": 1, "evidence_cut": 0}}
     assert prompts == _OFF_PROMPTS
 
 
@@ -964,6 +981,55 @@ def test_l2_streamed_row_without_a_neighbour_keeps_the_pool_join(monkeypatch):
         expand_enabled=True)
     assert row["verdict"] == "fail" and row["unmatched_citations"] == [f"[1] {_PARENT_CITE}"]
     assert prompts == [] and metrics["unmapped_citations"] == 1
+
+
+_LONG_CITE = "SA23-1380-70 Synthetic Reference, Guide > Procedure, p. 9"
+
+
+def _cited_pool_row(monkeypatch, texts: list[str], window: int = 262144):
+    """run_l2 with expansion off over one pool hit per text, every one of them cited."""
+    pool = [_hit(f"{_LONG_CITE}{n}", "SA23-1380-70", text) for n, text in enumerate(texts)]
+    hits = [_response_hit(f"c{n}", h["cite"], h["doc_id"], h["text"]) for n, h in enumerate(pool, 1)]
+    supplied = [_excerpt(n, h["cite"], h["doc_id"], h["text"]) for n, h in enumerate(pool, 1)]
+    return _run_l2_stub(monkeypatch, pool,
+                        _answer_fields([h["cite"] for h in pool], supplied, hits),
+                        expand_enabled=False, window=window)
+
+
+def test_l2_judge_reads_a_cited_passage_past_six_thousand_characters_whole(monkeypatch, tmp_path):
+    """Support that sits past the first 6,000 characters of what the answer cited reaches the
+    judge when the served window holds it; the row and the summary say nothing was cut."""
+    from mainframe_rag.eval.answer_tier import write_summary
+
+    passage = "STEP1 open the panel. " + "Filler sentence. " * 500 + "STEP2 verify the status."
+    assert len(passage) == 8546
+    row, metrics, prompts, _ = _cited_pool_row(monkeypatch, [passage])
+    assert row["verdict"] == "pass", row["failures"]
+    assert prompts == [f"EXCERPTS:\n{passage}\n\nANSWER:\n{_L2_ANSWER}"]
+    assert (row["judge_evidence_chars"], row["judge_evidence_cut"]) == (8546, False)
+    assert (metrics["faithfulness"]["evidence_n"], metrics["faithfulness"]["evidence_cut"]) == (1, 0)
+    write_summary(tmp_path / "l2.md", [row], metrics)
+    rule = metrics["judge_evidence_rule"]
+    assert (f"- judge evidence: rule {rule['version']} ({rule['sha256'][:12]}), cut on 0 of 1 "
+            "judged answers (records without a rule cut it at 6,000 characters)"
+            ) in (tmp_path / "l2.md").read_text().splitlines()
+
+
+def test_l2_judge_evidence_past_the_window_bound_is_cut_per_passage_and_marked(monkeypatch):
+    """Above the window's bound no cited passage is dropped whole: a short one stays whole, the
+    long one keeps what is left and ends with the cut marker, and the row and metrics say so."""
+    from mainframe_rag.eval.judge_evidence import JUDGE_RESERVED_TOKENS
+
+    short, long = "P1-HEAD " + "x" * 100, "P2-HEAD " + "y" * 2000
+    # One character per token: 600 characters of evidence fit beside the answer and the reserve.
+    window = JUDGE_RESERVED_TOKENS + len(_L2_ANSWER) + 600
+    row, metrics, prompts, _ = _cited_pool_row(monkeypatch, [short, long], window=window)
+    # 600 - 7 (separator) - 108 (the short passage) - 27 (the marker) = 458 characters of the long one.
+    evidence = f"{short}\n\n---\n\n{long[:458]}\n…[truncated for the judge]"
+    assert len(evidence) == 600
+    assert prompts == [f"EXCERPTS:\n{evidence}\n\nANSWER:\n{_L2_ANSWER}"]
+    assert (row["judge_evidence_chars"], row["judge_evidence_cut"]) == (108 + 7 + 2008, True)
+    assert (metrics["faithfulness"]["evidence_n"], metrics["faithfulness"]["evidence_cut"]) == (1, 1)
 
 
 @pytest.mark.parametrize("expand_enabled", [False, True], ids=["expand-off", "expand-on"])
@@ -1064,7 +1130,7 @@ def test_a_line_shared_with_an_unpooled_retrieved_hit_grounds_nothing():
 def test_expanded_judge_evidence_reads_the_cited_neighbour_excerpts():
     """A bare line reads the pool hit and every excerpt added under it; a [n] prefix reads that
     excerpt alone; a citation neither pooled nor added adds no text."""
-    from mainframe_rag.eval.judging import evidence_for_citations, evidence_for_expanded_citations
+    from mainframe_rag.eval.judge_evidence import cited_passages, expanded_cited_passages
 
     pool = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1.")]
     hits = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1."),
@@ -1075,7 +1141,7 @@ def test_expanded_judge_evidence_reads_the_cited_neighbour_excerpts():
                 _excerpt(3, _NEIGHBOUR_CITE, "SA23-1380-70", "STEP3.")]
 
     def evidence(*citations):
-        return evidence_for_expanded_citations(list(citations), pool, hits, supplied)
+        return _judge_join(expanded_cited_passages(list(citations), pool, hits, supplied))
 
     assert evidence(_PARENT_CITE) == ("STEP1.\n\n---\n\nSTEP2.", [])
     assert evidence(f"[2] {_PARENT_CITE}") == ("STEP2.", [])
@@ -1084,14 +1150,14 @@ def test_expanded_judge_evidence_reads_the_cited_neighbour_excerpts():
         "STEP3.", ["SX00-0000-00 Absent, p. 1"])
     assert evidence(f"[1] {_NEIGHBOUR_CITE}") == ("", [f"[1] {_NEIGHBOUR_CITE}"])
     # With no excerpt added under a line the text is the pool join's.
-    assert evidence_for_expanded_citations([_PARENT_CITE], pool, hits[:1], supplied[:1]) == (
-        evidence_for_citations([_PARENT_CITE], pool))
+    assert _judge_join(expanded_cited_passages([_PARENT_CITE], pool, hits[:1], supplied[:1])) == (
+        _judge_join(cited_passages([_PARENT_CITE], pool)))
 
 
 def test_a_pooled_chunk_expansion_added_again_is_judged_once(monkeypatch):
     """Selection can drop a pooled chunk that expansion then adds back as a
     neighbour: the pool grounds its citation and its text reaches the judge once."""
-    from mainframe_rag.eval.judging import evidence_for_expanded_citations
+    from mainframe_rag.eval.judge_evidence import expanded_cited_passages
 
     pool = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1 open the panel."),
             _response_hit("c4", _NEIGHBOUR_CITE, "SA23-1380-70", "STEP2 verify the status.")]
@@ -1099,10 +1165,10 @@ def test_a_pooled_chunk_expansion_added_again_is_judged_once(monkeypatch):
     supplied = [_excerpt(1, _PARENT_CITE, "SA23-1380-70", "STEP1 open the panel."),
                 _excerpt(2, _NEIGHBOUR_CITE, "SA23-1380-70", "STEP2 verify the status.")]
     once = "STEP1 open the panel.\n\n---\n\nSTEP2 verify the status."
-    assert evidence_for_expanded_citations(
-        [_PARENT_CITE, _NEIGHBOUR_CITE], pool, hits, supplied) == (once, [])
-    assert evidence_for_expanded_citations(
-        [f"[1] {_PARENT_CITE}", f"[2] {_NEIGHBOUR_CITE}"], pool, hits, supplied) == (once, [])
+    assert _judge_join(expanded_cited_passages(
+        [_PARENT_CITE, _NEIGHBOUR_CITE], pool, hits, supplied)) == (once, [])
+    assert _judge_join(expanded_cited_passages(
+        [f"[1] {_PARENT_CITE}", f"[2] {_NEIGHBOUR_CITE}"], pool, hits, supplied)) == (once, [])
     row, _, prompts, _ = _run_l2_stub(
         monkeypatch, pool, _answer_fields([_PARENT_CITE, _NEIGHBOUR_CITE], supplied, hits),
         expand_enabled=True)
@@ -1230,7 +1296,7 @@ def test_l2_join_round_trips_the_agent_stream_final(
     from mainframe_rag.agent import app as app_mod
     from mainframe_rag.eval.answer_tier import apply_l2_measurements
     from mainframe_rag.eval.answers import ResponseJoin, run_query
-    from mainframe_rag.eval.judging import evidence_for_expanded_citations
+    from mainframe_rag.eval.judge_evidence import expanded_cited_passages
     from mainframe_rag.ports import ChatResult, TokenUsage
     from tests.fakes import StoredChunksFake
     from tests.helpers_agent_local import agent_client
@@ -1263,5 +1329,5 @@ def test_l2_join_round_trips_the_agent_stream_final(
     assert row["unmatched_citations"] == []
     assert row.get("expansion_citations") == ([neighbour.cite] if grounded_by_expansion else None)
     assert row["cited_doc_ids"] == ["SYN-0001-00"]
-    assert evidence_for_expanded_citations(
-        row["citations"], pool, join.hits, join.supplied) == (evidence, [])
+    assert _judge_join(expanded_cited_passages(
+        row["citations"], pool, join.hits, join.supplied)) == (evidence, [])

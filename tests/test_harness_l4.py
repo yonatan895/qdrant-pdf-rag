@@ -196,6 +196,37 @@ def test_l4_reports_record_the_citation_pool_depth(tmp_path: Path):
     assert "- citation pool depth: 16 (reference: 16)" in out.read_text().splitlines()
 
 
+def test_l4_reports_record_the_judge_evidence_rule(tmp_path: Path):
+    """Report-only like the pool depth: one rule for every repeat or none, recorded in a new
+    reference's _meta; a reference without it is named as the older 6,000-character cut."""
+    from mainframe_rag.eval.quality import write_summary
+
+    rule = {"version": "2", "sha256": "ab" * 32}
+    summary = summarize_l4([_run(judge_evidence_rule=rule), _run(judge_evidence_rule=rule)])
+    assert summary["judge_evidence_rule"] == rule
+    assert summarize_l4([_run(judge_evidence_rule=rule), _run()])["judge_evidence_rule"] is None
+
+    class _S:
+        qdrant_collection = "real_manuals"
+        embed_mode = "vllm"
+        llm_model_reasoning = "E4B"
+
+    recorded = save_thresholds(tmp_path / "ref.json", summary, _S(), repeats=2)
+    assert recorded["_meta"]["judge_evidence_rule"] == rule
+    assert "judge_evidence_rule" not in recorded["metrics"]
+    assert load_thresholds(tmp_path / "ref.json")["_meta"]["judge_evidence_rule"] == rule
+
+    old_path = tmp_path / "old.json"
+    old_path.write_text(json.dumps(_thresholds()))
+    out = tmp_path / "summary.md"
+    write_summary(out, summary, "pass", [], load_thresholds(old_path), tmp_path / "queue.json", 0)
+    assert ("- judge evidence rule: 2 (abababababab) (reference: not recorded; older records cut "
+            "the evidence at 6,000 characters)") in out.read_text().splitlines()
+    write_summary(out, summary, "pass", [], recorded, tmp_path / "queue.json", 0)
+    assert ("- judge evidence rule: 2 (abababababab) (reference: 2 (abababababab))"
+            in out.read_text().splitlines())
+
+
 def test_record_blockers_allow_structural_debt():
     # Product structural fails are a finding, not broken measurement —
     # they gate every run on their own and must not block recording.

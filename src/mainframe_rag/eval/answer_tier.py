@@ -25,14 +25,20 @@ from mainframe_rag.eval.answers import (
     select_sample,
     why_mode,
 )
+from mainframe_rag.eval.judge_evidence import (
+    JUDGE_EVIDENCE_RULE,
+    cited_passages,
+    expanded_cited_passages,
+    judge_evidence,
+    judge_evidence_max_chars,
+    rule_label,
+)
 from mainframe_rag.eval.judging import (
     INLINE_CITE_RE,
     JUDGE_LABELS,
     RELEVANCE_LABELS,
     JudgeError,
     cited_doc_ids,
-    evidence_for_citations,
-    evidence_for_expanded_citations,
     expansion_citation_excerpts,
     judge_chat,
     judge_messages,
@@ -89,6 +95,8 @@ def summarize_l2(results: list[dict[str, Any]]) -> dict[str, Any]:
     recs = [r["citation_recall"] for r in judged if r.get("citation_recall") is not None]
     labels = [r["judge_label"] for r in judged if r.get("judge_label") in JUDGE_LABELS]
     judge_errs = sum(1 for r in judged if r.get("judge_error"))
+    # Rows whose cited evidence was assembled for the judge, and those where any of it was cut.
+    evidence_rows = [r for r in judged if "judge_evidence_cut" in r]
     relevances = [r["relevance_label"] for r in judged if r.get("relevance_label") in RELEVANCE_LABELS]
     relevance_errs = sum(1 for r in judged if r.get("relevance_error"))
     n_answer = len(answer_llm)
@@ -115,6 +123,8 @@ def summarize_l2(results: list[dict[str, Any]]) -> dict[str, Any]:
             "judged": len(labels),
             "judge_errors": judge_errs,
             **{lbl: rate(sum(1 for l in labels if l == lbl), len(labels)) for lbl in JUDGE_LABELS},
+            "evidence_n": len(evidence_rows),
+            "evidence_cut": sum(1 for r in evidence_rows if r["judge_evidence_cut"]),
         },
         "relevance": {
             "judged": len(relevances),
@@ -277,6 +287,11 @@ def write_summary(path: Path, results: list[dict[str, Any]], metrics: dict[str, 
             f"- faithfulness: entailed {f['entailed']}, neutral {f['neutral']}, "
             f"contradiction {f['contradiction']} (judged {f['judged']}, judge errors {f['judge_errors']})"
         ),
+        (
+            f"- judge evidence: rule {rule_label(metrics.get('judge_evidence_rule'))}, cut on "
+            f"{f.get('evidence_cut')} of {f.get('evidence_n')} judged answers (records without a "
+            "rule cut it at 6,000 characters)"
+        ),
         f"- structural fails: {metrics['structural_fails']} (gates), unmapped citations: {metrics['unmapped_citations']} (each fails its row)",
         "- by class P/R (means over rows carrying the metric): "
         + ", ".join(
@@ -407,6 +422,8 @@ def run_l2(
     # The in-process app's own retrieval depth; with candidate selection on, a selected hit
     # ranked below it is still outside the pool.
     pool_depth = int(settings.answer_hit_limit)
+    # The judge is this served model, so its evidence is bounded by the same window.
+    window_tokens = int(settings.llm_max_model_len)
     # With expansion on, only the streamed final records which hits expansion added.
     stream = getattr(settings, "answer_expand_enabled", False) is True
     sample = entries if max_queries is None else select_sample(entries, max_queries)
@@ -455,10 +472,12 @@ def run_l2(
                     and not row.get("failures")
                 ):
                     if join is not None and join.hits is not None and join.supplied is not None:
-                        evidence, _unmapped = evidence_for_expanded_citations(
+                        passages, _unmapped = expanded_cited_passages(
                             row["citations"], hits, join.hits, join.supplied)
                     else:
-                        evidence, _unmapped = evidence_for_citations(row["citations"], hits)
+                        passages, _unmapped = cited_passages(row["citations"], hits)
+                    evidence, row["judge_evidence_chars"], row["judge_evidence_cut"] = judge_evidence(
+                        passages, judge_evidence_max_chars(window_tokens, row["answer"] or ""))
                     try:
                         chat = judge_chat(judge_client, judge_messages(row["answer"], evidence))
                         row["judge_label"] = parse_judge_label(chat.content)
@@ -507,4 +526,6 @@ def run_l2(
     metrics = summarize_l2(results)
     # Per run, so reports at different depths are not compared as like for like.
     metrics["pool_depth"] = pool_depth
+    # Records without it judged a 6,000-character prefix of the cited evidence.
+    metrics["judge_evidence_rule"] = dict(JUDGE_EVIDENCE_RULE)
     return results, metrics
