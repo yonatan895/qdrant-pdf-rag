@@ -1201,6 +1201,57 @@ def test_every_declared_tool_gets_its_sources_start_up_refusals(monkeypatch: pyt
         "Settings: no start-up decision for source memo (read_memo)"]
 
 
+# Each source's start-up registration (ADR-0017 D3, D4): what the catalogue needs from the source's
+# own list, given unread (None) and empty, and what meets it. A source added to the table needs an
+# entry here, which is its decision; the manuals search is the agent's own retrieval.
+def _registrations(tool: str) -> dict[str, tuple[dict[str, object], tuple[dict[str, object], ...]]]:
+    offers = splunk_tool.offers_from_registered({"smf_failed_steps": {"properties": {"days": {"maximum": 30}}}})
+    return {
+        "zos": ({"registered": [tool]}, ({"registered": None}, {"registered": []})),
+        "manuals": ({}, ()),
+        "splunk": ({"splunk_offers": offers}, ({"splunk_offers": None}, {"splunk_offers": ()})),
+        "gitlab": ({"gitlab_schemas": {tool: {}}}, ({"gitlab_schemas": None}, {"gitlab_schemas": {}})),
+    }
+
+
+def _catalogue_misses(monkeypatch: pytest.MonkeyPatch, table: dict[str, str]) -> list[str]:
+    """start_catalogue with `table` as the declared tool table: each tool listed alone is offered
+    with its source's registration met and fails closed with it unread or empty."""
+    misses: list[str] = []
+    with monkeypatch.context() as patch:
+        proxy = MappingProxyType(dict(table))
+        patch.setattr(config, "TOOL_RESEARCH_TOOL_SOURCES", proxy)
+        patch.setattr(config, "TOOL_RESEARCH_QUALIFIED_TOOLS", tuple(table))
+        patch.setattr(answer_tools, "SOURCE_TOOLS", proxy)
+        for tool, source in table.items():
+            decisions = _registrations(tool)
+            if source not in decisions:
+                misses.append(f"start_catalogue: no registration decision for source {source} ({tool})")
+                continue
+            met, unmet = decisions[source]
+            settings = _settings(**{**_EVERY_SOURCE_MET, "tool_research_tools": tool})
+            if answer_tools.start_catalogue(settings, **{"registered": None, **met}) != (tool,):
+                misses.append(f"start_catalogue: {tool} is not offered with its registration met")
+            for missing in unmet:
+                if answer_tools.start_catalogue(settings, **{"registered": None, **met, **missing}) != ():
+                    misses.append(f"start_catalogue: {tool} is offered with {missing} (fails open)")
+    return misses
+
+
+def test_every_declared_tool_fails_the_start_catalogue_closed_without_its_sources_registration(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The catalogue's fail-closed rule follows the source table: a second tool of a source (a
+    stub per source here) needs its source's list as the first does, and a source without a
+    decision fails, naming it."""
+    declared = dict(answer_tools.SOURCE_TOOLS)
+    assert _catalogue_misses(monkeypatch, declared) == []
+    stubs = {"zos_stub": "zos", "splunk_stub": "splunk", "gitlab_stub": "gitlab"}
+    assert _catalogue_misses(monkeypatch, {**declared, **stubs}) == []
+    assert _catalogue_misses(monkeypatch, {**declared, "read_memo": "memo"}) == [
+        "start_catalogue: no registration decision for source memo (read_memo)"]
+
+
 def test_a_tool_needs_the_mode_its_source_and_room_inside_the_request_deadline():
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_ENABLED"):
         Settings(_env_file=None, tool_research_tools="dataset_read", zowe_mcp_enabled=True)

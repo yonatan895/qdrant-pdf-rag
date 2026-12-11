@@ -414,7 +414,7 @@ def start_catalogue(
 ) -> tuple[str, ...]:
     """The mode's catalogue, fixed until restart (ADR-0017 D3): the operator's list when every
     name on it is in the source table, every z/OS tool on it is registered by the bridge and,
-    for the Splunk tool, the gateway lists at least one template for the agent; else empty
+    for a Splunk tool, the gateway lists at least one template for the agent; else empty
     (fail closed; a GitLab tool also needs the gateway to list it for the agent, `gitlab_schemas`).
     `registered` is the bridge's own tools/list and `splunk_offers` the templates
     the gateway lists, each None when it could not be read. The manuals search is the agent's
@@ -428,7 +428,7 @@ def start_catalogue(
     bridged = [name for name in listed if SOURCE_TOOLS[name] == "zos"]
     if bridged and (registered is None or any(name not in registered for name in bridged)):
         return ()
-    if "splunk_search" in listed and not splunk_offers:
+    if any(SOURCE_TOOLS[name] == "splunk" for name in listed) and not splunk_offers:
         return ()
     gitlab = [name for name in listed if SOURCE_TOOLS[name] == "gitlab"]
     if gitlab and (gitlab_schemas is None or any(name not in gitlab_schemas for name in gitlab)):
@@ -637,7 +637,7 @@ async def run_tool_research(
         messages = build_plan_messages(
             searched=searched, catalogue=offered, observations=observations, hits=held,
             searches=searches,
-            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
+            splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
         )
         try:
             async with asyncio.timeout(remaining):
