@@ -191,6 +191,10 @@ TUNABLES: tuple[Tunable, ...] = (
             "Reading-window chunks one answer adds, nearest first and then by hit rank; when the prompt "
             "is full the farthest go first and a retrieved hit is never displaced. 0 adds none.",
             minimum=0, maximum=1024),
+    Tunable("ANSWER_WINDOW_HITS", "int", 8, _AGENT, "measured",
+            "How many of the best-ranked hits, in the order the answer packs them, get a reading "
+            "window; the rest keep the two-page walk. At or above the number of hits, every hit.",
+            minimum=1, maximum=100),
     # Research mode (ADR-0013).
     Tunable("RESEARCH_STAGE_BUDGET_S", "float", 30.0, _AGENT, "operational",
             "Seconds a research-mode turn may spend planning and starting follow-up searches.",

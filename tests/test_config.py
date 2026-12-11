@@ -196,6 +196,7 @@ def test_request_body_bounds_are_enforced():
     ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 10),
     ("answer_expand_budget", 0, 128), ("answer_expand_per_hit", 1, 16),
     ("answer_window_per_side", 1, 32), ("answer_window_budget", 0, 1024),
+    ("answer_window_hits", 1, 100),
 ])
 def test_answer_depth_bounds_are_enforced(field, low, high):
     """The air-gap mapper and chart schema mirror these ranges; neighbour-expansion
@@ -340,6 +341,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_window_enabled": False,
     "answer_window_per_side": 8,
     "answer_window_budget": 256,
+    "answer_window_hits": 8,
     "answer_currency_line_enabled": False,
     "identifier_lookups_enabled": False,
     "identifier_lookups_max": 24,

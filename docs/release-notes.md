@@ -863,8 +863,9 @@ dense-input digest above, approved by the maintainer as one change: an ordinary 
 generation built before it is refused until `--reingest` rebuilds it, and the site
 re-embeds once for both.
 
-Three site tunables, off by default: `ANSWER_WINDOW_ENABLED`, `ANSWER_WINDOW_PER_SIDE` (1 to
-32, default 8) and `ANSWER_WINDOW_BUDGET` (0 to 1024, default 256). On, a retrieved hit
+Four site tunables, off by default: `ANSWER_WINDOW_ENABLED`, `ANSWER_WINDOW_PER_SIDE` (1 to
+32, default 8), `ANSWER_WINDOW_BUDGET` (0 to 1024, default 256) and `ANSWER_WINDOW_HITS` (1 to
+100, default 8). On, one of the first `ANSWER_WINDOW_HITS` retrieved hits, in packing order,
 whose document stores the position on every point gets the chunks within N positions either
 side, read by one filtered query, instead of the two-page walk; the hit's product and version
 scope still holds, and a document without the position keeps the walk. The prompt budget

@@ -21,7 +21,7 @@ from mainframe_rag.agent.model_adapter import ModelAdapter
 from mainframe_rag.config import Settings
 from mainframe_rag.ingest.chunk import make_chunk_id
 from mainframe_rag.ports import ChatResult, TokenUsage
-from mainframe_rag.retrieve.query import NeighbourHit, SearchHit, hit_from_payload
+from mainframe_rag.retrieve.query import NeighbourHit, SearchHit, hit_from_payload, window_slot
 from tests.fakes import StoredChunksFake
 
 REV = "rev-a"
@@ -990,12 +990,73 @@ async def test_a_window_chunk_is_returned_exactly_as_a_neighbour_is():
         for label in ("A#1", "C#0")]
 
 
+# Three positioned documents, one section of three chunks each on one page: the walk and the
+# window both find the middle chunk's two neighbours, so only window_slot tells them apart.
+def _three_documents() -> Corpus:
+    corpus = Corpus()
+    for name in ("X", "Y", "Z"):
+        corpus.add([(name, [(3, 3)] * 3)], rev=f"rev-{name}", positioned=True)
+    return corpus
+
+
+_THREE_HITS = ["X#1", "Y#1", "Z#1"]
+
+
+@pytest.mark.anyio
+async def test_only_the_first_hits_in_packing_order_get_a_window():
+    """ANSWER_WINDOW_HITS=2: X and Y (excerpts 1 and 2) are windowed; Z is packed as today, with
+    its ordinary walk, and its document is neither probed nor range-read."""
+    from qdrant_client import models
+
+    _, today, _, _ = await _expand(_three_documents(), _THREE_HITS)
+    _, found, attributes, reader = await _expand(
+        _three_documents(), _THREE_HITS, **_window(answer_window_hits=2))
+    assert _texts(found.hits[3:]) == ["X#0", "X#2", "Y#0", "Y#2", "Z#0", "Z#2"]
+    windowed = [hit.window_slot() is not None for hit in found.hits[3:]]
+    assert windowed == [True, True, True, True, False, False]
+    assert [h.model_dump() for h in found.hits[7:]] == [h.model_dump() for h in today.hits[7:]]
+    assert attributes["rag.expand_window_added"] == 4
+    position_reads = [call for call in reader.calls if call["op"] == "scroll" and any(
+        getattr(cond, "key", None) == "reading_position" or isinstance(cond, models.IsEmptyCondition)
+        for cond in call["filter"].must)]
+    revisions = {cond.match.value for call in position_reads for cond in call["filter"].must
+                 if getattr(cond, "key", None) == "source_rev"}
+    assert len(position_reads) == 4 and revisions == {"rev-X", "rev-Y"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("limit", [3, 100])
+async def test_a_hit_count_at_or_above_the_hits_windows_every_hit(limit):
+    """Every hit windowed, exactly as without the key: the same hits, attributes and reads as the
+    default (8, above these three hits)."""
+    runs = []
+    for overrides in ({}, {"answer_window_hits": limit}):
+        _, found, attributes, reader = await _expand(
+            _three_documents(), _THREE_HITS, **_window(**overrides))
+        runs.append(([h.model_dump() for h in found.hits], [window_slot(h) for h in found.hits],
+                     attributes, reader.calls))
+    assert runs[0] == runs[1]
+    assert all(slot is not None for slot in runs[1][1][3:]) and len(runs[1][1]) == 9
+
+
+@pytest.mark.anyio
+async def test_with_the_window_off_the_window_hit_count_changes_nothing():
+    runs = []
+    for overrides in ({}, {"answer_window_hits": 1}):
+        _, found, attributes, reader = await _expand(_three_documents(), _THREE_HITS, **overrides)
+        runs.append(([h.model_dump() for h in found.hits], [window_slot(h) for h in found.hits],
+                     attributes, reader.calls))
+    assert runs[0] == runs[1]
+    assert all(slot is None for slot in runs[0][1])
+
+
 _PROSE = "The operator checks the console and restarts the task when the lamp is green. " * 44
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("stream", [False, True])
-async def test_at_a_32k_window_the_reading_window_never_displaces_a_retrieved_hit(stream):
+@pytest.mark.parametrize("window_hits", [8, 4])
+async def test_at_a_32k_window_the_reading_window_never_displaces_a_retrieved_hit(stream, window_hits):
     """The budget binds: eight hits each with 16 window chunks of about 800 tokens. The retrieved
     hits are packed exactly as with the window off; the window chunks packed are the nearest
     (a prefix of their slots), and the span counts the ones the budget left out."""
@@ -1010,7 +1071,8 @@ async def test_at_a_32k_window_the_reading_window_never_displaces_a_retrieved_hi
     retrieved = [corpus.hit(f"S{d}#8", 0.9 - 0.01 * d) for d in range(8)]
     runs = {}
     for window_on in (False, True):
-        settings = _settings(llm_max_model_len=32768, answer_window_enabled=window_on)
+        settings = _settings(llm_max_model_len=32768, answer_window_enabled=window_on,
+                             answer_window_hits=window_hits)
         deps = AnswerCoreDeps(settings=settings, llm=ModelAdapter(_AnswerLLM()),
                               retrieve=_Search(retrieved), neighbours=StoredChunksFake(corpus.payloads),
                               tokenizer=FallbackTokenizer())
@@ -1032,9 +1094,10 @@ async def test_at_a_32k_window_the_reading_window_never_displaces_a_retrieved_hi
     assert packed(on) == packed(off) and len(packed(on)) == 8
     assert not any(entry[4] for entry in packed(on))
     supplied = {e.chunk_id for e in on.evidence.entries}
-    window = [hit for hit in on.hits if hit.chunk_id not in primary]
-    assert len(window) == attributes["rag.expand_window_added"] == 128
+    window = [hit for hit in on.hits if window_slot(hit) is not None]
+    assert len(window) == attributes["rag.expand_window_added"] == 16 * window_hits
+    assert {hit.neighbour_of for hit in window} == {hit.chunk_id for hit in retrieved[:window_hits]}
     kept = sorted(hit.window_slot() for hit in window if hit.chunk_id in supplied)
-    assert 0 < len(kept) < 128 and kept == list(range(len(kept)))
-    assert attributes["rag.expand_window_token_cut"] == 128 - len(kept)
+    assert 0 < len(kept) < len(window) and kept == list(range(len(kept)))
+    assert attributes["rag.expand_window_token_cut"] == len(window) - len(kept)
     assert "rag.expand_window_token_cut" not in off_attributes

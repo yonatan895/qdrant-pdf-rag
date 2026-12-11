@@ -3082,7 +3082,7 @@ release values, the output of validate and deploy, and every answer are unchange
   excerpts the prompt trimmed. **Going back.** Remove the lines and re-run `airgap:deploy`.
 
 <a id="reading-window"></a>
-**Reading window.** Off by default. Three optional `airgap.env` keys, all [site
+**Reading window.** Off by default. Four optional `airgap.env` keys, all [site
 tunables](#site-tunables) of the agent. Unset (the default) renders no variable: manifests,
 release values, the output of validate and deploy, and every answer are unchanged.
 - **What it does.** With `ANSWER_WINDOW_ENABLED=true` (and neighbour expansion on, its
@@ -3103,8 +3103,13 @@ release values, the output of validate and deploy, and every answer are unchange
     largest window. The prompt budget bounds them again: packing gives the retrieved hits
     and every other entry their room first and drops the farthest window chunks first, so a
     small `LLM_MAX_MODEL_LEN` gets a smaller window, never fewer retrieved hits.
+  - `ANSWER_WINDOW_HITS` (1 to 100, default 8): how many of the best-ranked hits, in the order
+    the answer packs them, get a window; the rest keep the walk, and a retrieved hit is still
+    never displaced. 100 is the hit limit's own ceiling; at or above the number of hits, every
+    hit gets one. In the lab replay at 8 a side and a cap of 256, windows around the best 8
+    hits reached about as many fact pages as windows around every hit at half the added tokens.
 - **Store requests per answer, worst case.** One identity read, one probe per distinct
-  document of a positioned hit and one range read per hit: `1 + D + H` with `D <= H`, so
+  document of a windowed hit and one range read per windowed hit: `1 + D + H` with `D <= H`, so
   33 at the default 16 hits and 201 at 100 hits; the range reads return at most
   `H x (2N + 1)` payloads (272 at the defaults, 6,500 at every ceiling). All run under
   the Setting `evidence_timeout_s` (10 s, no operator key) as the walk's reads do; a timeout

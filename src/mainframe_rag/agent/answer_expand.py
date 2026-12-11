@@ -428,11 +428,12 @@ def _window_sides(settings: Settings) -> tuple[int, int]:
 
 async def _window_lookup(
     reader: StoredChunkReader, collection: str, hits: Sequence[SearchHit], sides: tuple[int, int],
+    windowed: int,
 ) -> _WindowLookup:
     """The hits' identity fields and stored positions; then, per distinct document of a
-    positioned hit, one probe for a point without the position; then concurrently one range
-    read per positioned hit of a document every point of which has one, and the walk's page
-    scroll for every other hit. At most 1 + 2 x len(hits) reads."""
+    positioned hit among the first `windowed` hits, one probe for a point without the position;
+    then concurrently one range read per such hit of a document every point of which has one,
+    and the walk's page scroll for every other hit. At most 1 + 2 x len(hits) reads."""
     from qdrant_client import models
 
     before, after = sides
@@ -440,9 +441,10 @@ async def _window_lookup(
         collection, [hit.chunk_id for hit in hits], with_payload=[*IDENTITY_FIELDS, POSITION_FIELD])
     identities = _identities(records)
     stored: dict[str, tuple[str, int]] = {}
+    first = {hit.chunk_id for hit in hits[:windowed]}
     for record in records:
         position = _page((record.payload or {}).get(POSITION_FIELD))
-        if str(record.id) in identities and position is not None:
+        if str(record.id) in identities and str(record.id) in first and position is not None:
             stored[str(record.id)] = (identities[str(record.id)][0], position)
 
     def revision(source_rev: str) -> models.FieldCondition:
@@ -616,11 +618,13 @@ async def _expand_with_window(
     reader: StoredChunkReader, settings: Settings, hits: list[SearchHit], *,
     product: str | None, version: str | None, named: QueryIdentifiers | None,
 ) -> tuple[list[SearchHit], ExpandOutcome]:
-    """Window mode: the reading window for each hit of a fully positioned document, the walk
-    for every other hit; the window's chunks are kept first, under their own cap."""
+    """Window mode: the reading window for each of the first answer_window_hits hits (packing
+    order) of a fully positioned document, the walk for every other hit; the window's chunks
+    are kept first, under their own cap."""
     sides = _window_sides(settings)
     async with asyncio.timeout(settings.evidence_timeout_s):
-        found = await _window_lookup(reader, settings.qdrant_collection, hits, sides)
+        found = await _window_lookup(
+            reader, settings.qdrant_collection, hits, sides, settings.answer_window_hits)
     reading: list[list[tuple[int, _Stored]]] = []
     walk: list[list[tuple[int, _Stored]]] = []
     stopped = walked = 0
