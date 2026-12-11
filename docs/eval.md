@@ -2052,6 +2052,160 @@ citation membership claims that a claim follows from the evidence.
   universal truth validator or a mandatory second judge call — stays a
   non-goal requiring a separate measured decision.
 
+### Key-point grading
+
+`python -m mainframe_rag.eval.keypoints` grades one answer-eval report against
+a private graded set: key points per dev row, each `essential` or
+`supporting`, with optional `anchors` and contradiction cues. It reads the
+report's `id`, `query`, `answer`, `expected_behavior`,
+`verification_state`, `verdict`, `repeat` and `params.sample.datasets`,
+and calls nothing except the optional judge.
+
+```bash
+python -m mainframe_rag.eval.keypoints grade \
+  --graded-set "$PRIVATE/graded_set.jsonl" --report "$RUN/answers.json" \
+  --out "$RUN/grades.json" --summary "$RUN/grades-summary.json" \
+  [--judge-url URL --judge-model ID (--judge-key-file PATH | --judge-key-env NAME)]
+python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.json
+```
+
+- **Private and public.** The graded set, the report and the grade record
+  stay outside git. `--out` must be a new file outside any work tree
+  (mode 0600), because it holds the judge's verbatim answer spans and, per
+  answer, its raw reply text, finish reason and token usage (when the
+  endpoint reports them). A saved reply can be parsed again later without
+  calling the judge, using the record plus the report. `--summary` may not
+  be the `--out` path. The summary and stdout carry ids, counts, rates,
+  basenames and sha256 values only: no question, key-point, cue, answer,
+  reply or manual text. Progress lines on stderr print the id and a fixed
+  outcome.
+- **Loader.** The graded set needs an adjacent `.sha256` record naming it,
+  with a matching digest. A manifest line comes first, then `row`
+  records. Every row must bind to its line in the dev golden
+  (`golden_row_sha256` is the line's sha256 without its newline;
+  `--golden` defaults to `evals/golden.jsonl` and is read as dev-only).
+  The loader refuses an anchor that occurs in the row's question
+  (case-folded, whitespace-normalised). Every row needs at least one key
+  point (abstain rows are not graded yet). Rows of origin `new` have no
+  binding yet and are refused.
+- **Refusals** (exit 2, a fixed message with ids or a line number, before
+  any judge call):
+  - the holdout or the release set, by file name;
+  - release-set records or `REL-` ids;
+  - a golden, graded set or report whose own sha256 equals a pinned
+    digest of the holdout or the release set. The pins are read from four
+    places: beside `--golden`, the checkout's `evals/`, the working
+    directory's `evals/`, and the release set's private directory. Only
+    pin files are read, never a protected set. This catches a renamed
+    copy. An edited copy, or protected rows copied into a dev-named file,
+    has another digest and cannot be detected without reading the
+    protected set. The row binding and the query match below only check
+    consistency with the golden actually given;
+  - a report whose `params.sample.datasets` names either set, or carries
+    one of those pinned digests;
+  - a feedback export;
+  - a report row whose query differs from the golden query bound to its
+    graded row.
+- **Graded text.** The product moves a code fence out of the answer body
+  into the report's `script` field. Both the lexical floor and the judge
+  grade the body plus that script, joined by the answers evaluation's own
+  gold rule (`gold_text`, defined in `eval/judging.py` and used by the
+  answers evaluation: the body, a newline, the stripped script; a blank or
+  missing script adds nothing). Each record entry notes
+  whether a script was present and its character count, never its text.
+  The earlier body-only prototype numbers (0.8508 / 0.8604 / 0.6494 on the
+  first private report) are no longer the reproduction target.
+- **Lexical floor.** A point is covered when every anchor occurs in the
+  graded text, case-folded and whitespace-normalised. A list anchor is any-of.
+  Points without anchors are not scored lexically.
+- **Judge (optional).** It calls an OpenAI-compatible
+  `<url>/chat/completions` that the operator chooses, once per ungated
+  answer.
+  - The request: temperature 0, `--judge-seed`, a bounded
+    `--judge-max-tokens`, and an optional `reasoning_effort` passthrough.
+  - Transport: at most `--judge-concurrency` calls in flight (default 1),
+    no environment proxy, no redirect, no retry.
+  - The prompt (the module's `JUDGE_*` constants) holds the question, the
+    numbered points with their tier, the cues, and the graded text: the
+    body with citation markers removed, then the script verbatim. The judge replies with one
+    `{"points":[{"kp","status","span"}]}` object.
+  - Status is `covered`, `missing` or `contradicted`; there is no partial
+    credit.
+  - Mechanical checks, whitespace-normalised: a covered or contradicted
+    point's span needs at least 8 non-space characters and at most 200
+    characters. It must also lie inside the body or inside the script (never
+    across the join), and not be the whole body or the whole script. Otherwise the point becomes `missing` and counts a fault:
+    `span_too_short`, `span_too_long`, `span_not_in_answer` or
+    `span_whole_answer`. Omitted and unknown points are counted faults. A
+    repeated point is a `duplicate_point` fault and keeps its worst status
+    (contradicted, then missing, then covered).
+  - A reply without that shape is an error row (`judge_reply_unparseable`),
+    never a pass. So are `judge_truncated` (finish reason `length`: the
+    output limit cut the reply, often spent on reasoning),
+    `judge_transport`, `judge_http_status` and `judge_response_malformed`.
+    Any error makes the exit code 1.
+  - Reading a run with errors: the summary and the stdout line give the
+    answers to judge, judged and errored (by reason) before any mean. The
+    judge essential mean counts error answers at 0 (`error_answers_at_0`
+    says how many). `essential_judged_only` gives the mean without them.
+  - The credential comes from a file or an environment variable name, never
+    from argv. It must be printable ASCII without whitespace, or the run
+    stops with a fixed refusal. It is sent as a bearer token and never
+    written.
+    `--judge-header` takes non-secret headers only (credential-like names
+    are refused). `--judge-user-agent` defaults to a neutral name.
+  - Judge identity in every record: model id, prompt sha256, key-point set
+    (graded file) sha256, seed, temperature, max tokens, reasoning effort and
+    the endpoint host (with port). The prompt sha256 covers every literal
+    prompt byte and the exact bytes of `eval/keypoints.py` and
+    `eval/judging.py`, the files that assemble what the judge sees
+    (graded-text parts, citation-marker removal, the `gold_text` join, the
+    join of the parts, point and cue lines). The identity leaves out the URL path, the
+    extra headers, the user agent, the timeout and the concurrency. Records
+    that differ only in those still compare.
+- **Scores.**
+  - Essential coverage is covered essential points over essential points.
+    The lexical floor counts anchored points only; the judge counts every
+    point.
+  - A row gate scores the row 0 and keeps it in the denominator. The gates:
+    report error, `generation_incomplete`, a false refusal (an answer row
+    served `insufficient_evidence`), and, for the judge only, a
+    contradicted essential point or a judge error.
+  - Rows with no scoreable essential point are left out and counted.
+  - Supporting coverage leaves gated rows out.
+  - Repeats average within their row; class and overall means are macro
+    over rows.
+  - The summary puts judge and lexical coverage side by side, with their
+    per-point agreement on anchored points, the gate and fault counts, and
+    the error ids.
+- **Grading identity.** Every summary carries `grading_identity`, kept
+  apart from the judge identity. It holds a rule version (now `2`; the
+  body-only text was version 1 and recorded none) and a sha256 over the
+  version, the lexical rule string and the exact bytes of the same two
+  files, which set the graded text and its joins, the lexical rule, the span
+  rule, the gates and the per-answer scores. Any edit to either file
+  changes both digests, even a comment. `tests/test_eval_keypoints.py`
+  pins both digests, so such an edit fails until the pins are updated
+  deliberately.
+- **Compare.** Pairs two grade records by row id. It refuses a record with
+  no grading identity (written before it existed), with a fixed message.
+  It also refuses records whose graded-set sha256, grading identity,
+  lexical rule or judge identity differ. These checks apply to the lexical
+  and the judge comparison alike. It reports, per scorer:
+  - the mean paired difference (b minus a) of essential coverage;
+  - the seeded percentile-bootstrap interval (`ci95_paired`;
+    `--seed`/`--resamples`);
+  - the rows up and down, the ties and the unpaired rows;
+  - the gates that appeared, cleared or changed;
+  - the per-class mean differences.
+- **Not decided here.** The improvement rule that reads these statistics,
+  partial credit, and who reviews key points belong to the maintainer; the
+  tool names no winner.
+- **Out of scope:** the grounding call per covered point, the semantic
+  floor, calibration against hand grades, and new graded rows. Until hand
+  grades exist, judge scores are uncalibrated, and every judge summary says
+  so.
+
 <a id="paraphrase"></a>
 ## 6. Paraphrase instrument
 
