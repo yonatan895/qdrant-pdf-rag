@@ -58,11 +58,22 @@ def sanitize_page_text(text: str) -> str:
     """Drop control, bidi-override, zero-width and tag characters from text
     extracted from a PDF page, and spell typographic ligatures out (#870).
     Other printable content is untouched."""
+    return drop_tag_characters(sanitize_keeping_tags(text))
+
+
+def sanitize_keeping_tags(text: str) -> str:
+    """`sanitize_page_text` without its tag rule: the text a text document's structure is read
+    on (text_doc), so a line is a heading, a fence or a field exactly when it was before the tag
+    rule; what is stored then loses the tags (`drop_tag_characters`)."""
     text = _CSI_RE.sub("", text)
     text = _CONTROL_RE.sub("", text)
     text = _BIDI_RE.sub("", text)
-    text = _TAG_RE.sub("", text)
     return _ZERO_WIDTH_RE.sub("", text).translate(_LIGATURES)
+
+
+def drop_tag_characters(text: str) -> str:
+    """`text` without the tag block U+E0000-E007F."""
+    return _TAG_RE.sub("", text)
 
 
 def tag_characters(text: str) -> int:
@@ -95,10 +106,9 @@ class ParsedDoc:
     header_fields: tuple[tuple[str, str], ...] = ()
     # How a text document was read, "markdown" or "plain_text" (text_doc); empty for a PDF.
     text_kind: str = ""
-    # Counts for the ingest log and reports, never stored: tag characters the sanitizer dropped
-    # from the page text, and Markdown comments the text reader dropped (text_doc).
+    # A count for the ingest log and reports, never stored: tag characters the sanitizer dropped
+    # from the page text (a text document: from the whole file).
     tag_characters_dropped: int = 0
-    comments_dropped: int = 0
 
 
 def sha256_file(path: Path) -> str:

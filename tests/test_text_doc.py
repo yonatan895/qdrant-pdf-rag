@@ -287,9 +287,7 @@ def test_a_hand_written_backslash_before_a_mark_is_read_as_the_escape(tmp_path):
 
 # The list docs/ingest.md section 2 ("Characters removed before structure is read") states;
 # the tool decides its escapes on text without these characters.
-REMOVED_BEFORE_STRUCTURE = (
-    "U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F, U+200B-200D, U+202A-202E, U+2066-2069, U+FEFF, U+E0000-E007F"
-)
+REMOVED_BEFORE_STRUCTURE = "U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F, U+200B-200D, U+202A-202E, U+2066-2069, U+FEFF"
 
 
 def _code_points(listed: str) -> set[str]:
@@ -301,13 +299,14 @@ def _code_points(listed: str) -> set[str]:
 
 
 def test_structure_is_read_after_exactly_the_documented_characters_are_removed(tmp_path):
-    """Every code point of the Basic Multilingual Plane and of the tag block and its neighbours,
-    before a heading and before an escaped line: the line is structure (or loses its escape)
-    exactly when the character is one the documents list as removed before structure is read."""
+    """Every code point of the Basic Multilingual Plane before a heading and before an
+    escaped line: the line is structure (or loses its escape) exactly when the character is
+    one the documents list as removed before structure is read."""
     doc = (Path(__file__).resolve().parents[1] / "docs" / "ingest.md").read_text(encoding="utf-8")
     assert " ".join(REMOVED_BEFORE_STRUCTURE.split()) in " ".join(doc.split())
     listed = _code_points(REMOVED_BEFORE_STRUCTURE)
-    candidates = [chr(c) for c in (*range(0x10000), *range(0xE0000, 0xE0200))
+    # The tag block is removed from what is stored only, never before structure is read.
+    candidates = [chr(c) for c in [*range(0x10000), *range(0xE0000, 0xE0080)]
                   if not 0xD800 <= c <= 0xDFFF and chr(c) not in LINE_ENDS]
     lines = [f"{ch}## h{i}\n\n{ch}\\# e{i}" for i, ch in enumerate(candidates)]
     text = read_text_document(_write(tmp_path, "SITE-STRUCT-1.md", "# T\n\n" + "\n\n".join(lines) + "\n"))
@@ -1915,184 +1914,81 @@ def test_the_heading_reader_reads_every_short_line_as_the_pattern_it_replaces():
     assert checked == sum(len(alphabet) ** n for n in range(8))
 
 
-# ---------------------------------------------------------------- comments ---
-# docs/ingest.md section 2, "Comments". The expected documents are written by hand: each is the
-# source with every comment deleted and its line ends kept.
-
-COMMENTED = "".join(f"{line}\n" for line in [
-    "# Weekly check <!-- draft title -->",
-    "<!-- reviewers: do not publish -->",
-    "",
-    "## Prepare",
-    "Check the queue <!-- ask Dana --> before you start.",
-    "שלב א: הרץ את JOB1 <!-- הערה נסתרת --> ובדוק.",
-    "<!-- lead --> Tail text.",
-    "",
-    "<!--",
-    "## Hidden section",
-    "~~~",
-    "hidden code",
-    "~~~",
-    "-->",
-    "Visible after the comment.",
-    "",
-    "[//]: # (internal note)",
-    '[//]: # "another"',
-    "[//]: #",
-    "",
-    "## Only a comment here",
-    "<!-- nothing visible -->",
-    "",
-    "## Run",
-    "Use `<!-- not a comment -->` in the template.<!---->",
-])
-RENDERED = "".join(f"{line}\n" for line in [
-    "# Weekly check ",
-    "",
-    "",
-    "## Prepare",
-    "Check the queue  before you start.",
-    "שלב א: הרץ את JOB1  ובדוק.",
-    " Tail text.",
-    "",
-    "",
-    "",
-    "",
-    "",
-    "",
-    "",
-    "Visible after the comment.",
-    "",
-    "",
-    "",
-    "",
-    "",
-    "## Only a comment here",
-    "",
-    "",
-    "## Run",
-    "Use `<!-- not a comment -->` in the template.",
-])
-HIDDEN = ("draft", "reviewers", "Dana", "הערה נסתרת", "lead", "Hidden section", "hidden code",
-          "internal note", "another", "nothing visible")
+# ---- tag characters and comment marks: stored as a reader of the Word file or the rendered file saw them
+TAGS = "".join(chr(c) for c in (0xE0001, 0xE0041, 0xE0062, 0xE007F))
 
 
-def _shape(path: Path) -> tuple:
-    text = read_text_document(path)
-    chunks = make_chunks(text.parsed, list(text.page_texts), None)
-    return (text.parsed.title, text.parsed.toc, text.page_texts,
-            [(c.text, c.heading_path, c.page_start, c.page_end, c.chunk_type) for c in chunks])
-
-
-def test_markdown_comments_are_not_stored_and_every_other_line_keeps_its_place(tmp_path):
-    """Title, outline, pages and chunks are those of the document with its comments deleted by
-    hand: a heading inside a comment is no heading, and a section that held only a comment shares
-    the page of the next one, as a section with no text does. Each line of the file stays one line
-    of the reader's, so nothing after a comment moves up."""
-    from mainframe_rag.ingest.text_doc import read_markdown
-
-    commented = read_text_document(_write(tmp_path, "SITE-COMMENTS-1.md", COMMENTED))
-    assert _shape(tmp_path / "SITE-COMMENTS-1.md") == _shape(_write(tmp_path, "SITE-COMMENTS-2.md", RENDERED))
-    assert commented.parsed.title == "Weekly check"
-    # The title page holds only the title, so Prepare shares it; Run shares the page of the
-    # section that held only a comment.
-    assert commented.parsed.toc == ((2, "Prepare", 1), (2, "Only a comment here", 2), (2, "Run", 2))
-    stored = "\n".join(commented.page_texts)
-    assert not any(word in stored for word in HIDDEN) and "<!-- not a comment -->" in stored
-    assert (commented.parsed.comments_dropped, commented.parsed.tag_characters_dropped) == (11, 0)
-    assert read_markdown(COMMENTED.split("\n")).lines == RENDERED.split("\n")
-
-
-CODE_AND_TEXT = "".join(f"{line}\n" for line in [
-    "---",
-    "note: <!-- front matter is shown -->",
-    "---",
-    "# Code",
-    "```sh",
-    'echo "<!-- in a fence -->"',
-    "[//]: # (in a fence)",
-    "```",
-    "~~~",
-    "<!--",
-    "~~~",
-    "Use ``a ` <!-- in a span --> `` and `x",
-    "y <!-- in a span over two lines --> z` here.",
-    "    <!-- indented four spaces -->",
-    "\t<!-- after a tab -->",
-    r"\<!-- escaped opener -->",
-    "a <!-- opened here",
-    "closed on the next line --> b",
-    "paragraph",
-    "[//]: # (continues the paragraph)",
-    "",
-    "<!-- never closed: no closer follows it in the file",
-    "",
-    "## Still a heading",
-    "after",
-])
-
-
-def test_comments_in_code_front_matter_and_plain_text_and_unclosed_ones_are_text(tmp_path):
-    """Inside a fence, an inline code span (one line or two), front matter, an indented line, after
-    a backslash, without a closer (a line-start opener with none after it in the file or whose
-    first closer is in a fence, an opener elsewhere with none on its line), as a reference line that
-    continues a paragraph, and in a plain-text file: stored as written. Only the heading marks go."""
-    expected = CODE_AND_TEXT.replace("# Code\n", "Code\n").replace("## Still a heading", "Still a heading").rstrip("\n")
-    markdown = read_text_document(_write(tmp_path, "SITE-CODE-1.md", CODE_AND_TEXT))
-    assert "\n".join(markdown.page_texts) == expected
-    assert markdown.parsed.toc == ((2, "Still a heading", 2),)
-    assert markdown.parsed.comments_dropped == 0
-    # A line-start opener whose first closer is inside a fence as written is text: the fence and
-    # the headings after it stay what they are.
-    fence = "```"
-    closed_in_code = read_text_document(_write(tmp_path, "SITE-CODE-2.md", "".join(
-        f"{line}\n" for line in ["<!-- TODO", "## Steps", fence + "xml", "a --> b", fence, "## Next", "text"])))
-    assert closed_in_code.page_texts == ("<!-- TODO", f"Steps\n{fence}xml\na --> b\n{fence}", "Next\ntext")
-    assert (closed_in_code.parsed.toc, closed_in_code.parsed.comments_dropped) == (((2, "Steps", 2), (2, "Next", 3)), 0)
-    plain = read_text_document(_write(tmp_path, "SITE-CODE-1.txt", COMMENTED))
-    assert plain.page_texts == (COMMENTED.rstrip("\n"),) and plain.parsed.comments_dropped == 0
-
-
-def test_a_comment_in_the_header_block_is_never_a_field_value(tmp_path):
-    """The block is read from the lines without their comments: a comment after a value is not
-    part of it, and a comment line under the block ends the block as a blank line would."""
-    head = [f"# {HDR_TITLE} <!-- old title -->", *_LINES[:2], _LINES[2] + " <!-- was: other.docx -->",
-            "<!-- the English lines follow -->"]
-    payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", _unified_text(head)))
-    assert payloads and all({k: p[k] for k in HDR_FIELDS} == _expected_fields() for p in payloads)
-    assert not any("old title" in str(p) or "other.docx" in str(p) for p in payloads)
-
-
-def test_a_document_full_of_unclosed_openers_and_backtick_runs_is_read_in_linear_time(tmp_path):
-    """Every closer and code-span end is found from positions computed once: openers with no
-    closer and backtick runs of many lengths cost one pass each, not a search to the file's end
-    (about 20 MB of searching each, which a search per opener would make minutes)."""
-    import time
-
-    lines = []
-    for n in range(1, 3001):
-        lines += ["<!-- open " + "x" * 40, "a <!-- b " + "`" * n + " c", "`" * (n + 3000) + " d", ""]
-    source = "# T\n\n" + "\n".join(lines) + "\n"
-    started = time.monotonic()
-    text = read_text_document(_write(tmp_path, "SITE-LINEAR-1.md", source))
-    assert time.monotonic() - started < 5.0
-    assert "\n".join(text.page_texts) == "\n".join(source.replace("# T\n", "T\n", 1).splitlines())
-
-
-def test_the_site_check_and_plan_count_dropped_comments_and_tag_characters_never_their_text(tmp_path, monkeypatch, capsys):
-    import json
-
+def test_tag_characters_never_decide_structure_and_are_never_stored(tmp_path, monkeypatch):
+    """Every structure rule reads a line as it did before the tag rule: a line that starts with a
+    mark only once its tags are gone is text and keeps its mark. What is stored loses the tags:
+    page text, title, outline, header values and a plain-text file; the site check agrees."""
     from mainframe_rag.tools import text_check
 
+    source = "".join(f"{line}\n" for line in [
+        f"# Run{TAGS}book",
+        *_field_lines(owner=f"night{TAGS} shift"),
+        "",
+        f"{TAGS}# Restart the job",
+        f"#{TAGS} also text",
+        f"{TAGS}@@B@@B@@B not a fence",
+        f"{TAGS}\\# kept escape",
+        f"## Ste{TAGS}ps",
+        "Run it.",
+    ]).replace("@@B", chr(96))
+    text = read_text_document(_write(tmp_path, "SITE-TAG-1.md", source))
+    stored = "\n".join(text.page_texts).split("\n")
+    assert (text.parsed.title, text.parsed.toc) == ("Runbook", ((2, "Steps", 2),))
+    assert stored[5:9] == ["# Restart the job", "# also text", chr(96) * 3 + " not a fence", "\\# kept escape"]
+    assert stored[-2:] == ["Steps", "Run it."]
+    assert dict(text.parsed.header_fields)["header_owner"] == "night shift"
+    assert not any(ch in TAGS for page in text.page_texts for ch in page)
+    assert text.parsed.tag_characters_dropped == 7 * len(TAGS)
     _worker_settings(monkeypatch)
-    source = COMMENTED.replace("before you start", "before you" + chr(0xE0041) + chr(0xE0042) + " start")
-    path = _write(tmp_path, "SITE-COMMENTS-3.md", source)
-    record, parsed, _, _, _ = run_ingest._parse_one(_task(path, tmp_path))
-    assert (record.status, parsed.comments_dropped, parsed.tag_characters_dropped) == ("pending", 11, 2)
+    path = tmp_path / "SITE-TAG-1.md"
     receipt = text_check.check_stored(path.read_bytes(), path, _stored_points(path, tmp_path))
     assert (receipt["result"], receipt["source_lines_not_stored"]) == ("pass", 0)
-    assert text_check.main(["plan", str(path)]) == 0
-    out = capsys.readouterr().out
-    planned = json.loads(out)
-    assert (planned["comments_dropped"], planned["tag_characters_dropped"]) == (11, 2)
-    assert not any(word in out for word in HIDDEN)
+    assert text_check.plan(path)["tag_characters_dropped"] == 7 * len(TAGS)
+    plain = read_text_document(_write(tmp_path, "SITE-TAG-2.txt", f"{TAGS}# a{TAGS}\nb\n"))
+    assert (plain.page_texts, plain.parsed.tag_characters_dropped) == (("# a\nb",), 2 * len(TAGS))
+
+
+def test_a_word_paragraph_with_comment_marks_or_a_tag_before_a_mark_is_stored_as_word_shows_it(tmp_path):
+    """Written by the Word migration tool and read as ingest reads it: a paragraph holding a whole
+    comment, one opening a comment it never closes with later paragraphs up to a prose arrow,
+    and one starting with tag characters and then a heading mark. Every paragraph is stored as
+    a reader of the Word file sees it (the tags are invisible there), and none is a heading."""
+    from xml.sax.saxutils import escape
+
+    from tests.helpers_docx_gen import package
+    from tests.helpers_docx_oracle import run_pipeline
+
+    seen = [
+        "Set <!-- keep --> in the PARM before the run.",
+        "<!-- TODO confirm the restart step",
+        "Stop the started task first.",
+        "Then start it again.",
+        "Restart order: STC1 --> STC2.",
+        "# Restart the job",
+        "## Not a heading either",
+    ]
+    word = [*seen[:5], TAGS + seen[5], TAGS[:2] + seen[6]]
+    body = "".join(f'<w:p><w:r><w:t xml:space="preserve">{escape(line)}</w:t></w:r></w:p>' for line in word)
+    run = run_pipeline(package(tmp_path / "in.docx", body, core_title="Runbook"), tmp_path / "out", "SITE-WORD-1")
+    assert run["codes"] == [0, 0, 0, 0]
+    text = read_text_document(tmp_path / "out" / "SITE-WORD-1.md")
+    stored = "\n".join(text.page_texts).split("\n")
+    assert [line for line in stored if line in seen] == seen
+    assert (text.parsed.title, text.parsed.toc) == ("Runbook", ())
+
+
+def test_comment_marks_in_hand_written_code_are_stored_as_written(tmp_path):
+    """A fence on a list-item line, a tilde fence in a block quote, and a fence-like line indented
+    inside a fence: each comment-looking code line is stored, as on every line of every file."""
+    fence = chr(96) * 3
+    source = "".join(f"{line}\n" for line in [
+        "# Code", "", f"- {fence}", "  <!-- in a list item -->", f"  {fence}", "",
+        "> ~~~", "> <!-- in a quote -->", "> ~~~", "",
+        fence, f"    {fence}", "<!-- inside the fence -->", fence,
+    ])
+    text = read_text_document(_write(tmp_path, "SITE-CODE-1.md", source))
+    assert "\n".join(text.page_texts) == source.replace("# Code", "Code", 1).rstrip("\n")

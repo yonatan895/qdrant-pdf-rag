@@ -5,34 +5,32 @@ This is an extraction-rules module (`rules_version._RULE_MODULES`): what a text 
 stores is decided here, and only here. Bounds and name refusals are not rules and live in
 `run_ingest`.
 
-What is stored is the file's text in the order it was written. The reader changes six
+What is stored is the file's text in the order it was written. The reader changes five
 things and nothing else:
 
 - characters the PDF path also removes at extraction (`ibm_pdf.sanitize_page_text`:
   terminal escape sequences, the C0 controls other than tab, LF and CR (U+0000-0008,
   U+000B, U+000C, U+000E-001F), DEL, the bidirectional embedding, override and isolate
-  controls, zero-width characters, every U+FEFF, wherever it stands, and the tag block
-  U+E0000-E007F; U+FB00-FB06 ligatures are spelled out). The directional marks U+200E,
-  U+200F and U+061C stay;
+  controls, zero-width characters and every U+FEFF, wherever it stands;
+  U+FB00-FB06 ligatures are spelled out; the tag block U+E0000-E007F is removed from
+  what is stored only, after every structure rule has read the line with it). The
+  directional marks U+200E, U+200F and U+061C stay;
 - every line end (CR LF, CR, NEL, LS, PS) is one LF;
 - in Markdown, an ATX heading line of level 1 to 3 is stored as its words without the
   `#` marks, because those words are also the title or an element of the heading path;
 - in Markdown, outside a fenced code block and front matter, one backslash that escapes a
   mark the line would otherwise be read by is removed (`markdown_lines`), so a line the
   unified Markdown form escaped is stored as its author wrote it;
-- in Markdown, outside front matter, fenced code blocks and inline code spans, an HTML
-  comment and a reference comment line (`[//]: # (note)`) are removed, because a rendered
-  file hides them; every line keeps its place (`read_markdown`, `_Comments`);
 - a page is a run of lines: a Markdown file starts a new page at each heading of level 1
   to 3 unless the page so far holds nothing but headings; a plain-text file is one page.
 
 The chunker then treats the pages as it treats a PDF's, so a stored excerpt differs from
 the page text in blanks only: a paragraph loses its leading and trailing blanks (the first
 line of a column listing loses its indent), a run of blank lines is one, code lines are
-grouped by statement, and a paragraph longer than a chunk is cut by length. No character
-a rendered Markdown file or a plain-text file shows is added, dropped or moved. Chrome
-stripping is not applied: a text file has no running header, footer or folio, and that rule
-would delete a label repeated under several headings and a bare number at the edge of a page.
+grouped by statement, and a paragraph longer than a chunk is cut by length. No visible
+character is added, dropped or moved. Chrome stripping is not applied: a text file has no
+running header, footer or folio, and that rule would delete a label repeated under several
+headings and a bare number at the edge of a page.
 
 Every rule reads a line in a fixed number of passes, so reading a file costs time in
 proportion to its length.
@@ -59,7 +57,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
@@ -72,7 +69,8 @@ from mainframe_rag.ingest.ibm_pdf import (
     _bounded_title,
     _bounded_toc,
     _metadata_line,
-    sanitize_page_text,
+    drop_tag_characters,
+    sanitize_keeping_tags,
     tag_characters,
 )
 from mainframe_rag.ingest.walk import MARKDOWN_SUFFIX, detect_vendor, infer_from_path
@@ -160,175 +158,6 @@ HEADER_OPTIONAL: tuple[tuple[str, str, int], ...] = (HEADER_VERSION, *HEADER_ENG
 # and a document property whose name starts with a character that is not white space.
 _HEADER_CARRIED = ("Header:", "Footer:")
 _HEADER_PROPERTY = "Property "
-
-# Comments (docs/ingest.md section 2, "Comments"): in Markdown, outside front matter, fenced code
-# blocks and inline code spans, an HTML comment and a reference comment line are hidden when the
-# file is rendered, so neither is stored. Each line keeps its place: a comment that runs over
-# several lines leaves its line ends, so every line of the file is still one stored line.
-_COMMENT_OPEN = "<!--"
-_COMMENT_CLOSE = "-->"
-# A comment that opens a line (at most three spaces before it) may run over several lines, up to
-# the first `-->` after it unless that one is in a fenced code block as the file is written; one
-# that opens elsewhere in a line must close on that line.
-_BLOCK_COMMENT_RE = re.compile(r" {0,3}<!--")
-# A link reference definition whose label is `//` and whose target is `#`, with or without a
-# title in double quotes, single quotes or parentheses, alone on its line.
-_REFERENCE_COMMENT_RE = re.compile(
-    r" {0,3}\[//\]:[ \t]*#(?:[ \t]+(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?[ \t]*"
-)
-_BACKTICKS_RE = re.compile(r"`+")
-_CLOSE_RE = re.compile(r"(?=-->)")
-
-
-def _fence_opening(line: str) -> str | None:
-    """The run of backticks or tildes a line opens a fenced code block with, else None."""
-    opened = _FENCE_RE.match(line)
-    # A backtick fence's opening line holds no other backtick (that is inline code).
-    if opened is None or (opened.group(1)[0] == "`" and "`" in line[opened.end():]):
-        return None
-    return opened.group(1)
-
-
-def _escaped(line: str, at: int) -> bool:
-    """Whether the character at `at` follows an odd run of backslashes."""
-    start = at
-    while start and line[start - 1] == "\\":
-        start -= 1
-    return (at - start) % 2 == 1
-
-
-def _may_hold_comment(line: str) -> bool:
-    return _COMMENT_OPEN in line or "[//]:" in line
-
-
-class _Comments:
-    """Comment removal over the lines of one Markdown file, a line at a time and in order, in a
-    fixed number of passes: every closer and code-span end is found from positions computed once
-    over the whole file. Positions are offsets into the file's lines joined by line ends."""
-
-    def __init__(self, lines: Sequence[str], front: int) -> None:
-        self.starts: list[int] = []
-        offset = 0
-        for line in lines:
-            self.starts.append(offset)
-            offset += len(line) + 1
-        text = "\n".join(lines)
-        # Every `-->` (overlapping ones too), and the lines inside a fence as the file is written,
-        # comments not read: a line-start comment whose first closer lies in such a line is text.
-        self.closers = [found.start() for found in _CLOSE_RE.finditer(text)]
-        self.fenced = [False] * len(lines)
-        fence: str | None = None
-        for n in range(front, len(lines)):
-            if fence is not None:
-                self.fenced[n] = True
-                stripped = lines[n].strip()
-                if stripped.startswith(fence) and not stripped.strip(fence[0]):
-                    fence = None
-                continue
-            fence = _fence_opening(lines[n])
-            self.fenced[n] = fence is not None
-        # Start offsets of every maximal run of backticks, by run length.
-        self.runs: dict[int, list[int]] = {}
-        for run in _BACKTICKS_RE.finditer(text):
-            self.runs.setdefault(run.end() - run.start(), []).append(run.start())
-        # A code span ends within its paragraph: before the next blank line, line that opens a
-        # fence, or line that opens with a comment.
-        self.paragraph_end = [len(text)] * len(lines)
-        end = len(text)
-        for n in range(len(lines) - 1, -1, -1):
-            self.paragraph_end[n] = end
-            line = lines[n]
-            if not line.strip(_BLANKS) or _fence_opening(line) is not None or _BLOCK_COMMENT_RE.match(line):
-                end = self.starts[n]
-        self.in_block = False
-        self.code_until = 0
-        self.dropped = 0
-
-    def _span_end(self, n: int, opened: int, length: int) -> int | None:
-        """End offset of the code span a run of `length` backticks opens at `opened` on line
-        `n`: the next run of exactly that length in the paragraph, else None."""
-        runs = self.runs.get(length, [])
-        k = bisect_left(runs, opened + length)
-        if k < len(runs) and runs[k] < self.paragraph_end[n]:
-            return runs[k] + length
-        return None
-
-    def strip(self, n: int, line: str, reference_allowed: bool) -> str:
-        """Line `n` without the comments it holds."""
-        base = self.starts[n]
-        if self.in_block:
-            close = line.find(_COMMENT_CLOSE)
-            if close < 0:
-                return ""
-            self.in_block = False
-            return self._inline(n, line, close + len(_COMMENT_CLOSE), "")
-        if self.code_until > base:  # a code span runs on from the line before
-            span = min(self.code_until - base, len(line))
-            return self._inline(n, line, span, line[:span])
-        if reference_allowed and _REFERENCE_COMMENT_RE.fullmatch(line):
-            self.dropped += 1
-            return ""
-        if line.startswith(("    ", "\t")):  # may be indented code: kept as written
-            return line
-        block = _BLOCK_COMMENT_RE.match(line)
-        if block is not None:
-            opened = block.end() - len(_COMMENT_OPEN)
-            # Closed by the first `-->` after it (`<!-->` and `<!--->` are whole comments), unless
-            # there is none or it lies inside a fence as written: then the opener is text.
-            k = bisect_left(self.closers, base + opened + 2)
-            if k < len(self.closers) and not self.fenced[bisect_right(self.starts, self.closers[k]) - 1]:
-                self.dropped += 1
-                close = line.find(_COMMENT_CLOSE, opened + 2)
-                if close < 0:
-                    self.in_block = True
-                    return line[:opened]
-                return self._inline(n, line, close + len(_COMMENT_CLOSE), line[:opened])
-        return self._inline(n, line, 0, "")
-
-    def _inline(self, n: int, line: str, pos: int, kept: str) -> str:
-        """`kept`, then line `n` from `pos` without its comments that close on the line; code
-        spans are kept as written."""
-        base = self.starts[n]
-        out = [kept]
-        comments = True  # false once an opener on this line has no closer on it
-        tick = line.find("`", pos)
-        opener = line.find(_COMMENT_OPEN, pos)
-        while True:
-            if tick >= 0 and tick < pos:
-                tick = line.find("`", pos)
-            if comments and 0 <= opener < pos:
-                opener = line.find(_COMMENT_OPEN, pos)
-            at_opener = comments and opener >= 0 and (tick < 0 or opener < tick)
-            if not at_opener and tick < 0:
-                break
-            if at_opener:
-                if _escaped(line, opener):
-                    out.append(line[pos:opener + 1])
-                    pos = opener + 1
-                    continue
-                close = line.find(_COMMENT_CLOSE, opener + 2)
-                if close < 0:
-                    comments = False
-                    continue
-                out.append(line[pos:opener])
-                self.dropped += 1
-                pos = close + len(_COMMENT_CLOSE)
-                continue
-            run_end = _BACKTICKS_RE.match(line, tick).end()  # type: ignore[union-attr]
-            opened = tick + 1 if _escaped(line, tick) else tick
-            end = self._span_end(n, base + opened, run_end - opened) if run_end > opened else None
-            if end is None:
-                out.append(line[pos:run_end])
-                pos = run_end
-                continue
-            if end > base + len(line):
-                self.code_until = end
-                out.append(line[pos:])
-                return "".join(out)
-            out.append(line[pos:end - base])
-            pos = end - base
-        out.append(line[pos:])
-        return "".join(out)
 
 
 class TextDocumentNotUtf8(ValueError):
@@ -486,7 +315,7 @@ def header_fields(lines: Sequence[str]) -> tuple[tuple[str, str], ...]:
                     line.startswith(_HEADER_PROPERTY) and line[len(_HEADER_PROPERTY):len(_HEADER_PROPERTY) + 1].strip())):
                 return ()
             allowed = len(HEADER_OPTIONAL)
-    return tuple(fields)
+    return tuple((key, drop_tag_characters(value)) for key, value in fields)
 
 
 def _front_matter_end(lines: list[str]) -> int:
@@ -500,73 +329,44 @@ def _front_matter_end(lines: list[str]) -> int:
     return 0
 
 
-@dataclass(frozen=True, slots=True)
-class MarkdownLines:
-    """A Markdown file's lines as the reader reads them (`read_markdown`), one entry per line of
-    the file in each list."""
-
-    # Each line as stored, with (level, words) when it is a heading of level 1 to 3.
-    rows: list[tuple[str, tuple[int, str] | None]]
-    # Each line without the comments it held, its marks and escapes still as written: the lines
-    # the header block is read from.
-    lines: list[str]
-    # How many comments were dropped: a count for the log and reports, never the text.
-    comments: int
-
-
-def read_markdown(lines: list[str]) -> MarkdownLines:
-    """The lines of a Markdown file as the reader reads them. Front matter and fenced lines are
-    stored as written. Elsewhere comments are dropped first (`_Comments`); then a line that is an
-    ATX heading as written is stored as its words when it has words, and any other line loses the
-    one escape backslash `_unescaped` names. Front matter, fences and headings are decided on the
-    line as written; escapes and a heading's words on the line without its comments."""
+def _markdown_rows(lines: list[str]) -> list[tuple[str, tuple[int, str] | None]]:
+    """Each line of a Markdown file, with (level, words) when it is a heading of level 1 to 3,
+    tag characters still in place. Front matter and fenced lines are stored as written; a
+    heading is stored as its words; any other line loses the one escape backslash
+    `_unescaped` names. The reader and `tools/text_check` both take a line's stored form
+    from here, through `markdown_lines`."""
     front = _front_matter_end(lines)
-    rows: list[tuple[str, tuple[int, str] | None]] = [(line, None) for line in lines[:front]]
-    kept_lines = list(lines[:front])
-    comments = _Comments(lines, front) if any(_may_hold_comment(line) for line in islice(lines, front, None)) else None
+    out: list[tuple[str, tuple[int, str] | None]] = [(line, None) for line in lines[:front]]
     fence: str | None = None
-    # Whether the line before ends a block, or there is none: only then is a reference comment
-    # line a link reference definition (one cannot continue a paragraph).
-    block_before = True
-    for n in range(front, len(lines)):
-        line = lines[n]
+    for line in lines[front:]:
         if fence is not None:
-            rows.append((line, None))
-            kept_lines.append(line)
+            out.append((line, None))
             stripped = line.strip()
             if stripped.startswith(fence) and not stripped.strip(fence[0]):
                 fence = None
-                block_before = True
             continue
-        # Inside a comment, a line that looks like a fence is comment text.
-        opened = _fence_opening(line) if comments is None or not comments.in_block else None
-        if opened is not None:
-            fence = opened
-            rows.append((line, None))
-            kept_lines.append(line)
-            block_before = False
+        opened = _FENCE_RE.match(line)
+        # A backtick fence's opening line holds no other backtick (that is inline code).
+        if opened is not None and not (opened.group(1)[0] == "`" and "`" in line[opened.end():]):
+            fence = opened.group(1)
+            out.append((line, None))
             continue
-        kept = line if comments is None else comments.strip(n, line, block_before)
-        kept_lines.append(kept)
-        atx = _atx_heading(line)
-        heading = _heading(kept) if atx is not None else None
-        rows.append((heading[1], heading) if heading is not None else (_unescaped(kept), None))
-        block_before = atx is not None or not kept.strip(_BLANKS)
-    return MarkdownLines(rows, kept_lines, comments.dropped if comments is not None else 0)
+        heading = _heading(line)
+        out.append((heading[1], heading) if heading is not None else (_unescaped(line), None))
+    return out
 
 
 def markdown_lines(lines: list[str]) -> list[tuple[str, tuple[int, str] | None]]:
-    """Each line of a Markdown file as it is stored, with (level, words) when it is a
-    heading of level 1 to 3 (`read_markdown`). The reader and `tools/text_check` both take a
-    line's stored form from here."""
-    return read_markdown(lines).rows
+    """`_markdown_rows` as stored: every rule, pages included, reads a line with its tag
+    characters (as before the tag rule); what is stored is without them."""
+    return [(drop_tag_characters(form), None if heading is None else (heading[0], drop_tag_characters(heading[1])))
+            for form, heading in _markdown_rows(lines)]
 
 
 def _markdown_pages(
-    rows: list[tuple[str, tuple[int, str] | None]],
+    lines: list[str],
 ) -> tuple[str | None, list[list[str]], tuple[tuple[int, str, int], ...], frozenset[int]]:
-    """Title, pages and outline of a Markdown file from its rows (`read_markdown`), and the
-    outline entries whose title was cut.
+    """Title, pages and outline of a Markdown file, and the outline entries whose title was cut.
 
     The first level-1 heading is the title when no other heading precedes it; it is not an
     outline entry. Front matter is never a heading, so a comment line in it is never the
@@ -580,7 +380,7 @@ def _markdown_pages(
     toc: list[tuple[int, str, int]] = []
     only_headings = True
     seen_heading = False
-    for line, heading in rows:
+    for line, heading in _markdown_rows(lines):
         if heading is None:
             pages[-1].append(line)
             only_headings = only_headings and not line.strip()
@@ -645,8 +445,7 @@ def text_document(
         decoded = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise TextDocumentNotUtf8 from None
-    lines = sanitize_page_text(decoded).splitlines()
-    comments = 0
+    lines = sanitize_keeping_tags(decoded).splitlines()
     doc_id = path.stem
     title: str | None = None
     pages: list[list[str]] = [lines]
@@ -655,12 +454,9 @@ def text_document(
     head: tuple[str, ...] = ()
     markdown = path.suffix.lower() == MARKDOWN_SUFFIX
     if markdown:
-        read = read_markdown(lines)
-        title, pages, toc, toc_cut = _markdown_pages(read.rows)
-        # The header block is read from the lines without their comments.
-        blank = next((n for n, line in enumerate(read.lines) if not line.strip(_BLANKS)), len(read.lines))
-        head = tuple(read.lines[:blank])
-        comments = read.comments
+        title, pages, toc, toc_cut = _markdown_pages(lines)
+        blank = next((n for n, line in enumerate(lines) if not line.strip(_BLANKS)), len(lines))
+        head = tuple(lines[:blank])
     layout_product, layout_version = "unknown", ""
     if corpus_root is not None:
         _, layout_product, layout_version = infer_from_path(path, corpus_root)
@@ -678,7 +474,6 @@ def text_document(
         page_count=len(pages),
         text_kind="markdown" if markdown else "plain_text",
         tag_characters_dropped=tag_characters(decoded),
-        comments_dropped=comments,
     )
-    text = TextDocument(parsed, tuple("\n".join(page) for page in pages), head)
+    text = TextDocument(parsed, tuple(drop_tag_characters("\n".join(page)) for page in pages), head)
     return read_header(text) if header else text

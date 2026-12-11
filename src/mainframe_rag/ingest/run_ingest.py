@@ -1890,14 +1890,13 @@ def _execute(
                         continue
                     stats.pages += record.pages
                     stats.parse_seconds += record.seconds
-                    if parsed.tag_characters_dropped or parsed.comments_dropped:
-                        # Hidden text the sanitizer or the Markdown reader dropped: counts only,
-                        # never the text (docs/ingest.md section 2).
+                    if parsed.tag_characters_dropped:
+                        # Tag characters the sanitizer dropped: a count only, never the text
+                        # (docs/ingest.md section 2).
                         log.info(json.dumps({
                             "doc_id": record.doc_id,
                             "action": "hidden_text_dropped",
                             "tag_characters": parsed.tag_characters_dropped,
-                            "comments": parsed.comments_dropped,
                         }))
 
                     if dry_run and record.chunks == 0:

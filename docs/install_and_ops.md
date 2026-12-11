@@ -1717,10 +1717,9 @@ it (`whole`), or not at all (`none`), and `header_fields` how many
 `header_` keys each chunk would carry: 0, or the eight fields, plus the three
 parts of Source when it splits and one for the Version line and each English
 line with a value (14 for a block in the tool's full form).
-`tag_characters_dropped` and `comments_dropped` count the tag characters and
-Markdown comments ingest will not store, because a reader never sees them
-([ingest](ingest.md#text-documents-text_docpy)); counts only, never the text.
-A migrated document that reads
+`tag_characters_dropped` counts the tag characters ingest will not store,
+because a reader never sees them ([ingest](ingest.md#text-documents-text_docpy));
+a count only, never the text. A migrated document that reads
 `near_form` has a stray blank in its block, and one that reads
 `not_recognised` a block out of the tool's form (or none): correct it before
 placing the file, or it is stored without fields. Exit 0 only when every file is

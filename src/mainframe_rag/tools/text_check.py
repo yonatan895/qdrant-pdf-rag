@@ -16,11 +16,10 @@ UTF-8, a heading ingest skips by name, the size and line bounds, no text), the p
 outline entries and chunks it would store, whether a Markdown file's header block is
 recognised (header_block: recognised, near_form when one blank added or removed on one
 line would make it so, not_recognised, or plain_text), whether its Source is stored split
-or only whole (header_source_form: split, whole, or none without fields), how many
+or only whole (header_source_form: split, whole, or none without fields), and how many
 header keys each chunk would carry (header_fields: the eight, the three parts of Source
 when it splits, the Version line and each English line stored, so 0 or 8 to 14; never a value),
-how many tag characters and Markdown comments the reader drops (tag_characters_dropped,
-comments_dropped; counts only), and the numbers of the lines
+how many tag characters the reader drops (tag_characters_dropped, a count), and the numbers of the lines
 that look like literal credentials (the converter's pattern, tools/text_to_pdf.py). Ingest itself does
 not look for credentials: review those lines before the file enters the corpus.
 
@@ -60,7 +59,7 @@ from pathlib import Path
 from typing import Any
 
 from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, make_chunks
-from mainframe_rag.ingest.ibm_pdf import sanitize_page_text
+from mainframe_rag.ingest.ibm_pdf import drop_tag_characters, sanitize_keeping_tags
 from mainframe_rag.ingest.identity import parsed_source_rev
 from mainframe_rag.ingest.rules_version import extraction_rules_version
 from mainframe_rag.ingest.text_doc import (
@@ -118,9 +117,11 @@ def source_line_counts(raw: bytes, markdown: bool, stored_texts: Iterable[str]) 
          "source_lines_not_stored", "source_lines_longer_than_a_chunk",
          "right_to_left_lines", "right_to_left_lines_stored"), 0)
     lines = raw.decode("utf-8").removeprefix("\N{ZERO WIDTH NO-BREAK SPACE}").splitlines()
-    sanitized = [sanitize_page_text(line) for line in lines]
-    # The reader's stored form of each line: a heading's words, a line without its escape.
-    forms = [form for form, _ in markdown_lines(sanitized)] if markdown else sanitized
+    sanitized = [sanitize_keeping_tags(line) for line in lines]
+    # The reader's stored form of each line: a heading's words, a line without its escape, read
+    # with the tag characters and stored without them.
+    forms = ([form for form, _ in markdown_lines(sanitized)] if markdown
+             else [drop_tag_characters(line) for line in sanitized])
     for line, declared in zip(lines, forms, strict=True):
         if not line.strip():
             continue
@@ -395,9 +396,8 @@ def plan(path: Path) -> dict[str, Any]:
         header_fields=len(text.parsed.header_fields),
         header_source_form=("split" if any(key == "header_migrated" for key, _ in text.parsed.header_fields)
                             else "whole" if text.parsed.header_fields else "none"),
-        # What the reader drops as hidden text (docs/ingest.md section 2): counts, never the text.
+        # Tag characters the reader does not store (docs/ingest.md section 2): a count, never text.
         tag_characters_dropped=text.parsed.tag_characters_dropped,
-        comments_dropped=text.parsed.comments_dropped,
     )
     if not chunks:
         return {**receipt, "result": "refused", "refusal": "no_text"}
