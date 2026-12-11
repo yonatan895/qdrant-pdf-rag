@@ -13,9 +13,11 @@ import logging
 import math
 import re
 import sys
+import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -772,6 +774,8 @@ class FollowUpPlan:
         self.partners = partners
         self.prior_cap = prior_cap
         self.skipped: dict[str, Counter] = {kind: Counter() for kind in kinds}
+        # Sessions in flight at once count their skips here (`--concurrency`).
+        self.lock = threading.Lock()
 
 
 def _skip_reason(kind: str, entry: dict[str, Any], opener: dict[str, Any],
@@ -852,7 +856,8 @@ def run_follow_ups(
         reason = None if plan is None else _skip_reason(kind, entry, opener, plan)
         if reason is not None:
             assert plan is not None
-            plan.skipped[kind][reason] += 1
+            with plan.lock:
+                plan.skipped[kind][reason] += 1
             continue
         partner = None if plan is None else plan.partners.get(str(entry["id"]))
         jobs.append((kind, follow_up_entry(entry, kind, partner)))
@@ -2018,6 +2023,62 @@ def _hit_limit(raw: str) -> int:
     return _setting_bounded("answer_hit_limit", "hit limit", raw)
 
 
+# Upper bound of `--concurrency` (rows in flight); not a default: keep it at or below the
+# deployed agent's request admission (docs/eval.md section 5).
+_MAX_CONCURRENCY = 16
+
+
+def _concurrency(raw: str) -> int:
+    message = f"concurrency must be an integer from 1 to {_MAX_CONCURRENCY}"
+    try:
+        value = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(message) from None
+    if not 1 <= value <= _MAX_CONCURRENCY:
+        raise argparse.ArgumentTypeError(message)
+    return value
+
+
+def _started[U, R](work: Callable[[U], R], unit: U) -> Future[R]:
+    """`work(unit)` on a daemon thread of its own, so an interrupt never waits for a row in
+    flight; its outcome, an exception included, is the future's."""
+    future: Future[R] = Future()
+
+    def run() -> None:
+        future.set_running_or_notify_cancel()
+        try:
+            future.set_result(work(unit))
+        except BaseException as exc:  # noqa: BLE001 — re-raised at the unit's place in order
+            future.set_exception(exc)
+
+    threading.Thread(target=run, name="eval-answers-row", daemon=True).start()
+    return future
+
+
+def _in_row_order[U, R](units: list[U], work: Callable[[U], R],
+                        concurrency: int) -> Iterator[R]:
+    """`work` over `units` with at most `concurrency` in flight, results yielded in unit order;
+    a unit's exception is raised at its place, after every earlier result. At 1, each unit
+    runs inline when the previous result has been consumed (the one-at-a-time run)."""
+    if concurrency == 1:
+        for unit in units:
+            yield work(unit)
+        return
+    futures: list[Future[R]] = []
+    running: set[Future[R]] = set()
+    for index in range(len(units)):
+        while True:
+            running = {future for future in running if not future.done()}
+            while len(futures) < len(units) and len(running) < concurrency:
+                future = _started(work, units[len(futures)])
+                futures.append(future)
+                running.add(future)
+            if futures[index].done():
+                break
+            wait(running, return_when=FIRST_COMPLETED)
+        yield futures[index].result()
+
+
 def select_subset(entries: list[dict[str, Any]], size: int) -> list[dict[str, Any]]:
     """`select_sample`'s round-robin, refused when the size cannot hold one row of every class
     (the guard that makes a subset comparable to a full pass class by class)."""
@@ -2042,6 +2103,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="evaluate an already deployed HTTP agent instead of local TestClient")
     parser.add_argument("--request-timeout", type=_request_timeout, default=300.0,
                         help=f"HTTP-mode request timeout in seconds (1–{_MAX_REQUEST_TIMEOUT_S}, default 300)")
+    parser.add_argument("--concurrency", type=_concurrency, default=1,
+                        help=f"HTTP mode: rows in flight at once (1–{_MAX_CONCURRENCY}, default 1, "
+                             "one at a time); a row with its follow-ups, or a session, is one "
+                             "unit, and every output keeps the one-at-a-time row order")
     parser.add_argument("--temperature", type=float, default=0.0,
                         help="sampling temperature sent per request (default 0 for stable "
                              "comparisons; pass the production setting explicitly "
@@ -2117,6 +2182,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.stream and args.agent_url is None:
         parser.error("--stream needs --agent-url: the in-process client buffers the response, "
                      "so its first-token time would be the total time")
+    if args.concurrency > 1 and args.agent_url is None:
+        parser.error("--concurrency above 1 needs --agent-url: the in-process client joins "
+                     "every answer's log lines through one shared handler")
     if args.endpoint == "chat" and not args.stream:
         parser.error("--endpoint chat streams like the Open WebUI Pipe: add --stream "
                      "(which needs --agent-url)")
@@ -2280,7 +2348,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             pool_limit = (Settings.model_fields["answer_hit_limit"].default
                           if args.hit_limit is None else args.hit_limit)
-            for i, (number, entry) in enumerate(passes, 1):
+            def ask(unit: tuple[int, dict[str, Any]]) -> list[dict[str, Any]]:
+                """One unit of concurrency: a row with its follow-ups, or a session, in turn
+                order. Requests and judging only; the caller records rows in row order."""
+                _, entry = unit
+                frames: list[str] | None = None
                 if sessions_mode:
                     # No sibling search: evidence is the agent's packed list, as for a follow-up.
                     row = run_session(client, entry, pipe_mod, args.temperature,
@@ -2292,8 +2364,7 @@ def main(argv: list[str] | None = None) -> int:
                         from mainframe_rag.eval.image_arm import build_turn
 
                         image_turn = build_turn(args.image_arm, entry["query"])
-                    frames: list[str] | None = (
-                        [] if two_turn or image_turn is not None else None)
+                    frames = [] if two_turn or image_turn is not None else None
                     join = ResponseJoin() if image_turn is None else None
                     row = run_query(
                         client, entry, signals, pool, temperature=args.temperature,
@@ -2320,30 +2391,40 @@ def main(argv: list[str] | None = None) -> int:
                         session.extend(run_follow_ups(client, entry, row, frames or [],
                                                       pipe_mod, args.temperature, plan,
                                                       args.keep_evidence_text))
-                for turn_row in session:
-                    if coverage is not None:
-                        # A switch row is judged on its partner's docs.
-                        judged_entry = (plan.partners[str(entry["id"])]
-                                        if plan is not None
-                                        and turn_row.get("follow_up_kind") == "switch"
-                                        else entry)
-                        apply_coverage(turn_row, judged_entry, coverage)
-                    if args.repeats > 1:
-                        turn_row["repeat"] = number
-                    results.append(turn_row)
-                    marker = turn_row.get("verdict", "?").upper()
-                    turn = f" t{turn_row['turn']}" if "turn" in turn_row else ""
-                    if turn_row.get("follow_up_kind"):
-                        turn += f" {turn_row['follow_up_kind']}"
-                    print(
-                        f"[{i:>3}/{len(passes)}] {marker:5s} {turn_row['id']:8s}{turn} "
-                        # Session turns are private dev text: the id only.
-                        f"{'' if sessions_mode else turn_row['query'][:58]}",
-                        file=sys.stderr,
-                    )
-                    for f in turn_row.get("failures") or []:
-                        label = export_failure_label(str(f)) if sessions_mode else f
-                        print(f"        FAIL {label}", file=sys.stderr)
+                return session
+
+            i = 0
+            for pass_number in range(1, args.repeats + 1):
+                # A pass ends before the next starts, so a row's own opener (or session) is never
+                # in flight twice; a switch follow-up may still ask another row's question.
+                units = [unit for unit in passes if unit[0] == pass_number]
+                for (number, entry), session in zip(
+                        units, _in_row_order(units, ask, args.concurrency), strict=True):
+                    i += 1
+                    for turn_row in session:
+                        if coverage is not None:
+                            # A switch row is judged on its partner's docs.
+                            judged_entry = (plan.partners[str(entry["id"])]
+                                            if plan is not None
+                                            and turn_row.get("follow_up_kind") == "switch"
+                                            else entry)
+                            apply_coverage(turn_row, judged_entry, coverage)
+                        if args.repeats > 1:
+                            turn_row["repeat"] = number
+                        results.append(turn_row)
+                        marker = turn_row.get("verdict", "?").upper()
+                        turn = f" t{turn_row['turn']}" if "turn" in turn_row else ""
+                        if turn_row.get("follow_up_kind"):
+                            turn += f" {turn_row['follow_up_kind']}"
+                        print(
+                            f"[{i:>3}/{len(passes)}] {marker:5s} {turn_row['id']:8s}{turn} "
+                            # Session turns are private dev text: the id only.
+                            f"{'' if sessions_mode else turn_row['query'][:58]}",
+                            file=sys.stderr,
+                        )
+                        for f in turn_row.get("failures") or []:
+                            label = export_failure_label(str(f)) if sessions_mode else f
+                            print(f"        FAIL {label}", file=sys.stderr)
             if coverage is not None and coverage["status"] == "known":
                 # A build that moved during the run splits the rows between builds.
                 build_id_end = _served_build_id(client)
@@ -2381,6 +2462,9 @@ def main(argv: list[str] | None = None) -> int:
     }
     if args.hit_limit is not None:
         params["hit_limit"] = args.hit_limit
+    if args.concurrency > 1:
+        # Timings under load are not one-at-a-time timings.
+        params["concurrency"] = args.concurrency
     if args.image_arm is not None:
         from mainframe_rag.eval.image_arm import PANEL_COLUMNS, image_ask_sha256, image_metrics
 

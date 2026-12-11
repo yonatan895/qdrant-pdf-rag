@@ -1245,6 +1245,67 @@ def test_an_explicit_anaphoric_kind_sends_what_the_default_sends(site_eval):
     assert set(tagged["metrics"]["by_turn"]["2"]) == {"anaphoric"}
 
 
+
+def test_a_session_is_one_unit_of_concurrency(site_eval):
+    """Two sessions in flight at once: each keeps its turns in order and the report is the
+    one-at-a-time report apart from timings."""
+    import threading
+
+    from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS
+
+    first = _entry(id="A", query="What does IEA500I report?", gold_must_contain=["rejected"])
+    second = _entry(id="B", query="What does IEA501I report?", expected_doc_ids=[OTHER_DOC],
+                    expected_verification_state=None)
+    other = [_supplied(cite=OTHER_CITE, doc_id=OTHER_DOC)]
+    a_turn = chat_stream("Rejected [1].")
+    b_turn = chat_stream("Other [1].", citations=(OTHER_CITE,), supplied=other)
+    answer = _kind_agent({
+        (first["query"], None): a_turn, (second["query"], None): b_turn,
+        (first["query"], FOLLOW_UPS["message_id"]): chat_stream("Reenter it [1]."),
+        (first["query"], second["query"]): b_turn,
+        (first["query"], RESTATE_FOLLOW_UPS["restate"]): chat_stream("It was rejected [1]."),
+        (first["query"], RESTATE_FOLLOW_UPS["summary"]): chat_stream("- rejected [1]."),
+        (second["query"], FOLLOW_UPS["message_id"]): b_turn,
+        (second["query"], first["query"]): a_turn,
+    })
+    b_started = threading.Event()
+
+    def held(request):
+        # Concurrent run only: A's opener answers after B's session has started.
+        if request.url.path == "/v1/chat":
+            messages = json.loads(request.content)["messages"]
+            if messages[0]["content"] == second["query"]:
+                b_started.set()
+            elif len(messages) == 1:
+                assert b_started.wait(timeout=10)
+        return answer(request)
+
+    def sessions(calls) -> dict[str, list]:
+        asked: dict[str, list] = {}
+        for body in _chat_bodies(calls):
+            asked.setdefault(body["messages"][0]["content"], []).append(
+                body["messages"][-1]["content"] if len(body["messages"]) == 3 else None)
+        return asked
+
+    one_status, one, one_export, one_calls = site_eval(answer, [first, second], KINDS)
+    status, report, export, calls = site_eval(held, [first, second],
+                                              [*KINDS, "--concurrency", "2"])
+    assert b_started.is_set() and status == one_status == 0
+    assert sessions(calls) == sessions(one_calls)
+    assert [(b["messages"][0]["content"], len(b["messages"])) for b in _chat_bodies(calls)][:2] \
+        == [(first["query"], 1), (second["query"], 1)]  # both openers in flight at once
+    masked = ("elapsed_ms", "client_first_token_ms", "timing", "hardware_dependent",
+              "concurrency", "timestamp")
+
+    def without(value):
+        if isinstance(value, dict):
+            return {k: without(v) for k, v in value.items() if k not in masked}
+        return [without(v) for v in value] if isinstance(value, list) else value
+
+    assert without(report) == without(one)
+    assert without(json.loads(export)) == without(json.loads(one_export))
+
+
 @pytest.mark.parametrize(("docs", "expected"), [
     pytest.param([["X"], ["Y"], ["Z"]], {"A": "B", "B": "C", "C": "A"}, id="next"),
     pytest.param([["X"], ["X", "Q"], ["Y"]], {"A": "C", "B": "C", "C": "A"}, id="skip-shared"),
