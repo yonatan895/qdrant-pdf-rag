@@ -846,3 +846,21 @@ and the rules version are unchanged, so it needs no re-embed. A failed request
 still fails the document, with no retry.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-11 Research turns may keep candidate selection, off by default
+
+A new measured site tunable of the agent, `RESEARCH_SELECT_ENABLED` (default
+false), lets a research-mode turn keep candidate selection while
+`ANSWER_SELECT_ENABLED` is on. The turn's first search is then the selected
+list, the planning call reads it in that order and follow-up hits append after
+it. Selection still bypasses for its other reasons (an identifier or abend
+code, a trap, tool research, too few candidates). The selection call spends
+the research stage budget (`RESEARCH_STAGE_BUDGET_S`), so the start-up bound
+on `REQUEST_DEADLINE_S` is unchanged; a call the budget cuts packs the fused
+order, with the new selection reason `stage_budget` on the root span
+([agent](agent.md#research-mode), [deploy](deploy.md#research-select)).
+Unset, research turns behave exactly as before. A nightly evaluation charges
+the selection call to research turns when the key is on. The rule change is
+proposed as an amendment of ADR-0013 D1.
+
+Nothing is removed from the extension surface.

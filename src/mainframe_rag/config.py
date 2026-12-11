@@ -369,6 +369,10 @@ class Settings(BaseSettings):
     # 4000 shows a whole chunk (3500 + <=500 prefix).
     research_plan_excerpt_chars: int = Field(default=2000, ge=100, le=4000)
     research_plan_max_tokens: int = Field(default=8192, ge=32, le=32768)
+    # A research turn keeps candidate selection (when answer_select_enabled is on) instead of
+    # bypassing it; the selection call then spends research_stage_budget_s (ADR-0013 D1, as
+    # amended). Off: research turns bypass selection as before.
+    research_select_enabled: bool = False
     # Chat streams that are not tool research (ADR-0017 D6): closed-vocabulary progress frames
     # as each step starts and ends; off, such a stream carries none. Every chat stream has the
     # keepalive comments whatever this says, and a tool-research stream states its steps by its

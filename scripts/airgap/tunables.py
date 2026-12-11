@@ -237,6 +237,10 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of research mode's planning call.",
             minimum=32, maximum=32768),
+    Tunable("RESEARCH_SELECT_ENABLED", "bool", False, _AGENT, "measured",
+            "With ANSWER_SELECT_ENABLED on, a research-mode turn keeps candidate selection: its first "
+            "search is the selected list and the follow-up hits append after it. The selection call "
+            "spends RESEARCH_STAGE_BUDGET_S (docs/agent.md#research-mode)."),
     # The currency line of an answer citing a site document (docs/agent.md#the-currency-line).
     Tunable("ANSWER_CURRENCY_LINE_ENABLED", "bool", False, _AGENT, "measured",
             "A chat answer citing a document with a stored header ends with one code-written line per "

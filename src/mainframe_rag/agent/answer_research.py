@@ -2,8 +2,9 @@
 """Bounded model-directed follow-up search stage on the answer path (ADR-0013).
 
 Default off: opted-in /v1/chat* requests with RESEARCH_MODE_ENABLED, after the first search
-plan and before packing, exclusive with candidate selection. Its hard boundaries (D2-D8)
-are owned by docs/adr/0013-research-mode.md."""
+plan and before packing; candidate selection bypasses on such a turn unless
+RESEARCH_SELECT_ENABLED keeps it (then the selected list is the first round). Its hard
+boundaries (D2-D8) are owned by docs/adr/0013-research-mode.md."""
 
 from __future__ import annotations
 
@@ -297,11 +298,13 @@ async def run_research(
     clock: Callable[[], float] = time.monotonic,
     span_tracer: trace.Tracer | None = None,
     on_step: Callable[[str, str], None] | None = None,
+    stage_deadline: float | None = None,
 ) -> tuple[RetrievalResult, ResearchOutcome]:
     """Run the bounded research planning stage after first retrieval (ADR-0013).
     `on_step(kind, state)` (a chat stream) is told each planning call and follow-up search as
     it starts and, when it ended and the stage goes on or stops, as it ends: closed kinds and
-    states only, never a query."""
+    states only, never a query. `stage_deadline` (on `clock`) is the budget's end when the
+    stage clock already started, before a candidate selection call; None starts it here."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -345,7 +348,8 @@ async def run_research(
             settings.research_max_packed_excerpts, first_round, len(hits) - first_round
         )
 
-    stage_deadline = clock() + settings.research_stage_budget_s
+    if stage_deadline is None:
+        stage_deadline = clock() + settings.research_stage_budget_s
     searched_keys: set[str] = {
         normalize_query(text) for text in (plan.query, plan.anchor) if text is not None
     }

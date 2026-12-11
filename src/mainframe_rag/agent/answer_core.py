@@ -358,10 +358,11 @@ async def retrieve_for_answer(
     failure does); `parent_span` gets fixed labels and counts, never text. `on_step` (a chat
     stream) is handed to research mode's stage; `deadline_left` (the request's remaining
     seconds) bounds read whole."""
-    found = await _retrieve_selected(plan, source, deps, parent_span)
+    found, stage_deadline = await _retrieve_selected(plan, source, deps, parent_span)
     if deps.settings.research_mode_enabled and source.research_mode:
         found, research = await answer_research.run_research(
             plan, found, source, deps, parent_span, span_tracer=tracer, on_step=on_step,
+            stage_deadline=stage_deadline,
         )
         found = replace(found, research_searches=research.searches)
     if deps.settings.identifier_lookups_enabled and deps.lookup is not None:
@@ -401,20 +402,25 @@ async def retrieve_for_answer(
 async def _retrieve_selected(
     plan: SearchPlan, source: AnswerCoreInput, deps: AnswerCoreDeps,
     parent_span: trace.Span | None,
-) -> RetrievalResult:
-    """Retrieval, then candidate selection; bypassed when research mode runs (ADR-0013)."""
+) -> tuple[RetrievalResult, float | None]:
+    """Retrieval, then candidate selection; bypassed when research mode runs (ADR-0013 D1),
+    unless `research_select_enabled` keeps it. A research turn that keeps it starts its stage
+    clock before the selection call (`time.monotonic`, run_research's clock), so the call
+    spends the stage budget; the deadline is returned for run_research, else None."""
     settings = deps.settings
     if not settings.answer_select_enabled:
-        return await retrieve_planned(plan, source, deps)
+        return await retrieve_planned(plan, source, deps), None
+    research = settings.research_mode_enabled and source.research_mode
     reason: answer_select.SelectReason | None = (
         "research_mode"
-        if settings.research_mode_enabled and source.research_mode
+        if research and not settings.research_select_enabled
         else "tool_research"
         if settings.tool_research_enabled and source.tool_research
         else answer_select.bypass_reason(plan.query, plan.anchor, settings=settings)
     )
     if reason is None and settings.answer_select_candidates <= settings.answer_hit_limit:
         reason = "few_candidates"
+    stage_deadline: float | None = None
     if reason is not None:
         found = await retrieve_planned(plan, source, deps)
         outcome = answer_select.SelectOutcome("bypass", len(found.hits), reason=reason)
@@ -427,17 +433,21 @@ async def _retrieve_selected(
             if anchored is not None and answer_select.pins_anchor(plan.anchor) else []
         )
         ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
+        budget_s: float | None = None
+        if research:
+            budget_s = settings.research_stage_budget_s
+            stage_deadline = time.monotonic() + budget_s
         with start_as_current_span(
             tracer, "answer.select", kind=SpanKind.CLIENT, context=ctx,
             attributes={"rag.select_candidates": len(found.hits)},
         ):
             hits, outcome = await answer_select.select_candidates(
-                deps.llm, settings, plan.query, plan.anchor, found.hits, pinned
+                deps.llm, settings, plan.query, plan.anchor, found.hits, pinned, budget_s=budget_s
             )
         found = RetrievalResult(hits, found.kind, found.timings)
     if parent_span is not None:
         parent_span.set_attributes(outcome.span_attributes())
-    return found
+    return found, stage_deadline
 
 
 @dataclass

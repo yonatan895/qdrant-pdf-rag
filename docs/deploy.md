@@ -2868,6 +2868,14 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   (995 with rerank), which needs [`ROUTE_TIMEOUT_S`](#route-timeout) raised above that
   deadline. Under the default 300 s route the largest budget that starts is 208 s (203 s
   with rerank), and every budget below 180 s (175 s with rerank) starts at the chart's 270 s.
+- <a id="research-select"></a>**Keeping candidate selection.** The measured site tunable
+  `RESEARCH_SELECT_ENABLED` (`true`/`false`, unset false) lets a research turn keep
+  candidate selection while `ANSWER_SELECT_ENABLED` is on: the first search is the
+  selected list, and the follow-up hits append after it. Off, research turns bypass
+  selection as before and nothing changes. The selection call spends the stage budget
+  (`RESEARCH_STAGE_BUDGET_S`), whose clock then starts before it, so the start-up bound
+  above is unchanged and a slow call leaves less time for planning, never a longer turn
+  ([agent contract](agent.md#research-mode)). A nightly evaluation counts the extra call.
 - **Grant the entry.** Open WebUI shows a model only with its own read grant: after the deploy an
   admin grants `mainframe_rag_docs.research` to the docs group, as for the depth entries
   ([answer depth](#owui-answer-depth)). Model settings as for the other entries: no tools, no
@@ -4830,7 +4838,8 @@ process can send, and each process start at its own count: with s = 2 under `LLM
 2 + c, plus s when selection is on (an arm that turns selection off is charged 2 + c); a
 research turn (a research-mode arm's run whose process has the mode on, asked over
 `/v1/chat`) runs no selection and is 2 + c + `RESEARCH_MAX_ROUNDS` × (c + s), one prompt
-count and one planning call per round. An arm of depth, chunks per manual, expansion,
+count and one planning call per round, plus s when selection is on and
+[`RESEARCH_SELECT_ENABLED`](#research-select) keeps it on research turns. An arm of depth, chunks per manual, expansion,
 effort or thinking reserve sends the same requests as the serving configuration (a deeper
 pack makes trim rounds likelier, which stay uncounted, below). With `LLM_STREAM`,
 selection and counts through completions on: 5 per answer, 3 with selection off, 9 with
