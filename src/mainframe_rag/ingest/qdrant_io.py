@@ -188,6 +188,10 @@ def ensure_payload_indexes(client: QdrantPoints, collection: str, *, text_phrase
     client.create_payload_index(
         collection, field_name="page_start", field_schema=models.PayloadSchemaType.INTEGER
     )
+    # The answer path's reading window filters on it (docs/agent.md#reading-window).
+    client.create_payload_index(
+        collection, field_name="reading_position", field_schema=models.PayloadSchemaType.INTEGER
+    )
     if text_phrase:
         client.create_payload_index(
             collection, field_name=TEXT_PHRASE_FIELD, field_schema=TEXT_PHRASE_INDEX

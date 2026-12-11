@@ -305,6 +305,13 @@ class Settings(BaseSettings):
     answer_expand_enabled: bool = True
     answer_expand_budget: int = Field(default=16, ge=0, le=128)
     answer_expand_per_hit: int = Field(default=4, ge=1, le=16)
+    # Reading window (docs/agent.md#reading-window), inside neighbour expansion: a hit whose
+    # document stores reading_position on every point gets the chunks within
+    # answer_window_per_side positions either side instead of the page-limited walk, at most
+    # answer_window_budget per turn; packing drops the farthest first when the prompt is full.
+    answer_window_enabled: bool = False
+    answer_window_per_side: int = Field(default=8, ge=1, le=32)
+    answer_window_budget: int = Field(default=256, ge=0, le=1024)
     # A chat answer citing a document with a stored header ends with one code-written currency
     # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
     # Off: no header field is read and nothing changes.

@@ -70,6 +70,11 @@ def point_payload(
     # (non-empty span list). Prose chunks omit the key, so their
     # payloads stay byte-identical to before; legacy points without the
     # key pack via the shared fallback detector. Never indexed.
+    # The chunk's place in its document's reading order (docs/ingest.md section 8), integer-indexed
+    # for the answer path's reading window. Never part of the chunk key; a chunk built outside
+    # make_chunks has none, and a point without it is expanded as before.
+    if chunk.reading_position is not None:
+        payload["reading_position"] = chunk.reading_position
     if chunk.units:
         payload["units"] = [[span.start, span.end, span.kind] for span in chunk.units]
     if context:

@@ -78,7 +78,8 @@ def test_ensure_collection_creates_schema_and_indexes_before_load():
                "message_ids", "members", "system_codes", "sha256", "source_rev"):
         assert by_name[kw] == models.PayloadSchemaType.KEYWORD, kw
     assert by_name["page_start"] == models.PayloadSchemaType.INTEGER
-    assert len(client.indexes) == 11
+    assert by_name["reading_position"] == models.PayloadSchemaType.INTEGER
+    assert len(client.indexes) == 12
     # Hash mode pins the dimension regardless of DENSE_DIM.
     hashed = RecordingClient(exists=False)
     ensure_collection(hashed, Settings(embed_mode="hash", dense_dim=None, _env_file=None))
@@ -216,6 +217,50 @@ def test_every_point_stores_the_sha256_of_its_dense_embedding_input():
         "4c41a5f11ffe4637676a6151de7af31d5794620f2f2874d0658150a645c37c3f",
     ]
 
+
+def test_every_point_stores_its_place_in_its_documents_reading_order(tmp_path):
+    """reading_position is the chunk's index in its document's make_chunks output: 0..n-1 per
+    document, whatever its sections, pages, tables, messages or kind (PDF manual, member
+    library, Markdown, plain text). The expected list is range(n), not read back from the code;
+    the per-section ordinal of the chunk key is a different number and stays as it was."""
+    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+    from tests.helpers_generated_documents import generated_documents
+
+    class UpsertRecordingClient(RecordingClient):
+        def __init__(self):
+            super().__init__()
+            self.upserted_points = []
+
+        def upsert(self, collection_name, *, points, wait=True):
+            self.upserted_points.extend(points)
+            return True
+
+    differs = 0
+    for parsed, chunks in generated_documents(tmp_path).values():
+        client = UpsertRecordingClient()
+        upsert_chunks(client, _settings(4, batch_size=16), parsed, chunks,
+                      [([0.1] * 4, ([1], [1.0]))] * len(chunks))
+        payloads = [p.payload for p in client.upserted_points]
+        assert [p["reading_position"] for p in payloads] == list(range(len(chunks)))
+        assert [str(p.id) for p in client.upserted_points] == [c.chunk_id for c in chunks]
+        differs += [c.ordinal for c in chunks] != list(range(len(chunks)))
+    # Sections restart their ordinals at 0, so in most documents the two numbers differ.
+    assert differs >= 4
+
+
+def test_a_chunk_built_outside_the_chunker_stores_no_reading_position():
+    """Only make_chunks knows a chunk's place; a point without one is left to the expansion that
+    needs no stored order (docs/agent.md, neighbour expansion)."""
+    from mainframe_rag.ingest.chunk import Chunk
+    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from mainframe_rag.ingest.payload import point_payload
+
+    parsed = ParsedDoc(path="manual.pdf", doc_id="SC14-7315-70", sha256="abc123", vendor="IBM",
+                       product="z/OS", version="3.2", title="Sample Manual", page_count=10)
+    chunk = Chunk(chunk_id="00000000-0000-0000-0000-000000000001", doc_id="SC14-7315-70",
+                  heading_path="", page_start=1, page_label="1-1", chunk_type="narrative",
+                  text="Body.", message_ids=[], members=[], ordinal=0)
+    assert "reading_position" not in point_payload(parsed, chunk, "rules")
 
 
 def test_physical_page_span_round_trips_payload_to_citation():

@@ -64,7 +64,7 @@ from mainframe_rag.ports import (
 )
 from mainframe_rag.regexes import find_message_ids, find_system_codes
 from mainframe_rag.retrieve.filters import parse_query
-from mainframe_rag.retrieve.query import SearchHit
+from mainframe_rag.retrieve.query import SearchHit, window_slot
 
 FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)\n(.*?)```", re.DOTALL)
 # Fence tags kept as `script` instead of unwrapped; `spl` regardless of ANSWER_SPL_MODE_ENABLED.
@@ -1277,13 +1277,22 @@ def _plan_packed_excerpts(
     requested: re.Pattern[str] | None = None,
     *,
     window_tokens: int | None = None,
+    reading: dict[int, int] | None = None,
 ) -> list[PackedExcerpt]:
     """Estimator-only planning shared by both tokenizer paths. Cuts keep whole atomic units,
-    prefer a requested entry heading, and omit a hit whose needed unit does not fit."""
+    prefer a requested entry heading, and omit a hit whose needed unit does not fit.
+
+    'reading' maps the label of each reading-window chunk to its slot: every other hit is
+    planned first, in list order, then the window chunks in slot order, each whole or not at
+    all, stopping at the first that does not fit; labels stay list positions."""
     packed: list[PackedExcerpt] = []
     total_tokens = 0
     total_window = 0
-    for i, hit in enumerate(hits, 1):
+    order: list[tuple[int, SearchHit]] = list(enumerate(hits, 1))
+    if reading:
+        order = [entry for entry in order if entry[0] not in reading] + sorted(
+            (entry for entry in order if entry[0] in reading), key=lambda entry: reading[entry[0]])
+    for i, hit in order:
         text = hit.text.strip()
         spans = _hit_spans(hit, text)
         cap: int | None = None
@@ -1305,6 +1314,12 @@ def _plan_packed_excerpts(
         combined = f"{header}\n{excerpt.body}"
         chunk_tokens = estimate_tokens(combined)
         chunk_window = _dense_window_tokens(combined) if window_tokens is not None else chunk_tokens
+        if reading and i in reading and (
+            total_tokens + chunk_tokens > budget_tokens
+            or (window_tokens is not None and total_window + chunk_window > window_tokens)
+        ):
+            # A window chunk is never cut to fit, and none farther is tried.
+            break
         if total_tokens + chunk_tokens > budget_tokens and packed:
             rem_tokens = budget_tokens - total_tokens
             # Leave room for the header, or the packed sum exceeds the budget by its size.
@@ -1331,7 +1346,22 @@ def _plan_packed_excerpts(
         packed.append(excerpt)
         total_tokens += chunk_tokens
         total_window += chunk_window
+    if reading:
+        packed.sort(key=lambda excerpt: excerpt.index)
     return packed
+
+
+def _drop_farthest_window(packed: list[PackedExcerpt], target_weight: float) -> float:
+    """Drop whole reading-window excerpts, highest slot first, until about 'target_weight'
+    conservative tokens are gone or none is left; returns the weight still to remove."""
+    remaining = target_weight
+    while remaining > 0:
+        slotted = [(slot, n) for n, p in enumerate(packed) if (slot := window_slot(p.hit)) is not None]
+        if not slotted:
+            break
+        _, at = max(slotted)
+        remaining -= _excerpt_weight(packed.pop(at))
+    return remaining
 
 
 def _excerpt_weight(excerpt: PackedExcerpt) -> int:
@@ -1341,9 +1371,15 @@ def _excerpt_weight(excerpt: PackedExcerpt) -> int:
 
 
 def _trim_packed_by_weight(packed: list[PackedExcerpt], target_weight: float) -> None:
-    """Drop/trim trailing excerpts by about `target_weight` conservative tokens, units whole."""
+    """Drop/trim trailing excerpts by about `target_weight` conservative tokens, units whole.
+    Reading-window excerpts go first, whole, highest slot first."""
     remaining = max(0.0, target_weight)
     popped = 0
+    if any(window_slot(p.hit) is not None for p in packed):
+        left = _drop_farthest_window(packed, remaining)
+        if left <= 0:
+            return
+        popped, remaining = 1, left
     while packed:
         last = packed[-1]
         excerpt_w = _excerpt_weight(last)
@@ -1837,6 +1873,10 @@ def _build_prompt(
         budget_tokens = max(100, model_len - reserved - thinking_reserve - margin - fixed_tokens)
         window_tokens = max(100, int((model_len - margin) * 0.85) - fixed_tokens)
 
+        # Reading-window chunks by label, with their slots (docs/agent.md#reading-window).
+        reading = {
+            i: slot for i, hit in enumerate(hits, 1) if (slot := window_slot(hit)) is not None
+        }
         packed = _plan_packed_excerpts(
             hits,
             budget_tokens,
@@ -1846,6 +1886,7 @@ def _build_prompt(
             complexity,
             requested,
             window_tokens=window_tokens,
+            reading=reading or None,
         )
 
         # Older turns fill what evidence leaves, newest first; the recount is the exact check.

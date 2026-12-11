@@ -1086,10 +1086,10 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   never to `m=0` (which drops existing HNSW). Default **off**, load-bearing
   on single-node: a measured 371-doc/246k-point bulk load ran 3× slower
   with unindexed segments. Do not enable for initial loads on small nodes.
-- Point payload (18 fields + optional `context`): `vendor, product, version,
+- Point payload (19 fields + optional `context`): `vendor, product, version,
   doc_id, source_rev, title, heading_path, page_label, page_start, page_end,
   chunk_type, message_ids, members, system_codes, sha256, rules_v, text,
-  dense_input_sha256` (points written
+  dense_input_sha256, reading_position` (points written
   without `page_end` read as single-page); `context` only when present — never
   indexed, observability only. Structured chunks (code/table/SYSIN) add an
   optional `units` list of `[start, end, kind]` atomic/prose spans over the
@@ -1128,6 +1128,21 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   none; such a generation is of an earlier rules version (§9), so ordinary ingest
   refuses it and `--reingest` rebuilds it whole. Nothing reuses a stored vector by
   this digest: a rules change still re-embeds every chunk.
+- <a id="reading-position"></a>`reading_position`: the chunk's index in its document's
+  `make_chunks` output (§4), 0 to n-1 per source revision with no gap or repeat: its place in
+  the document's reading order across sections and pages, a page where several sections
+  start included. It is not the per-section `ordinal` of the chunk key ([identity
+  contract](#identity-contract-and-proof-boundaries)), is never part of identity, and
+  changes no point id, vector, `chunk_type` or other field. `make_chunks` numbers every
+  chunk it returns (`Chunk.reading_position`); `payload.point_payload` stores it, and a
+  chunk built outside `make_chunks` has none. It takes an INTEGER payload index beside
+  `page_start` (`ensure_payload_indexes`). Only the answer path's [reading
+  window](agent.md#reading-window) reads it; no skip, carry, completion marker, manifest or
+  fingerprint does. A carried document keeps its points, positions included; a changed
+  document is a new source revision, chunked and numbered again from 0, so its positions
+  follow its own new chunk count. The field and `dense_input_sha256` are one rules-version
+  change, approved by the maintainer as one: an ordinary ingest of a generation built before
+  it is refused until `--reingest` rebuilds it, and a site re-embeds once for both.
 - Pair-length contract: `chunks` and `vectors` must align
   exactly — a mismatch raises instead of zip-truncating.
 - Bulk point copies (`clone_collection`: the staging data clone and the

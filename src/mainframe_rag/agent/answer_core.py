@@ -67,7 +67,7 @@ from mainframe_rag.config import REASONING_EFFORTS, ReasoningEffort, Settings
 from mainframe_rag.logs import error_type
 from mainframe_rag.ports import ChatMessage, Tokenizer, TokenUsage
 from mainframe_rag.retrieve.filters import parse_query
-from mainframe_rag.retrieve.query import SearchHit
+from mainframe_rag.retrieve.query import SearchHit, window_slot
 from mainframe_rag.retrieve.screen import screen_query
 from mainframe_rag.tracing import bind_module_tracer, start_as_current_span
 
@@ -542,6 +542,29 @@ async def _build_prepared_prompt(
     spl: bool = False,
 ) -> PreparedPrompt:
     """One prompt-build owner for the JSON and streaming executors."""
+    prepared = await _prepare_prompt(
+        input_data, deps, hits, complexity, effort, root_ctx, temperature, coding, spl)
+    # Reading-window chunks the prompt budget left out (docs/agent.md#reading-window); the
+    # attribute exists only on a turn that offered window chunks to packing.
+    window = [i for i, hit in enumerate(hits, 1) if window_slot(hit) is not None]
+    if window and root_ctx is not None:
+        supplied = {entry.prompt_index for entry in prepared.evidence.entries}
+        trace.get_current_span(root_ctx).set_attribute(
+            "rag.expand_window_token_cut", sum(1 for i in window if i not in supplied))
+    return prepared
+
+
+async def _prepare_prompt(
+    input_data: AnswerCoreInput,
+    deps: AnswerCoreDeps,
+    hits: list[SearchHit],
+    complexity: str,
+    effort: str,
+    root_ctx: Context | None,
+    temperature: float | None = None,
+    coding: bool = False,
+    spl: bool = False,
+) -> PreparedPrompt:
     settings = deps.settings
     # Optional keywords are passed only when they apply, so other calls keep
     # their exact keyword set. SPL takes precedence over coding.

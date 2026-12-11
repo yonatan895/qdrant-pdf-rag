@@ -285,6 +285,23 @@ class NeighbourHit(SearchHit):
     retrieved hit is a plain `SearchHit` and carries no such key."""
 
     neighbour_of: str
+    # The reading window's slot (docs/agent.md#reading-window): the order in which window
+    # chunks were kept, nearest first then by hit rank, so packing drops the highest slot
+    # first. None for a neighbour of the page-limited walk. Private: never dumped.
+    _window_slot: int | None = PrivateAttr(default=None)
+
+    def window_slot(self) -> int | None:
+        return self._window_slot
+
+    def in_window(self, slot: int) -> NeighbourHit:
+        """This neighbour, marked as the reading window's chunk kept in 'slot'."""
+        self._window_slot = slot
+        return self
+
+
+def window_slot(hit: SearchHit) -> int | None:
+    """The reading-window slot of a packed entry; None for every other hit."""
+    return hit.window_slot() if isinstance(hit, NeighbourHit) else None
 
 
 def _to_hit(point: models.ScoredPoint, score: float) -> SearchHit:

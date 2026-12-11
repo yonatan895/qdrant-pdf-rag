@@ -3,14 +3,16 @@
 
 Ordinals come from matching point ids against ingest.chunk.make_chunk_id; order
 is claimed only where stored fields prove it (fail closed), and any lookup
-failure leaves the hits unchanged.
+failure leaves the hits unchanged. With the reading window on, a hit whose document stores
+reading_position on every point takes the chunks within N positions either side instead
+(docs/agent.md#reading-window); every other hit keeps the walk.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -35,6 +37,8 @@ WINDOW_SCROLL_LIMIT = 65
 ORDINAL_SCAN_MAX = 1024
 # The identity read carries no text.
 IDENTITY_FIELDS = ["source_rev", "heading_path", "page_start", "page_end"]
+# The chunk's stored place in its document's reading order (docs/ingest.md section 8).
+POSITION_FIELD = "reading_position"
 _SCOPE_FIELDS = ("product", "version")
 # filters.build_filter's identifier fields less doc_id, which a neighbour shares with its hit.
 _IDENTIFIER_FIELDS = ("message_ids", "members", "system_codes")
@@ -55,6 +59,10 @@ class ExpandOutcome:
     budget_cut: int = 0
     reason: ExpandReason | None = None
     identifier_skipped: int | None = None
+    # Reading-window counts, None when the window is off: chunks appended by it (within
+    # 'added'), and chunks its per-turn cap left out.
+    window_added: int | None = None
+    window_cut: int | None = None
 
     def span_attributes(self) -> dict[str, str | int]:
         attributes: dict[str, str | int] = {
@@ -68,6 +76,9 @@ class ExpandOutcome:
             attributes["rag.expand_reason"] = self.reason
         if self.identifier_skipped is not None:
             attributes["rag.expand_identifier_skipped"] = self.identifier_skipped
+        if self.window_added is not None and self.window_cut is not None:
+            attributes["rag.expand_window_added"] = self.window_added
+            attributes["rag.expand_window_cut"] = self.window_cut
         return attributes
 
 
@@ -355,39 +366,171 @@ class _ScopeCheck:
             payload.get(key) == value for key, value in self._required.items())
 
 
-async def _lookup(
-    reader: StoredChunkReader, collection: str, hits: Sequence[SearchHit],
-) -> tuple[dict[str, tuple[str, int]], dict[tuple[str, int], _Window]]:
-    """The hits' identity fields, then one concurrent scroll per distinct
-    (source_rev, page): at most 1 + len(hits) reads."""
+async def _page_window(
+    reader: StoredChunkReader, collection: str, source_rev: str, page: int,
+) -> _Window:
+    """Every stored chunk of the revision starting within PAGE_WINDOW pages of 'page'."""
     from qdrant_client import models
 
-    records = await reader.retrieve(
-        collection, [hit.chunk_id for hit in hits], with_payload=IDENTITY_FIELDS)
+    found, more = await reader.scroll(
+        collection,
+        scroll_filter=models.Filter(must=[
+            models.FieldCondition(key="source_rev", match=models.MatchValue(value=source_rev)),
+            models.FieldCondition(key="page_start", range=models.Range(
+                gte=max(page - PAGE_WINDOW, 0), lte=page + PAGE_WINDOW)),
+        ]),
+        limit=WINDOW_SCROLL_LIMIT, with_payload=True,
+    )
+    return _Window(source_rev, page + PAGE_WINDOW, found, truncated=more is not None)
+
+
+def _identities(records: Sequence[models.Record]) -> dict[str, tuple[str, int]]:
     identities: dict[str, tuple[str, int]] = {}
     for record in records:
         payload = record.payload or {}
         source_rev, start = payload.get("source_rev"), _page(payload.get("page_start"))
         if isinstance(source_rev, str) and source_rev and start is not None:
             identities[str(record.id)] = (source_rev, start)
+    return identities
 
-    async def window(source_rev: str, page: int) -> _Window:
-        found, more = await reader.scroll(
-            collection,
-            scroll_filter=models.Filter(must=[
-                models.FieldCondition(key="source_rev", match=models.MatchValue(value=source_rev)),
-                models.FieldCondition(key="page_start", range=models.Range(
-                    gte=max(page - PAGE_WINDOW, 0), lte=page + PAGE_WINDOW)),
-            ]),
-            limit=WINDOW_SCROLL_LIMIT, with_payload=True,
-        )
-        return _Window(source_rev, page + PAGE_WINDOW, found, truncated=more is not None)
 
+async def _lookup(
+    reader: StoredChunkReader, collection: str, hits: Sequence[SearchHit],
+) -> tuple[dict[str, tuple[str, int]], dict[tuple[str, int], _Window]]:
+    """The hits' identity fields, then one concurrent scroll per distinct
+    (source_rev, page): at most 1 + len(hits) reads."""
+    records = await reader.retrieve(
+        collection, [hit.chunk_id for hit in hits], with_payload=IDENTITY_FIELDS)
+    identities = _identities(records)
     keys = list(dict.fromkeys(
         identities[hit.chunk_id] for hit in hits if hit.chunk_id in identities))
     async with asyncio.TaskGroup() as group:
-        tasks = [group.create_task(window(*key)) for key in keys]
+        tasks = [group.create_task(_page_window(reader, collection, *key)) for key in keys]
     return identities, {key: task.result() for key, task in zip(keys, tasks, strict=True)}
+
+
+@dataclass(frozen=True)
+class _WindowLookup:
+    """What the window-mode reads found: each hit's identity (walk) and, for a hit whose whole
+    document stores the position, its (source_rev, position); the walk's page windows and the
+    reading windows' records, with whether the read was cut short."""
+
+    identities: dict[str, tuple[str, int]]
+    positions: dict[str, tuple[str, int]]
+    windows: dict[tuple[str, int], _Window]
+    readings: dict[tuple[str, int], tuple[list[models.Record], bool]]
+
+
+def _window_sides(settings: Settings) -> tuple[int, int]:
+    """Chunks the reading window reads before and after each hit."""
+    return settings.answer_window_per_side, settings.answer_window_per_side
+
+
+async def _window_lookup(
+    reader: StoredChunkReader, collection: str, hits: Sequence[SearchHit], sides: tuple[int, int],
+) -> _WindowLookup:
+    """The hits' identity fields and stored positions; then, per distinct document of a
+    positioned hit, one probe for a point without the position; then concurrently one range
+    read per positioned hit of a document every point of which has one, and the walk's page
+    scroll for every other hit. At most 1 + 2 x len(hits) reads."""
+    from qdrant_client import models
+
+    before, after = sides
+    records = await reader.retrieve(
+        collection, [hit.chunk_id for hit in hits], with_payload=[*IDENTITY_FIELDS, POSITION_FIELD])
+    identities = _identities(records)
+    stored: dict[str, tuple[str, int]] = {}
+    for record in records:
+        position = _page((record.payload or {}).get(POSITION_FIELD))
+        if str(record.id) in identities and position is not None:
+            stored[str(record.id)] = (identities[str(record.id)][0], position)
+
+    def revision(source_rev: str) -> models.FieldCondition:
+        return models.FieldCondition(key="source_rev", match=models.MatchValue(value=source_rev))
+
+    async def lacks_position(source_rev: str) -> bool:
+        found, _ = await reader.scroll(
+            collection,
+            scroll_filter=models.Filter(must=[
+                revision(source_rev),
+                models.IsEmptyCondition(is_empty=models.PayloadField(key=POSITION_FIELD)),
+            ]),
+            limit=1, with_payload=False,
+        )
+        return bool(found)
+
+    async def reading(source_rev: str, position: int) -> tuple[list[models.Record], bool]:
+        found, more = await reader.scroll(
+            collection,
+            scroll_filter=models.Filter(must=[
+                revision(source_rev),
+                models.FieldCondition(key=POSITION_FIELD, range=models.Range(
+                    gte=max(position - before, 0), lte=position + after)),
+            ]),
+            limit=before + after + 1, with_payload=True,
+        )
+        return list(found), more is not None
+
+    revisions = list(dict.fromkeys(source_rev for source_rev, _ in stored.values()))
+    async with asyncio.TaskGroup() as group:
+        probes = [group.create_task(lacks_position(source_rev)) for source_rev in revisions]
+    whole = {source_rev for source_rev, probe in zip(revisions, probes, strict=True)
+             if not probe.result()}
+    positions = {chunk_id: key for chunk_id, key in stored.items() if key[0] in whole}
+    reading_keys = list(dict.fromkeys(
+        positions[hit.chunk_id] for hit in hits if hit.chunk_id in positions))
+    walk_keys = list(dict.fromkeys(
+        identities[hit.chunk_id] for hit in hits
+        if hit.chunk_id in identities and hit.chunk_id not in positions))
+    async with asyncio.TaskGroup() as group:
+        read_tasks = [group.create_task(reading(*key)) for key in reading_keys]
+        walk_tasks = [group.create_task(_page_window(reader, collection, *key)) for key in walk_keys]
+    return _WindowLookup(
+        identities, positions,
+        {key: task.result() for key, task in zip(walk_keys, walk_tasks, strict=True)},
+        {key: task.result() for key, task in zip(reading_keys, read_tasks, strict=True)},
+    )
+
+
+def _reading_run(
+    chunk_id: str, key: tuple[str, int], read: tuple[list[models.Record], bool],
+    sides: tuple[int, int], product: str | None, version: str | None,
+) -> tuple[list[tuple[int, _Stored]], int]:
+    """One hit's reading window, (offset, chunk) nearest first, the one after before the one
+    before, and the sides a rule stopped. A side stops at its first chunk outside the scope.
+    A read cut short, a record without a position or of another revision, two records at one
+    position, or a hit not at its own position expands nothing (both sides stopped)."""
+    source_rev, position = key
+    records, truncated = read
+    by_position: dict[int, _Stored] = {}
+    for record in records:
+        payload = record.payload or {}
+        at = _page(payload.get(POSITION_FIELD))
+        if truncated or at is None or payload.get("source_rev") != source_rev or at in by_position:
+            return [], 2
+        by_position[at] = _Stored(
+            str(record.id), str(payload.get("heading_path") or ""),
+            _page(payload.get("page_start")) or 0, _page(payload.get("page_end")), payload)
+    hit = by_position.get(position)
+    if hit is None or hit.chunk_id != chunk_id:
+        return [], 2
+    in_scope = _ScopeCheck(product, version, hit.payload)
+    before, after = sides
+    found: dict[int, list[tuple[int, _Stored]]] = {1: [], -1: []}
+    stopped = 0
+    for step, reach in ((1, after), (-1, before)):
+        for distance in range(1, reach + 1):
+            chunk = by_position.get(position + step * distance)
+            if chunk is None:
+                continue
+            if not in_scope(chunk.payload):
+                stopped += 1
+                break
+            found[step].append((step * distance, chunk))
+    run: list[tuple[int, _Stored]] = []
+    for at in range(max(before, after)):
+        run.extend(side[at] for side in (found[1], found[-1]) if at < len(side))
+    return run, stopped
 
 
 def _nearest_first(forward: list[_Stored], backward: list[_Stored], cap: int) -> list[tuple[int, _Stored]]:
@@ -401,14 +544,13 @@ def _nearest_first(forward: list[_Stored], backward: list[_Stored], cap: int) ->
     return out[:cap]
 
 
-def _place(
-    hits: Sequence[SearchHit], found: list[list[tuple[int, _Stored]]], budget: int,
-    named: QueryIdentifiers | None, *, keep_header: bool = False,
-) -> tuple[list[SearchHit], int, int, int]:
-    """The budget rule: slots by distance then hit rank; held chunks take none.
-
-    Returns (hits, hits expanded, neighbours cut, identifier-skipped)."""
-    held = {hit.chunk_id for hit in hits}
+def _select(
+    found: list[list[tuple[int, _Stored]]], budget: int, named: QueryIdentifiers | None,
+    held: set[str],
+) -> tuple[list[tuple[int, int, _Stored]], int, int]:
+    """The budget rule: slots by distance then hit rank; held chunks take none. Returns the
+    kept (rank, offset, chunk) entries in slot order, the chunks the budget cut and the ones
+    the identifier rule skipped; 'held' gains every kept chunk."""
     kept: list[tuple[int, int, _Stored]] = []
     cut = skipped = 0
     for distance in range(max((len(run) for run in found), default=0)):
@@ -424,14 +566,93 @@ def _place(
             offset, chunk = run[distance]
             held.add(chunk.chunk_id)
             kept.append((rank, offset, chunk))
-    kept.sort(key=lambda entry: entry[:2])
+    return kept, cut, skipped
+
+
+def _as_neighbours(
+    hits: Sequence[SearchHit], kept: list[tuple[int, int, _Stored]], slots: dict[str, int],
+    keep_header: bool,
+) -> list[SearchHit]:
+    """Kept entries as separate hits, by parent rank and then reading order; a reading-window
+    chunk carries its slot (packing drops the highest first)."""
     neighbours: list[SearchHit] = []
-    for rank, _, chunk in kept:
+    for rank, _, chunk in sorted(kept, key=lambda entry: entry[:2]):
         stored = hit_from_payload(chunk.chunk_id, chunk.payload, hits[rank].score)
         neighbour = NeighbourHit(**stored.model_dump(), neighbour_of=hits[rank].chunk_id)
+        if chunk.chunk_id in slots:
+            neighbour.in_window(slots[chunk.chunk_id])
         # the stored header the currency line reads, only when it is on
         neighbours.append(neighbour.with_header_of(stored) if keep_header else neighbour)
+    return neighbours
+
+
+def _place(
+    hits: Sequence[SearchHit], found: list[list[tuple[int, _Stored]]], budget: int,
+    named: QueryIdentifiers | None, *, keep_header: bool = False,
+) -> tuple[list[SearchHit], int, int, int]:
+    """The walk's neighbours placed after the hits.
+
+    Returns (hits, hits expanded, neighbours cut, identifier-skipped)."""
+    kept, cut, skipped = _select(found, budget, named, {hit.chunk_id for hit in hits})
+    neighbours = _as_neighbours(hits, kept, {}, keep_header)
     return [*hits, *neighbours], len({rank for rank, _, _ in kept}), cut, skipped
+
+
+def _walk_run(
+    window: _Window | None, chunk_id: str, cap: int,
+    in_scope: Callable[[dict[str, Any]], _ScopeCheck],
+) -> tuple[list[tuple[int, _Stored]], int]:
+    """One hit's walk (the expansion without the window), as expand_hits runs it."""
+    stored = None if window is None or not window.whole else window.by_id.get(chunk_id)
+    if window is None or stored is None:
+        return [], 2
+    scope = in_scope(stored.payload)
+    forward, forward_stopped = window.run(stored, 1, cap, scope)
+    backward, backward_stopped = window.run(stored, -1, cap, scope)
+    return _nearest_first(forward, backward, cap), forward_stopped + backward_stopped
+
+
+async def _expand_with_window(
+    reader: StoredChunkReader, settings: Settings, hits: list[SearchHit], *,
+    product: str | None, version: str | None, named: QueryIdentifiers | None,
+) -> tuple[list[SearchHit], ExpandOutcome]:
+    """Window mode: the reading window for each hit of a fully positioned document, the walk
+    for every other hit; the window's chunks are kept first, under their own cap."""
+    sides = _window_sides(settings)
+    async with asyncio.timeout(settings.evidence_timeout_s):
+        found = await _window_lookup(reader, settings.qdrant_collection, hits, sides)
+    reading: list[list[tuple[int, _Stored]]] = []
+    walk: list[list[tuple[int, _Stored]]] = []
+    stopped = walked = 0
+    for hit in hits:
+        if hit.chunk_id in found.positions:
+            key = found.positions[hit.chunk_id]
+            run, stops = _reading_run(
+                hit.chunk_id, key, found.readings[key], sides, product, version)
+            reading.append(run)
+            walk.append([])
+        else:
+            identity = found.identities.get(hit.chunk_id)
+            run, stops = _walk_run(
+                None if identity is None else found.windows.get(identity), hit.chunk_id,
+                settings.answer_expand_per_hit,
+                lambda payload: _ScopeCheck(product, version, payload))
+            walk.append(run)
+            reading.append([])
+            walked += 1
+        stopped += stops
+    held = {hit.chunk_id for hit in hits}
+    window_kept, window_cut, _ = _select(reading, settings.answer_window_budget, None, held)
+    walk_named = named if walked else None
+    walk_kept, cut, skipped = _select(walk, settings.answer_expand_budget, walk_named, held)
+    slots = {chunk.chunk_id: slot for slot, (_, _, chunk) in enumerate(window_kept)}
+    neighbours = _as_neighbours(
+        hits, [*window_kept, *walk_kept], slots, settings.answer_currency_line_enabled)
+    return [*hits, *neighbours], ExpandOutcome(
+        "expanded", added=len(neighbours),
+        expanded=len({rank for rank, _, _ in (*window_kept, *walk_kept)}), stopped=stopped,
+        budget_cut=cut, identifier_skipped=None if walk_named is None else skipped,
+        window_added=len(window_kept), window_cut=window_cut)
 
 
 async def expand_hits(
@@ -443,11 +664,16 @@ async def expand_hits(
     Any failure returns 'hits' itself; cancellation propagates."""
     if not hits:
         return hits, ExpandOutcome("skipped", reason="no_hits")
-    if settings.answer_expand_budget == 0:
+    window_on = settings.answer_window_enabled
+    if settings.answer_expand_budget == 0 and not (window_on and settings.answer_window_budget):
         return hits, ExpandOutcome("skipped", reason="no_budget")
     if reader is None:
         return hits, ExpandOutcome("fallback", reason="no_reader")
     try:
+        if window_on:
+            return await _expand_with_window(
+                reader, settings, hits, product=product, version=version,
+                named=named_identifiers(query, anchor))
         async with asyncio.timeout(settings.evidence_timeout_s):
             identities, windows = await _lookup(reader, settings.qdrant_collection, hits)
         cap = settings.answer_expand_per_hit

@@ -852,3 +852,24 @@ generation built before it is refused by an ordinary ingest and rebuilt by
 rules versions: every rules change still re-embeds every chunk.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-11 A stored reading position, and a reading window around each hit (off)
+
+Every chunk point stores one more payload field, `reading_position`: the chunk's place in
+its document's reading order, 0 to n-1, across sections and pages
+([ingest](ingest.md#reading-position)). It is integer-indexed and changes no point id,
+vector, `chunk_type`, chunk key or default. It shares one rules-version change with the
+dense-input digest above, approved by the maintainer as one change: an ordinary ingest of a
+generation built before it is refused until `--reingest` rebuilds it, and the site
+re-embeds once for both.
+
+Three site tunables, off by default: `ANSWER_WINDOW_ENABLED`, `ANSWER_WINDOW_PER_SIDE` (1 to
+32, default 8) and `ANSWER_WINDOW_BUDGET` (0 to 1024, default 256). On, a retrieved hit
+whose document stores the position on every point gets the chunks within N positions either
+side, read by one filtered query, instead of the two-page walk; the hit's product and version
+scope still holds, and a document without the position keeps the walk. The prompt budget
+never gives a window chunk a retrieved hit's room, and drops the farthest first
+([agent](agent.md#reading-window), [deploy](deploy.md#reading-window)). Off, every answer is
+unchanged.
+
+Nothing is removed from the extension surface.

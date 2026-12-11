@@ -354,6 +354,10 @@ class Chunk:
     # page_start (issue #271). None only for chunks built outside
     # make_chunks; readers treat it as page_start. Not part of identity.
     page_end: int | None = None
+    # The chunk's index in its document's make_chunks output (0..n-1): its place in the
+    # document's reading order, across sections and pages. Not the per-section `ordinal` of the
+    # chunk key, and not part of identity. None only for chunks built outside make_chunks.
+    reading_position: int | None = None
 
 
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -1254,6 +1258,7 @@ def make_chunks(
                     ordinal=ordinal,
                     units=_stored_spans(spans),
                     page_end=page_end,
+                    reading_position=len(chunks),
                 )
             )
 
