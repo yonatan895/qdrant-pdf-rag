@@ -12,6 +12,8 @@ from mainframe_rag.ports import ChatMessage
 JUDGE_MAX_EVIDENCE_CHARS = 6000
 
 CITE_PREFIX_RE = re.compile(r"^\s*\[\d+\]\s*")
+# Citation-index shape [n] / [n, m] (agent/answer.py rule); parentheses are manual noise.
+INLINE_CITE_RE = re.compile(r"\[\s*\d+(?:\s*,\s*\d+)*\s*\]")
 JUDGE_LABELS = ("entailed", "neutral", "contradiction")
 RELEVANCE_LABELS = ("relevant", "partial", "irrelevant")
 JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -23,6 +25,13 @@ JUDGE_REASONING_EFFORT = "low"
 
 class JudgeError(RuntimeError):
     """Judge output could not be parsed into a label — structural FAIL."""
+
+
+def gold_text(body: str, script: object) -> str:
+    """The body plus the extracted script: where a parser puts a code fence never changes gold."""
+    if isinstance(script, str) and script.strip():
+        return f"{body}\n{script.strip()}"
+    return body
 
 
 def judge_chat(client: Any, messages: list[ChatMessage]) -> Any:

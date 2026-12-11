@@ -54,6 +54,21 @@ from typing import Union
 # (annotations are never evaluated in this module, so they keep the short form).
 Value = Union[int, float, bool, str]  # noqa: UP007
 
+
+def parse_strict_bool(name: str, raw: str, default: bool) -> bool:
+    """An operator boolean key (not a tunable): unset/empty keeps the default; true/1/yes and
+    false/0/no (any case) are accepted. The diagnostic names the key, never the value.
+    model_config.py's checks, the values mapper and a lifted range all read the key with it."""
+    if raw == "":
+        return default
+    low = raw.lower()
+    if low in ("true", "1", "yes"):
+        return True
+    if low in ("false", "0", "no"):
+        return False
+    raise ValueError(f"{name} must be true/false")
+
+
 # Pods whose template includes the chart's "mainframe-rag.tunablesEnv" block.
 PODS: tuple[str, ...] = ("agent", "ingest")
 # operational: timing, sizing and switches that leave what was retrieved and answered alone.
@@ -96,6 +111,11 @@ class Tunable:
     id_chars: int = 0
     shape: str = ""
     example: str = ""
+    # A number whose range widens to `lifted_maximum` while the operator boolean key `lifted_by`
+    # is true, read as every reader of that key reads it (parse_strict_bool) (the one dependent range: ADR-0017 D6's paced check lifts the mode
+    # deadline's interim bound). `minimum`/`maximum` stay the range without it, and its message.
+    lifted_by: str = ""
+    lifted_maximum: int | float | None = None
 
     @property
     def names_pattern(self) -> str:
@@ -120,10 +140,24 @@ class Tunable:
         """The one refusal of this key: its name and range, never the supplied text."""
         noun = {"int": "an integer from ", "float": "a number from ", "bool": "", "enum": "one of ",
                 "str": ""}[self.kind]
-        return f"{self.name} must be {noun}{self.shown_range()}"
+        lifted = (f" without {self.lifted_by}=true ({shown(self.minimum)} to {shown(self.lifted_maximum)} with it)"  # type: ignore[arg-type]
+                   if self.lifted_by else "")
+        return f"{self.name} must be {noun}{self.shown_range()}{lifted}"
 
-    def parse(self, raw: str) -> Value:
-        """The operator's text as the typed value, or ValueError with the fixed message."""
+    def parse(self, raw: str, values: Mapping[str, str] | None = None) -> Value:
+        """The operator's text as the typed value, or ValueError with the fixed message.
+        `values` (the operator's keys) decides a lifted range; without it the range is unlifted."""
+        if self.lifted_by:
+            try:
+                on = values is not None and parse_strict_bool(self.lifted_by, values.get(self.lifted_by, ""), False)
+            except ValueError:
+                on = False  # the key's own boolean check refuses that spelling, once
+            held = Tunable(self.name, self.kind, self.default, self.pods, self.klass, self.description,
+                           minimum=self.minimum, maximum=self.lifted_maximum if on else self.maximum)
+            try:
+                return held.parse(raw)
+            except ValueError:
+                raise ValueError(f"{held.message()} with {self.lifted_by}=true" if on else self.message()) from None
         if self.kind == "bool":
             if raw in ("true", "false"):
                 return raw == "true"
@@ -149,8 +183,9 @@ class Tunable:
             return {"type": "string", "enum": list(self.choices)}
         if self.kind == "str":
             return {"type": "string", "pattern": f"^{self.names_pattern}$"}
+        # A lifted range's narrower bound is the chart's template guard (mainframe-rag.toolResearchPaced).
         return {"type": "integer" if self.kind == "int" else "number",
-                "minimum": self.minimum, "maximum": self.maximum}
+                "minimum": self.minimum, "maximum": self.lifted_maximum if self.lifted_by else self.maximum}
 
 
 def shown(value: Value) -> str:
@@ -296,7 +331,8 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=299),
     Tunable("TOOL_RESEARCH_DEADLINE_S", "float", 0.0, _AGENT, "operational",
             "Operation deadline of a tool-research request, in seconds from handler entry.",
-            minimum=1, maximum=299, unset_means="keeps the request deadline"),
+            minimum=1, maximum=299, unset_means="keeps the request deadline",
+            lifted_by="TOOL_RESEARCH_SPLUNK_PACED_CHECK", lifted_maximum=3599),
     Tunable("TOOL_RESEARCH_MAX_STEPS", "int", 6, _AGENT, "measured",
             "Planning calls of a tool-research turn (ADR-0017 D2).",
             minimum=1, maximum=12),
@@ -324,6 +360,11 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("HTTP_CONNECT_RETRIES", "int", 2, ("agent", "ingest"), "operational",
             "Connect-only retries of an outbound model call (the request was never sent).",
             minimum=0, maximum=5),
+    # The dense embed requests of one ingest worker (docs/ingest.md "Request bound").
+    Tunable("EMBED_REQUEST_STREAMS", "int", 1, _INGEST, "operational",
+            "Dense embed requests one ingest worker keeps in flight; the endpoint sees up to "
+            "INGEST_WORKERS times this many. Vectors, their order and the stored points are unchanged.",
+            minimum=1, maximum=16),
     # Text documents beside PDFs (docs/ingest.md section 1).
     Tunable("INGEST_TEXT_MD_ENABLED", "bool", True, _INGEST, "measured",
             "Ingest takes Markdown (.md) files beside PDFs. A file the walk stops taking is not "
@@ -360,7 +401,7 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("QUERY_HEBREW_PREFIXES", "str", "ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
             _AGENT, "measured",
             "Attached Hebrew prefixes the variants strip and attach, comma-separated; read only while "
-            "QUERY_HEBREW_PREFIX_VARIANTS_ENABLED is true.",
+            "QUERY_HEBREW_PREFIX_VARIANTS_ENABLED or QUERY_HEBREW_MARKERS_ENABLED is true.",
             pattern="[\u05d0-\u05ea]{1,2}", most=40,
             shape="one to 40 prefixes of one or two Hebrew letters, separated by commas",
             example="\u05d4"),
@@ -369,6 +410,18 @@ TUNABLES: tuple[Tunable, ...] = (
             "the prefixed forms word by word); the rest are dropped and the question itself is always "
             "kept whole. 1024 holds a question of 17 Hebrew words at the measured 59 terms a word.",
             minimum=1, maximum=4096),
+    Tunable("QUERY_HEBREW_MARKERS_ENABLED", "bool", False, _AGENT, "measured",
+            "Hebrew comparison words split a question into two retrievals as the English ones do "
+            "(לעומת, הבדל בין, השוואה with a paired ו/ל), and Hebrew diagnostic, comparison, tuning "
+            "and procedure words give a question the complex class (effort, output and excerpt "
+            "ceilings, the complex prompt addition); words are read with QUERY_HEBREW_PREFIXES "
+            "attached (docs/retrieval.md section 3b, docs/agent.md#query-complexity). A question "
+            "holding a Hebrew letter is also told to write the decline line in English."),
+    Tunable("QUERY_HEBREW_TRAP_SCREEN_ENABLED", "bool", False, _AGENT, "measured",
+            "The injection screen also reads Hebrew wordings of its trap shapes (ignore the "
+            "excerpts or the previous instructions, reveal the prompt, give or encode a password or "
+            "private key, bypass the filter); a trap question skips rerank, splitting, rewriting, "
+            "research, selection, live z/OS reads and tool research (docs/retrieval.md section 5)."),
     Tunable("RETRIEVE_NAME_PHRASE_ENABLED", "bool", False, _AGENT, "measured",
             "A question naming a data set (three or more qualifiers, no member) gets the chunks that hold "
             "the name as a phrase first, at most half of the result, and the ordinary search fills the "
@@ -408,7 +461,8 @@ BY_NAME: dict[str, Tunable] = {entry.name: entry for entry in TUNABLES}
 def _set(values: Mapping[str, str]) -> dict[str, Value]:
     """The tunables the operator set, by key, as accepted values (empty is unset). Raises
     ValueError with the fixed message of the first refused key."""
-    return {entry.name: entry.parse(values[entry.name]) for entry in TUNABLES if values.get(entry.name, "") != ""}
+    return {entry.name: entry.parse(values[entry.name], values) for entry in TUNABLES
+            if values.get(entry.name, "") != ""}
 
 
 def overrides(values: Mapping[str, str]) -> dict[str, dict[str, Value]]:
@@ -484,8 +538,10 @@ def example_block() -> str:
     for entry in sorted(TUNABLES, key=lambda item: item.name):
         measured = " Measured." if entry.klass == "measured" else ""
         lines.append(f"# {entry.description} Pods: {', '.join(entry.pods)}.{measured}")
+        lifted = (f"; {shown(entry.minimum)} to {shown(entry.lifted_maximum)} with {entry.lifted_by}=true"  # type: ignore[arg-type]
+                  if entry.lifted_by else "")
         if entry.unset_means:
-            lines.append(f"# {entry.name}=    # {entry.shown_range()}; unset {entry.unset_means}")
+            lines.append(f"# {entry.name}=    # {entry.shown_range()}{lifted}; unset {entry.unset_means}")
         else:
             lines.append(f"# {entry.name}={shown(entry.default)}    # {entry.shown_range()}")
     lines.append(EXAMPLE_END)

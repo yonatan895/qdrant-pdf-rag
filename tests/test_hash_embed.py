@@ -318,3 +318,132 @@ def test_failed_and_slow_embed_requests_warn_with_shape_and_status(caplog):
     [event] = _log_events(caplog, logging.WARNING)
     assert {k: event[k] for k in ("action", "result", "inputs", "chars")} == {
         "action": "embed_request", "result": "slow", "inputs": 1, "chars": 5}
+
+def _streaming_vllm_embedder(post, **overrides):
+    """A vLLM embedder over a fake client whose `post(inputs)` decides each response; the
+    fake records the order requests start in and the most ever in flight at once."""
+    import threading
+
+    import httpx2
+
+    from mainframe_rag.ingest.embed import VllmEmbedder
+
+    lock = threading.Lock()
+    seen = {"started": [], "in_flight": 0, "max_in_flight": 0}
+
+    class FakeHttp:
+        def post(self, url, json, **kwargs):
+            inputs = list(json["input"])
+            with lock:
+                seen["started"].append(inputs)
+                seen["in_flight"] += 1
+                seen["max_in_flight"] = max(seen["max_in_flight"], seen["in_flight"])
+            try:
+                status = post(inputs)
+            finally:
+                with lock:
+                    seen["in_flight"] -= 1
+            request = httpx2.Request("POST", url)
+            if status != 200:
+                return httpx2.Response(status, request=request)
+            return httpx2.Response(200, request=request, json={"data": [
+                {"index": i, "embedding": [float(len(t)), float(ord(t[0]))]}
+                for i, t in reversed(list(enumerate(inputs)))]})
+
+    settings = Settings(embed_mode="vllm", embed_base_url="http://mock:8000/v1",
+                        embed_model="mock-model", dense_dim=2, embed_request_max_inputs=1,
+                        _env_file=None, **overrides)
+    return VllmEmbedder(settings, client=FakeHttp()), seen
+
+
+def test_parallel_dense_requests_return_vectors_in_input_order_whatever_order_they_end(caplog):
+    """The first request ends only after the second has: the vectors still follow the inputs,
+    and the summary names the streams."""
+    import logging
+    import threading
+
+    caplog.set_level(logging.INFO, logger="embed")
+    second_done = threading.Event()
+
+    def post(inputs):
+        if inputs == ["aa"]:
+            assert second_done.wait(5), "the second request never ran beside the first"
+        if inputs == ["bbb"]:
+            second_done.set()
+        return 200
+
+    embedder, seen = _streaming_vllm_embedder(post, embed_request_streams=2)
+    texts = ["aa", "bbb", "c", "dddd", "e"]
+    assert embedder.dense(texts) == [[float(len(t)), float(ord(t[0]))] for t in texts]
+    assert sorted(seen["started"]) == [[t] for t in sorted(texts)]
+    [summary] = _log_events(caplog, logging.INFO)
+    assert {k: summary[k] for k in ("action", "requests", "inputs", "streams")} == {
+        "action": "embed_requests", "requests": 5, "inputs": 5, "streams": 2}
+
+
+def test_dense_requests_in_flight_never_exceed_the_streams_setting():
+    """Each request waits until three are in flight together: three streams reach exactly
+    three; the default sends one at a time, in input order."""
+    import threading
+
+    gate = threading.Barrier(3, timeout=5)
+
+    def post(inputs):
+        gate.wait()
+        return 200
+
+    embedder, seen = _streaming_vllm_embedder(post, embed_request_streams=3)
+    texts = [chr(ord("a") + i) * (i + 1) for i in range(9)]
+    assert embedder.dense(texts) == [[float(len(t)), float(ord(t[0]))] for t in texts]
+    assert seen["max_in_flight"] == 3
+
+    serial, serial_seen = _streaming_vllm_embedder(lambda inputs: 200)
+    assert serial.dense(texts) == [[float(len(t)), float(ord(t[0]))] for t in texts]
+    assert serial_seen["started"] == [[t] for t in texts]
+    assert serial_seen["max_in_flight"] == 1
+
+
+def test_a_failed_parallel_request_starts_no_further_group_and_raises_the_first_in_input_order(caplog):
+    """Three groups in flight all fail, each with its own status, finishing second, first and last
+    in input order: the first group's error is raised, neither the first nor the last to finish.
+    No fourth group starts, and every failure warns with its shape."""
+    import logging
+    import threading
+
+    import httpx2
+    import pytest
+
+    caplog.set_level(logging.INFO, logger="embed")
+    second_failed, first_failed = threading.Event(), threading.Event()
+
+    class FirstFailureLogged(logging.Handler):
+        def emit(self, record):
+            if '"chars": 1,' in record.getMessage():
+                first_failed.set()
+
+    def post(inputs):
+        if inputs == ["a"]:
+            assert second_failed.wait(5)
+            return 502
+        if inputs == ["bb"]:
+            second_failed.set()
+            return 504
+        if inputs == ["ccc"]:
+            assert first_failed.wait(5)
+            return 500
+        return 200
+
+    handler = FirstFailureLogged()
+    logging.getLogger("embed").addHandler(handler)
+    try:
+        embedder, seen = _streaming_vllm_embedder(post, embed_request_streams=3)
+        with pytest.raises(httpx2.HTTPStatusError) as caught:
+            embedder.dense(["a", "bb", "ccc", "dddd"])
+    finally:
+        logging.getLogger("embed").removeHandler(handler)
+    assert caught.value.response.status_code == 502
+    assert sorted(seen["started"]) == [["a"], ["bb"], ["ccc"]]
+    warnings = _log_events(caplog, logging.WARNING)
+    assert sorted((w["status"], w["chars"]) for w in warnings) == [(500, 3), (502, 1), (504, 2)]
+    assert _log_events(caplog, logging.INFO) == []
+

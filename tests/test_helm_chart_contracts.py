@@ -2463,6 +2463,29 @@ def test_mode_deadline_ceiling_stays_within_the_chart_route_timeout():
     assert "TOOL_RESEARCH_DEADLINE_S" not in pod
 
 
+def _mode_deadline(seconds: float, route: int, paced: bool) -> dict:
+    return {"route": {"timeoutSeconds": route}, "tunables": {"agent": {"TOOL_RESEARCH_DEADLINE_S": seconds}},
+            "toolResearch": {"splunk": {"pacedCheck": paced}}}
+
+
+def test_the_paced_check_lifts_the_mode_deadline_to_the_route_timeout():
+    """ADR-0017 D6 as decided 2026-12-10: with toolResearch.splunk.pacedCheck the mode's own
+    deadline may pass 299 s up to the second below route.timeoutSeconds, and the agent gets the
+    paced-check record beside it; without it the schema's 299 s maximum stands."""
+    pod = env_map(run_new_template(_mode_deadline(599.5, 600, True))["Deployment", "rag-agent"])
+    assert (pod["TOOL_RESEARCH_DEADLINE_S"]["value"], pod["TOOL_RESEARCH_SPLUNK_PACED_CHECK"]["value"]) == (
+        "599.5", "true")
+    unpaced = _helm_template_with_values(merge_values(base_values(), _mode_deadline(300, 600, False)))
+    assert unpaced.returncode != 0
+    assert ("tunables.agent.TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without "
+            "toolResearch.splunk.pacedCheck=true") in unpaced.stderr
+    assert "allOf" not in unpaced.stderr
+    at_route = _helm_template_with_values(merge_values(base_values(), _mode_deadline(600, 600, True)))
+    assert at_route.returncode != 0
+    assert ("the operation deadline (tunables.agent.TOOL_RESEARCH_DEADLINE_S, else requestDeadlineSeconds) must "
+            "be below route.timeoutSeconds while toolResearch.splunk.pacedCheck=true") in at_route.stderr
+
+
 def test_chart_ships_admission_4_4_30_and_reaches_settings(monkeypatch):
     """The default render carries 4/4/30 into Settings; the library defaults stay 0 (off)."""
     from mainframe_rag.config import Settings
@@ -4876,8 +4899,9 @@ SPLUNK_TOOL_D6 = (
     "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
     "before the paced check and an approved operation deadline (D10 step 5). It needs "
     "toolResearch.splunk.pacedCheck=true (TOOL_RESEARCH_SPLUNK_PACED_CHECK, the operator's record that the paced "
-    "check passed) and an operation deadline above the 300 s route timeout; remove splunk_search from "
-    "TOOL_RESEARCH_TOOLS")
+    "check passed) and an operation deadline above 300 s and below route.timeoutSeconds: set "
+    "route.timeoutSeconds (ROUTE_TIMEOUT_S) to 302 or more and tunables.agent.TOOL_RESEARCH_DEADLINE_S above 300 "
+    "and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
 SPLUNK_TOOL_GATEWAY_OFF = (
     "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true: the tool reads through the "
     "Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Deploy the gateway (SPLUNK_GATEWAY_ENABLED=true "
@@ -4918,9 +4942,10 @@ def _splunk_tool_values(mode: str = "bearer", splunk_tool: dict | None = None, t
         "auditKey": {"secretName": "rag-tools-audit"},
         "splunk": {"secretName": "rag-tools-splunk", "smf": {"smf30": dict(SPLUNK_SMF30)}, "pacedCheck": True}
         if splunk_tool is None else {"pacedCheck": True, **splunk_tool}}
-    # ADR-0017 D6: an operation deadline above the 300 s route timeout, which the chart takes
-    # and no operator key can set yet (the deploy mapper refuses it).
+    # ADR-0017 D6: an operation deadline above 300 s and, with the paced-check record, below the
+    # route timeout.
     values["requestDeadlineSeconds"] = 301
+    values.setdefault("route", {})["timeoutSeconds"] = 600
     return values
 
 
@@ -4941,8 +4966,10 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     agent, agent_off = env_map(on["Deployment", "rag-agent"]), env_map(off["Deployment", "rag-agent"])
     assert {n: e for n, e in agent.items() if n not in agent_off} == {
         "TOOL_RESEARCH_SPLUNK_URL": {"name": "TOOL_RESEARCH_SPLUNK_URL", "value": "http://rag-splunk-gateway:8080"},
-        "TOOL_RESEARCH_SPLUNK_SECRET": {"name": "TOOL_RESEARCH_SPLUNK_SECRET", "valueFrom": SPLUNK_AGENT_REF},
-        "TOOL_RESEARCH_SPLUNK_PACED_CHECK": {"name": "TOOL_RESEARCH_SPLUNK_PACED_CHECK", "value": "true"}}
+        "TOOL_RESEARCH_SPLUNK_SECRET": {"name": "TOOL_RESEARCH_SPLUNK_SECRET", "valueFrom": SPLUNK_AGENT_REF}}
+    # The paced-check record renders with any tool list: it also lifts the mode deadline's bound.
+    assert agent["TOOL_RESEARCH_SPLUNK_PACED_CHECK"] == agent_off["TOOL_RESEARCH_SPLUNK_PACED_CHECK"] == {
+        "name": "TOOL_RESEARCH_SPLUNK_PACED_CHECK", "value": "true"}
     assert agent["TOOL_RESEARCH_TOOLS"]["value"] == "manuals_search,splunk_search"
     gw, gw_off = on["Deployment", "rag-splunk-gateway"], off["Deployment", "rag-splunk-gateway"]
     env, env_off = env_map(gw, "gateway"), env_map(gw_off, "gateway")
@@ -4991,12 +5018,13 @@ def test_splunk_search_admits_no_monitoring_namespace_and_keeps_metrics(owui_cha
 
 def test_splunk_search_not_listed_renders_its_values_nowhere(owui_chart):
     """The agent's gateway Secret and the SMF site names, set while splunk_search is not listed
-    (with the mode on or off), render the same bytes as no such values."""
+    (with the mode on or off), render the same bytes as no such values (the paced-check record,
+    which also lifts the mode deadline's bound, renders whenever it is set)."""
     for tools, enabled in ((("manuals_search",), True), ((), False)):
         values = _splunk_tool_values(tools=tools)
         values["toolResearch"]["enabled"] = enabled
         named = _splunk_render(owui_chart, values)
-        del values["toolResearch"]["splunk"]
+        values["toolResearch"]["splunk"] = {"pacedCheck": True}
         bare = _splunk_render(owui_chart, values)
         assert named.returncode == bare.returncode == 0, named.stderr + bare.stderr
         assert named.stdout == bare.stdout

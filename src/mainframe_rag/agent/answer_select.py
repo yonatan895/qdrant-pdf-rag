@@ -66,13 +66,17 @@ class SelectOutcome:
         return attributes
 
 
-def bypass_reason(query: str, anchor: str | None = None) -> SelectReason | None:
+def bypass_reason(
+    query: str, anchor: str | None = None, *, settings: Settings | None = None
+) -> SelectReason | None:
     """Why a turn is packed in retrieval order with no model call, from the searched text alone:
     its own query names an identifier, or a searched text screens as a trap. An antecedent
     naming an identifier is pinned (`pins_anchor`), not bypassed."""
     if names_identifier(query):
         return "identifier"
-    if any(screen_query(text) == "trap" for text in (query, anchor) if text is not None):
+    if any(
+        screen_query(text, settings=settings) == "trap" for text in (query, anchor) if text is not None
+    ):
         return "trap"
     return None
 

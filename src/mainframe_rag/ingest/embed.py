@@ -13,6 +13,7 @@ import logging
 import math
 import re
 import time
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
 import httpx2
 
@@ -150,44 +151,88 @@ class VllmEmbedder:
         )
         # Counts and timings only, never text; "slow" is over half the client timeout.
         slow_s = self._settings.embed_timeout_s / 2
+        streams = min(self._settings.embed_request_streams, len(groups))
+        url = f"{base_url.rstrip('/')}/embeddings"
         started = time.monotonic()
-        slowest = 0.0
-        vectors: list[list[float]] = []
-        for group in groups:
-            shape = {"inputs": len(group), "chars": sum(map(len, group))}
-            sent = time.monotonic()
-            try:
-                resp = self._http().post(
-                    f"{base_url.rstrip('/')}/embeddings",
-                    json={"model": model, "input": group},
-                    headers=bearer_auth_headers(self._settings.embed_api_key),
-                )
-                resp.raise_for_status()
-            except Exception as exc:
-                response = getattr(exc, "response", None)
-                log.warning(json.dumps({
-                    "action": "embed_request", "result": "error", "error_type": error_type(exc),
-                    "status": getattr(response, "status_code", None), **shape,
-                    "elapsed_ms": round((time.monotonic() - sent) * 1000),
-                }))
-                raise
-            elapsed = time.monotonic() - sent
-            slowest = max(slowest, elapsed)
-            if elapsed > slow_s:
-                log.warning(json.dumps({
-                    "action": "embed_request", "result": "slow", **shape,
-                    "elapsed_ms": round(elapsed * 1000),
-                }))
-            data = resp.json()["data"]
-            ordered = sorted(data, key=lambda d: d["index"])
-            vectors.extend(d["embedding"] for d in ordered)
+        if streams == 1:
+            results = [self._post_group(url, model, group, slow_s) for group in groups]
+        else:
+            results = self._post_groups_in_parallel(url, model, groups, slow_s, streams)
+        vectors = [vector for group_vectors, _elapsed in results for vector in group_vectors]
         if len(groups) > 1:
-            log.info(json.dumps({
+            summary = {
                 "action": "embed_requests", "requests": len(groups), "inputs": len(texts),
-                "chars": sum(map(len, texts)), "max_request_ms": round(slowest * 1000),
+                "chars": sum(map(len, texts)),
+                "max_request_ms": round(max(elapsed for _vectors, elapsed in results) * 1000),
                 "elapsed_ms": round((time.monotonic() - started) * 1000),
-            }))
+            }
+            if streams > 1:
+                summary["streams"] = streams
+            log.info(json.dumps(summary))
         return vectors
+
+    def _post_group(
+        self, url: str, model: str, group: list[str], slow_s: float
+    ) -> tuple[list[list[float]], float]:
+        """One POST: its vectors in input order and its own elapsed seconds. A failure logs
+        the request's shape and re-raises; nothing retries a POST."""
+        shape = {"inputs": len(group), "chars": sum(map(len, group))}
+        sent = time.monotonic()
+        try:
+            resp = self._http().post(
+                url,
+                json={"model": model, "input": group},
+                headers=bearer_auth_headers(self._settings.embed_api_key),
+            )
+            resp.raise_for_status()
+        except Exception as exc:
+            response = getattr(exc, "response", None)
+            log.warning(json.dumps({
+                "action": "embed_request", "result": "error", "error_type": error_type(exc),
+                "status": getattr(response, "status_code", None), **shape,
+                "elapsed_ms": round((time.monotonic() - sent) * 1000),
+            }))
+            raise
+        elapsed = time.monotonic() - sent
+        if elapsed > slow_s:
+            log.warning(json.dumps({
+                "action": "embed_request", "result": "slow", **shape,
+                "elapsed_ms": round(elapsed * 1000),
+            }))
+        data = resp.json()["data"]
+        ordered = sorted(data, key=lambda d: d["index"])
+        return [d["embedding"] for d in ordered], elapsed
+
+    def _post_groups_in_parallel(
+        self, url: str, model: str, groups: list[list[str]], slow_s: float, streams: int
+    ) -> list[tuple[list[list[float]], float]]:
+        """Every group's result, indexed as the groups, with at most `streams` POSTs in
+        flight. A group starts only while no failure is known; after one, the groups in
+        flight end and the first failed group in input order raises its own error."""
+        self._http()  # One shared client, created before any thread can race to create it.
+        results: dict[int, tuple[list[list[float]], float]] = {}
+        failures: dict[int, BaseException] = {}
+        next_group = 0
+        with ThreadPoolExecutor(max_workers=streams, thread_name_prefix="embed") as pool:
+            in_flight: dict[Future[tuple[list[list[float]], float]], int] = {}
+            while True:
+                while not failures and next_group < len(groups) and len(in_flight) < streams:
+                    future = pool.submit(self._post_group, url, model, groups[next_group], slow_s)
+                    in_flight[future] = next_group
+                    next_group += 1
+                if not in_flight:
+                    break
+                done, _pending = wait(in_flight, return_when=FIRST_COMPLETED)
+                for future in done:
+                    index = in_flight.pop(future)
+                    failure = future.exception()  # raised below, once the others end
+                    if failure is None:
+                        results[index] = future.result()
+                    else:
+                        failures[index] = failure
+        if failures:
+            raise failures[min(failures)]
+        return [results[index] for index in range(len(groups))]
 
     def dense_query(self, queries: list[str]) -> list[list[float]]:
         if not queries:

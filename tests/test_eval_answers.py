@@ -1909,6 +1909,347 @@ def test_repeats_outside_the_declared_range_are_refused(value):
     assert refused.value.code == 2
 
 
+# ------------------------------------------------------ rows in flight
+
+
+# Fields that describe the run rather than the rows: wall-clock timings, which load changes,
+# the declared concurrency, and the stand-in's loopback port.
+_RUN_TIMING_KEYS = frozenset({"elapsed_ms", "client_first_token_ms", "decode_tps",
+                              "hardware_dependent", "timestamp", "concurrency", "agent_url"})
+
+
+def _without_run_timing(value):
+    if isinstance(value, dict):
+        return {key: _without_run_timing(item) for key, item in value.items()
+                if key not in _RUN_TIMING_KEYS
+                and not key.startswith("measurement.hardware_dependent.")}
+    if isinstance(value, list):
+        return [_without_run_timing(item) for item in value]
+    return value
+
+
+class _HeldAgent:
+    """A loopback stand-in agent: streamed answers by question, the first question held until
+    `hold` answer requests are in flight, later rows answered sooner than earlier ones (out of
+    order); records the answer requests in flight."""
+
+    def __init__(self, rows: dict[str, tuple[float, object]]):
+        import threading
+
+        self.rows = rows
+        self.lock = threading.Lock()
+        self.arrived = threading.Condition(self.lock)
+        self.in_flight: list[str] = []
+        self.peak = 0
+        self.overlap_same_question = False
+        self.hold = 1
+
+    def answer(self, query: str) -> object:
+        import time
+
+        with self.lock:
+            self.overlap_same_question |= query in self.in_flight
+            self.in_flight.append(query)
+            self.peak = max(self.peak, len(self.in_flight))
+            self.arrived.notify_all()
+            if query == next(iter(self.rows)):
+                self.arrived.wait_for(lambda: len(self.in_flight) >= self.hold, timeout=10)
+        delay, reply = self.rows[query]
+        time.sleep(delay)
+        with self.lock:
+            self.in_flight.remove(query)
+        return reply
+
+
+def _serve(agent: _HeldAgent):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, status, data, content_type):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self.send(200, json.dumps(_HEALTH).encode(), "application/json")
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/v1/search":
+                self.send(200, b'{"hits": []}', "application/json")
+                return
+            reply = agent.answer(body["query"])
+            if isinstance(reply, int):
+                self.send(reply, b'{"code": "overloaded", "message": "x"}', "application/json")
+            else:
+                self.send(200, reply, "text/event-stream")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    return server, worker
+
+
+def _held_rows() -> tuple[list[dict], dict[str, tuple[float, object]]]:
+    """Five rows with their own answers, counts and verdicts (pass, fail, error, pass, pass);
+    the later a row, the sooner it is answered."""
+    entries = [
+        _entry(id="ROW-1", query="first question", gold_must_contain=["Alpha"]),
+        _entry(id="ROW-2", query="second question", gold_must_contain=["Missing"]),
+        _entry(id="ROW-3", query="third question"),
+        _entry(id="ROW-4", query="fourth question", gold_must_contain=["Delta"]),
+        _entry(id="ROW-5", query="fifth question", gold_must_contain=["Epsilon"]),
+    ]
+    finals = {
+        "first question": ("Alpha grounded answer.", 101),
+        "second question": ("Beta grounded answer.", 102),
+        "fourth question": ("Delta grounded answer.", 104),
+        "fifth question": ("Epsilon grounded answer.", 105),
+    }
+    rows: dict[str, tuple[float, object]] = {}
+    for position, entry in enumerate(entries):
+        delay = 0.03 * (len(entries) - position)
+        if entry["query"] not in finals:
+            rows[entry["query"]] = (delay, 503)
+            continue
+        answer, completion = finals[entry["query"]]
+        rows[entry["query"]] = (delay, _sse(("final", _final_frame(
+            request_id=entry["id"], answer=answer,
+            usage={"prompt_tokens": 10 * completion, "completion_tokens": completion,
+                   "reasoning_tokens": 1, "total_tokens": 11 * completion + 1}))))
+    return entries, rows
+
+
+def _held_run(tmp_path, monkeypatch, capsys, concurrency: int):
+    from mainframe_rag import manifest
+    from mainframe_rag.eval import answers
+
+    entries, rows = _held_rows()
+    agent = _HeldAgent(rows)
+    agent.hold = min(concurrency, len(entries))
+    out = tmp_path / f"n{concurrency}"
+    out.mkdir()
+    monkeypatch.chdir(out)
+    monkeypatch.setattr(answers, "load_settings", lambda: pytest.fail("remote eval touched local Settings"))
+    monkeypatch.setattr(manifest, "get_git_sha", lambda *_: "e" * 40)
+    golden = tmp_path / "original.jsonl"
+    golden.write_text("".join(json.dumps(e) + "\n" for e in entries))
+    server, worker = _serve(agent)
+    capsys.readouterr()
+    try:
+        status = answers.main([
+            "--agent-url", f"http://127.0.0.1:{server.server_port}", "--golden", str(golden),
+            "--all", "--stream", "--repeats", "2", "--concurrency", str(concurrency),
+            "--out", str(out / "report.json"), "--export", str(out / "export.json"),
+        ])
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=2)
+    progress = [line for line in capsys.readouterr().err.splitlines() if line.startswith(("[", " "))]
+    report = json.loads((out / "report.json").read_text())
+    export = json.loads((out / "export.json").read_text())
+    manifest_line = json.loads((out / "evals/runs/eval_answers_runs.jsonl").read_text())
+    return status, report, export, manifest_line, progress, agent
+
+
+def test_rows_in_flight_write_what_a_one_at_a_time_run_writes(tmp_path, monkeypatch, capsys):
+    """Over a real socket, rows answered out of order: report, export, manifest and progress lines
+    are those of a one-at-a-time run apart from timings; each row keeps its own counts."""
+    one = _held_run(tmp_path, monkeypatch, capsys, 1)
+    many = _held_run(tmp_path, monkeypatch, capsys, 3)
+    status, report, export, manifest_line, progress, agent = many
+    assert (one[5].peak, agent.peak) == (1, 3)
+    assert not agent.overlap_same_question  # repeats of a row never overlap
+    assert status == one[0] == 1  # one error row in each pass
+    # The sample line, ten rows, and a FAIL line for each fail and error row of both passes.
+    assert progress == one[4] and len(progress) == 1 + 10 + 4
+    for left, right in zip(one[1:4], (report, export, manifest_line), strict=True):
+        assert _without_run_timing(right) == _without_run_timing(left)
+    assert report["params"]["concurrency"] == 3 and "concurrency" not in one[1]["params"]
+    rows = report["results"]
+    assert [(r["id"], r["repeat"], r["verdict"]) for r in rows] == [
+        (f"ROW-{n}", repeat, verdict) for repeat in (1, 2)
+        for n, verdict in zip(range(1, 6), ("pass", "fail", "error", "pass", "pass"), strict=True)]
+    assert [r.get("completion_tokens") for r in rows[:5]] == [101, 102, None, 104, 105]
+    assert [r.get("prompt_tokens") for r in rows[5:]] == [1010, 1020, None, 1040, 1050]
+    assert rows[2]["failures"] == ["HTTP 503 (overloaded)"]
+
+
+def test_an_interrupted_concurrent_run_writes_nothing_and_does_not_wait(http_answer_eval, tmp_path):
+    """An interrupt while rows are in flight surfaces at its row's place: no report, export or
+    summary, and no wait for a row still being answered."""
+    import threading
+    import time
+
+    import httpx2
+
+    released, third_asked = threading.Event(), threading.Event()
+
+    def respond(request):
+        if request.url.path == "/healthz":
+            return httpx2.Response(200, json=_HEALTH)
+        if request.url.path == "/v1/search":
+            return httpx2.Response(200, json={"hits": []})
+        query = json.loads(request.content)["query"]
+        if query == "second":
+            third_asked.wait(timeout=10)
+            raise KeyboardInterrupt
+        if query == "third":
+            third_asked.set()
+            released.wait(timeout=30)
+        return httpx2.Response(200, json=_answer_payload())
+
+    entries = [_entry(id=f"ROW-{n}", query=q) for n, q in enumerate(("first", "second", "third"))]
+    started = time.monotonic()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            http_answer_eval(respond, entries, extra=(
+                "--concurrency", "3", "--export", str(tmp_path / "export.json"),
+                "--summary", str(tmp_path / "summary.md")))
+        assert third_asked.is_set() and time.monotonic() - started < 10
+    finally:
+        released.set()
+    for name in ("report.json", "export.json", "summary.md", "evals/runs/eval_answers_runs.jsonl"):
+        assert not (tmp_path / name).exists()
+
+
+def test_rows_in_flight_need_an_http_agent(monkeypatch, capsys):
+    """The in-process client joins its answer log lines through one shared handler: refused
+    before any read or request."""
+    from mainframe_rag.eval import answers
+
+    monkeypatch.setattr(answers, "load_settings", lambda: pytest.fail("refusal read Settings"))
+    with pytest.raises(SystemExit) as refused:
+        answers.main(["--concurrency", "2"])
+    assert refused.value.code == 2
+    assert "--concurrency above 1 needs --agent-url" in capsys.readouterr().err
+
+
+def test_repeats_passes_never_overlap_in_flight(http_answer_eval):
+    """Each pass ends before the next starts: rows of one pass are in flight together, the same
+    row's two passes never are."""
+    import threading
+    import time
+
+    import httpx2
+
+    lock = threading.Lock()
+    in_flight: list[str] = []
+    peak = [0]
+    overlap = [False]
+
+    def respond(request):
+        if request.url.path == "/healthz":
+            return httpx2.Response(200, json=_HEALTH)
+        if request.url.path == "/v1/search":
+            return httpx2.Response(200, json={"hits": []})
+        query = json.loads(request.content)["query"]
+        with lock:
+            overlap[0] |= query in in_flight
+            in_flight.append(query)
+            peak[0] = max(peak[0], len(in_flight))
+        time.sleep(0.1)
+        with lock:
+            in_flight.remove(query)
+        return httpx2.Response(200, json=_answer_payload())
+
+    entries = [_entry(id="ROW-1", query="first"), _entry(id="ROW-2", query="second")]
+    status, report, _, _ = http_answer_eval(respond, entries,
+                                            extra=("--concurrency", "4", "--repeats", "2"))
+    assert status == 0
+    assert (peak[0], overlap[0]) == (2, False)
+    assert [(r["id"], r["repeat"]) for r in report["results"]] == [
+        ("ROW-1", 1), ("ROW-2", 1), ("ROW-1", 2), ("ROW-2", 2)]
+
+
+def test_an_interrupted_process_exits_without_waiting_for_rows_in_flight(tmp_path):
+    """Ctrl-C on the real CLI process while the agent holds every row: the process exits
+    promptly and writes nothing; the held requests are abandoned."""
+    import os
+    import signal
+    import subprocess
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+
+    from mainframe_rag.eval import answers
+
+    arrived = threading.Semaphore(0)
+    released = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, body):
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self.reply(_HEALTH)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/v1/search":
+                self.reply({"hits": []})
+                return
+            arrived.release()
+            released.wait(timeout=30)
+            self.reply(_answer_payload())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    golden = tmp_path / "original.jsonl"
+    golden.write_text("".join(json.dumps(_entry(id=f"ROW-{n}", query=f"question {n}")) + "\n"
+                              for n in range(3)))
+    src = str(Path(answers.__file__).resolve().parents[2])
+    env = {**os.environ, "PYTHONPATH": src, "ORT_DISABLE_TELEMETRY": "1"}
+    process = subprocess.Popen(
+        [sys.executable, "-m", "mainframe_rag.eval.answers", "--agent-url",
+         f"http://127.0.0.1:{server.server_port}", "--golden", str(golden), "--all",
+         "--concurrency", "2", "--out", str(tmp_path / "report.json")],
+        cwd=tmp_path, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL)
+    try:
+        assert arrived.acquire(timeout=20) and arrived.acquire(timeout=20)  # two rows held
+        process.send_signal(signal.SIGINT)
+        returncode = process.wait(timeout=5)
+    finally:
+        released.set()
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=2)
+    assert returncode != 0
+    assert not (tmp_path / "report.json").exists()
+    assert not (tmp_path / "evals/runs/eval_answers_runs.jsonl").exists()
+
+
+@pytest.mark.parametrize("value", ["0", "17", "two"])
+def test_rows_in_flight_outside_the_declared_range_are_refused(value):
+    from mainframe_rag.eval import answers
+
+    with pytest.raises(SystemExit) as refused:
+        answers.main(["--agent-url", "http://deployed-agent:8087", "--concurrency", value])
+    assert refused.value.code == 2
+
+
 # -------------------------------------------- neighbour expansion join
 
 

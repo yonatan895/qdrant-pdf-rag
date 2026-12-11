@@ -314,7 +314,7 @@ def check_config(
         if tunable is not None:
             # A site tunable has one parsing rule and one message, its own.
             try:
-                tunable.parse(raw)
+                tunable.parse(raw, values)
             except ValueError as exc:
                 _add_unique(errors, str(exc))
             continue

@@ -26,6 +26,7 @@ from mainframe_rag.eval.answers import (
     why_mode,
 )
 from mainframe_rag.eval.judging import (
+    INLINE_CITE_RE,
     JUDGE_LABELS,
     RELEVANCE_LABELS,
     JudgeError,
@@ -40,9 +41,6 @@ from mainframe_rag.eval.judging import (
     precision_recall,
     relevance_messages,
 )
-
-# Citation-index shape [n] / [n, m] (agent/answer.py rule); parentheses are manual noise.
-_INLINE_CITE_RE = re.compile(r"\[\s*\d+(?:\s*,\s*\d+)*\s*\]")
 
 
 class _AlertCapture(logging.Handler):
@@ -368,7 +366,7 @@ def apply_l2_measurements(
         and row.get("expected_behavior") == "answer"
         and (row.get("citations") or [])
         and not row.get("script")
-        and not _INLINE_CITE_RE.sub("", row.get("answer") or "").strip()
+        and not INLINE_CITE_RE.sub("", row.get("answer") or "").strip()
     ):
         row.setdefault("failures", []).append(
             "answer body has no substantive prose outside citations: "
