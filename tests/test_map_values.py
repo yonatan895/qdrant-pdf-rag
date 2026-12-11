@@ -45,6 +45,7 @@ ZOS_KEYS = (
     "ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_JES_OWNER_PREFIXES", "ZOS_FTP_HOST", "ZOS_FTP_PORT", "ZOS_FTP_HOST_IP", "ZOS_FTP_PASSIVE_PORTS",
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
+    "ZOS_BRIDGE_NODES",
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -3106,6 +3107,9 @@ _ZOS_LIBRARY_SHAPE = ("ZOS_READ_LIBRARY_ALLOWLIST must hold exact library names,
                       "wildcard, quote, relative generation or blank inside a name); names are not shown")
 ZOS_CANONICAL_ALLOWLIST = ["SYS1.PARMLIB(IEASYS00)", "TEAM.A$B.JCL(#RUN@1)", "TEAM.NOTES", "X.$(MCP)"]
 _ZOS_GUARD_C = "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c))"
+_ZOS_NODES_SHAPE = ("ZOS_BRIDGE_NODES must hold node names, comma-separated, each the node's kubernetes.io/hostname "
+                    "label value (1 to 63 letters, digits, '-', '_' or '.', beginning and ending with a letter or "
+                    "digit); names are not shown")
 _ZOS_ROLES = ("ZOS_READ_ENABLED=true refused: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
               "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b)); "
               "role names are not shown")
@@ -3245,6 +3249,8 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_DATASET_ALLOWLIST": "ZQ1.GDG(-1)"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
     ({"ZOS_READ_DATASET_ALLOWLIST": "'ZQ1.PARMLIB'"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
     ({"ZOS_READ_LIBRARY_ALLOWLIST": "ZQ1.PARMLIB(IEASYS00)"}, _ZOS_LIBRARY_SHAPE),
+    ({"ZOS_BRIDGE_NODES": "worker-a,zq_node!"}, _ZOS_NODES_SHAPE),
+    ({"ZOS_BRIDGE_NODES": "zq" + "a" * 62}, _ZOS_NODES_SHAPE),
     # Both lists empty: the message is the one the exact list always had.
     ({"ZOS_READ_DATASET_ALLOWLIST": None, "ZOS_READ_LIBRARY_ALLOWLIST": None},
      ("ZOS_READ_ENABLED=true but required inputs are missing: ZOS_READ_DATASET_ALLOWLIST. Set them, or keep "
@@ -3320,6 +3326,19 @@ def test_zos_reads_shapes_are_checked_while_off(monkeypatch, mapper_env, tmp_pat
     r, out = mapper_env()
     assert r.returncode != 0 and not out.exists()
     assert _ZOS_LIBRARY_SHAPE in r.stderr
+    _zos_env(monkeypatch, tmp_path, ZOS_READ_ENABLED="false", ZOS_BRIDGE_NODES="-zq-node")
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert _ZOS_NODES_SHAPE in r.stderr
+
+
+def test_zos_bridge_nodes_reach_the_values_only_when_set(monkeypatch, mapper_env, tmp_path):
+    """Unset (or blank) writes no nodeNames, so an existing deployment's values are unchanged; set,
+    the names keep their case and order, blanks around a name are dropped and a repeat is kept once."""
+    _zos_env(monkeypatch, tmp_path, ZOS_BRIDGE_NODES="")
+    assert "nodeNames" not in mapped(mapper_env)["zosRead"]
+    _zos_env(monkeypatch, tmp_path, ZOS_BRIDGE_NODES=" worker-a , Worker-B.example,worker-a")
+    assert mapped(mapper_env)["zosRead"]["nodeNames"] == ["worker-a", "Worker-B.example"]
 
 
 def test_zos_reads_library_list_alone_or_beside_the_exact_list(monkeypatch, mapper_env, tmp_path):
@@ -3366,7 +3385,7 @@ def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, 
     the selection reaches the Secret references, agent wiring and egress rule."""
     from mainframe_rag.mcp.bridge import parse_dataset_allowlist, parse_enabled_tools
 
-    _zos_env(monkeypatch, tmp_path)
+    _zos_env(monkeypatch, tmp_path, ZOS_BRIDGE_NODES="worker-a,worker-b.example")
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     # A chart copy whose docs Pipe carries the audit-tag marker (ADR-0012 D3(d)).
@@ -3393,6 +3412,10 @@ def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, 
         "secretKeyRef": {"name": "zos-pipe", "key": "pipe-secret"}}
     egress = docs["NetworkPolicy", "rag-mcp-ftp"]["spec"]["egress"][1]
     assert egress["to"] == [{"ipBlock": {"cidr": "192.0.2.44/32"}}]
+    affinity = docs["Deployment", "rag-mcp-ftp"]["spec"]["template"]["spec"]["affinity"]["nodeAffinity"]
+    assert affinity["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"] == [
+        {"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In",
+                               "values": ["worker-a", "worker-b.example"]}]}]
 
 
 def test_zos_reads_sizing_defaults_mirror_the_chart_values():

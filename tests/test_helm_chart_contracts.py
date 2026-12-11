@@ -4160,7 +4160,11 @@ def test_zos_bridge_workload_contract(zos_chart):
         "MCP_FTP_USER": {"secretKeyRef": {"name": "zos-read", "key": "ftp-user"}},
         "MCP_FTP_PASSWORD": {"secretKeyRef": {"name": "zos-read", "key": "ftp-password"}},
         "MCP_BRIDGE_AUTH_TOKEN": {"secretKeyRef": {"name": "zos-bridge", "key": "bridge-token"}},
+        # The node address for the probes (downward API): the source address without an EgressIP.
+        "MCP_NODE_IP": {"fieldRef": {"fieldPath": "status.hostIP"}},
     }
+    # No node pin unless zosRead.nodeNames is set: the scheduler places the pod as before.
+    assert "affinity" not in pod and "nodeSelector" not in pod
     svc = docs["Service", "rag-mcp-ftp"]
     assert svc["spec"]["type"] == "ClusterIP" and svc["spec"]["selector"] == {"app": "rag-mcp-ftp"}
     assert svc["spec"]["ports"] == [{"name": "http", "port": 8081, "targetPort": "http", "protocol": "TCP"}]
@@ -4220,6 +4224,22 @@ def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
     assert "EMBED_MODE" not in env and "ALLOW_HASH_MODE" not in env
     dry = env_map(_zos(zos_chart, {"dryRun": True})["Deployment", "rag-agent"])
     assert dry["ZOWE_MCP_DRY_RUN"]["value"] == "true"
+
+
+def test_zos_bridge_node_pin_is_a_required_hostname_affinity_and_changes_nothing_else(zos_chart):
+    """zosRead.nodeNames (ZOS_BRIDGE_NODES) adds one required node affinity on
+    kubernetes.io/hostname to the bridge pod; every other object and field renders as unpinned.
+    A name that YAML would read as a number stays a string."""
+    nodes = ["worker-a", "worker-b.example", "10"]
+    unpinned = _zos(zos_chart)
+    pinned = _zos(zos_chart, {"nodeNames": nodes})
+    assert {key for key in pinned if pinned[key] != unpinned[key]} == {("Deployment", "rag-mcp-ftp")}
+    assert set(pinned) == set(unpinned)
+    dep = json.loads(json.dumps(pinned["Deployment", "rag-mcp-ftp"]))
+    affinity = dep["spec"]["template"]["spec"].pop("affinity")
+    assert dep == unpinned["Deployment", "rag-mcp-ftp"]
+    assert affinity == {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+        {"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": nodes}]}]}}}
 
 
 def test_zos_bridge_network_policy_admits_agent_pods_and_reaches_one_host(zos_chart):
@@ -4557,6 +4577,9 @@ def test_zos_reads_refuse_inputs_that_do_not_fit_the_render(zos_chart, zos, ftp,
     ("zosRead.bridgeToken.secretName", "Bad_Name"),
     ("zosRead.pipeSecret.secretName", "Bad_Name"),
     ("zosRead.auditKey.key", "bad key"),
+    ("zosRead.nodeNames", ["worker_a!"]),
+    ("zosRead.nodeNames", ["a" * 64]),
+    ("zosRead.nodeNames", "worker-a"),  # not a list
 ])
 def test_zos_reads_schema_refuses_invalid_values(zos_chart, path, bad):
     values = set_path(_zos_values(), path, bad)

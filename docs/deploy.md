@@ -4319,12 +4319,17 @@ repeats the refusals for a direct `helm` render in
   `/healthz` probes and is hardened like the agent (`restricted-v2`, read-only
   root, no service-account token, `/tmp` emptyDir). Replicas are fixed at 1
   with `Recreate`, because the logon-failure breaker (D9) is per process and
-  the RACF ID is bound to one egress address. Environment: `MCP_FTP_HOST`,
+  the site's security product permits the ID from the bridge's source address
+  ([below](#zos-source-address)). Environment: `MCP_FTP_HOST`,
   `MCP_FTP_PORT`, `MCP_FTP_TRANSPORT_MODE`, `MCP_FTP_PLAIN_ACCEPTED` (plain
   only) or `MCP_FTP_CA_FILE` (ftps only), `MCP_FTP_ENCODING`,
   `MCP_DATASET_ALLOWLIST`, `MCP_LIBRARY_ALLOWLIST` (only when
-  `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS` and the optional JES prefix
-  lists. The credentials are Secret references only: `MCP_FTP_USER` and
+  `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS`, the optional JES prefix
+  lists and `MCP_NODE_IP` (the node's address, from the downward API's
+  `status.hostIP`, which the probes print). With `ZOS_BRIDGE_NODES` set
+  (`zosRead.nodeNames`) the pod also gets a required node affinity on
+  `kubernetes.io/hostname` for exactly those names; empty (the default), no
+  affinity renders and the scheduler places the pod as before. The credentials are Secret references only: `MCP_FTP_USER` and
   `MCP_FTP_PASSWORD` (keys `ftp-user` and `ftp-password`, the dedicated
   READ-only ID, Secret `ZOS_READ_SECRET`) and `MCP_BRIDGE_AUTH_TOKEN` (key
   `bridge-token` of its own Secret, `ZOS_BRIDGE_TOKEN_SECRET`). The chart
@@ -4368,8 +4373,36 @@ repeats the refusals for a direct `helm` render in
   never references the Secret that holds the z/OS ID.
 - The chart does **not** render the `EgressIP` (`k8s.ovn.org/v1`, cluster
   scoped). Cluster-admin creates exactly one, with its `podSelector` scoped to
-  `app: rag-mcp-ftp`, and the site binds the RACF ID to its terminal alias
-  (D4, D8(b)). The label is part of that site contract.
+  `app: rag-mcp-ftp`, and the site binds the ID to that address in its
+  security product (D4, D8(b); RACF example: a terminal alias). The label is
+  part of that site contract.
+
+<a id="zos-source-address"></a>
+**The source address the z/OS side sees: two topologies.** The site's security
+product (RACF, ACF2 or Top Secret) permits the read-only ID's logon from the
+bridge's source address, and the site firewall admits that address to the LPAR.
+Topology A is ADR-0012 D4 as accepted. Topology B is
+[ADR-0012's amendment (proposed 2026-12-11)](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-11-worker-node-addresses-as-a-second-source-address-topology):
+it is not in effect until the maintainer accepts it.
+
+| | A: dedicated egress address (recommended) | B: worker-node addresses |
+|---|---|---|
+| Source address | The one `EgressIP` scoped to `app: rag-mcp-ftp` | The address of the node the pod runs on (OVN-Kubernetes translates pod traffic to it); on a node with several interfaces, the address of the interface that routes to the LPAR |
+| Platform prerequisite | Cluster-admin creates the `EgressIP` | None |
+| What the site permits | That one address | The address of every worker the bridge may run on: every schedulable worker, or only the nodes in `ZOS_BRIDGE_NODES` |
+| Where a captured password can be used from | Only the bridge's one address | Any workload, in any namespace, on a permitted worker node |
+| Transport | Plain FTP sends the password and the read text in clear text in both topologies. Plain transport is its own recorded acceptance (`ZOS_FTP_PLAIN_ACCEPTED`, D5), independent of the topology; verified FTPS (`ZOS_FTP_TRANSPORT_MODE=ftps`, pinned, no fallback) protects both in transit | Same as A |
+| Who accepts it | The security owner (D4, D5) | The security owner, in writing, with the permitted addresses or pinned nodes, recorded at the site before the first live read |
+| Cost | A cluster-scoped object from the platform team | With `ZOS_BRIDGE_NODES` set and every named node drained, tainted or removed, the pod stays Pending and reads are unavailable until a named node returns or the key changes |
+
+Without `ZOS_BRIDGE_NODES` a permitted set narrower than every schedulable
+worker fails the first time the pod lands elsewhere. **Symptom of a node missing
+from the permitted set:** the z/OS side refuses the logon (FTP 530), the
+bridge's logon breaker (D9) opens for its cool-down (`MCP_FTP_LOGON_COOLDOWN_S`,
+900 s by default), and every read until then reports the logon failure
+instead of trying again. Compare the node address the probes print (step 4)
+with the permitted set, and fix the set or the pin before the cool-down ends;
+each further refused logon counts towards the ID's revocation threshold.
 
 **What the bridge may read (D2, as amended 2026-12-09).** Two lists, both empty
 by default; reads on need at least one.
@@ -4451,6 +4484,10 @@ addresses and paths are never shown):
   `validate.sh` and `deploy.sh` check that it has `pipe-secret` and that
   the value is at least 32 characters of `A-Z a-z 0-9 _ -` with no newline
   (`E_ZOS_PIPE_SECRET`); the value is never shown.
+- `ZOS_BRIDGE_NODES`: a name that is not a `kubernetes.io/hostname` label
+  value (1 to 63 letters, digits, `-`, `_` or `.`, beginning and ending with
+  a letter or digit); checked reads on or off, and the message never shows the
+  name.
 - A `ZOS_*` name in `airgap.env` or the environment that is not one of the
   keys in `airgap.env.example` (`E_ZOS_UNKNOWN_KEY`, validate and deploy):
   a misspelt `ZOS_READ_DRY_RUN` must not leave a planned dry run live.
@@ -4490,10 +4527,16 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    every sign-in and admin role holder is on the mainframe team and can read
    every allowlisted dataset with their own ID. Repeat it whenever the sign-in
    groups, the allowlists or the team change. JES tools stay out of
-   `ZOS_READ_ENABLED_TOOLS` until the site has recorded D4's JES guardrails. Cluster-admin creates the
-   `EgressIP` scoped to `app: rag-mcp-ftp`. The site registers its terminal
-   alias, binds the READ-only RACF ID to it, and opens the firewall to the LPAR
-   on TCP 21 and `PASSIVEPORTRANGE`.
+   `ZOS_READ_ENABLED_TOOLS` until the site has recorded D4's JES guardrails.
+   Record the [source-address topology](#zos-source-address). A: cluster-admin
+   creates the `EgressIP` scoped to `app: rag-mcp-ftp`, and the site binds
+   the READ-only ID to that address in its security product (RACF example:
+   registering a terminal alias and binding the ID to it). B (proposed, needs
+   the maintainer's acceptance of the amendment first): the security owner's
+   written acceptance names the permitted node addresses; set
+   `ZOS_BRIDGE_NODES` to pin the bridge to those nodes, or permit every
+   schedulable worker. Either way the site opens the firewall from the
+   permitted addresses to the LPAR on TCP 21 and `PASSIVEPORTRANGE`.
 2. Create the Secrets (never in `airgap.env` or git):
    `oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-literal=ftp-password=...`;
    the bridge bearer in its own Secret:
@@ -4515,6 +4558,13 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`).
    The site probe makes one logon per run. Record the receipt (ids, codes and
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
+   Before it connects, each probe prints the pod's node address to stderr, for
+   example `mcp bridge probe: node address 192.0.2.17: the source address the
+   z/OS side normally sees when the bridge has no dedicated egress address`
+   (nothing when `MCP_NODE_IP` is unset). Under topology B check it against
+   the permitted set before the site probe's one logon; under A the z/OS side
+   sees the `EgressIP` instead. Neither the `--probe` JSON line nor the
+   receipt carries it.
 5. With the dry run still on, ask one Docs question that names the member in
    Open WebUI (through the docs Pipe), and check that the agent logs a planned
    read (a `live_fetch` line with `degraded: dry_run` and an `audit_tag`). A

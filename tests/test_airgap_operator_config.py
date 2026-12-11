@@ -1079,6 +1079,7 @@ def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
         "ZOS_READ_JES_JOBNAME_PREFIXES",
         "ZOS_READ_JES_OWNER_PREFIXES",
         "ZOS_FTP_PASSIVE_PORTS",
+        "ZOS_BRIDGE_NODES",
         "TOOL_RESEARCH_TOOLS",
         # name=value strings in airgap.env, objects under toolResearch.splunk.smf (no default).
         "TOOL_RESEARCH_SPLUNK_SMF30",
