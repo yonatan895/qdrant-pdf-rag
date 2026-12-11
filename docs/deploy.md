@@ -710,6 +710,12 @@ Compatibility and lifecycle decisions:
   and `EMBED_REQUEST_MAX_INPUTS` (16) bound each dense embed request the Job
   sends: lower them when the gateway's backend timeout cuts embed
   requests (a 504), since more workers share the same embedder.
+  `EMBED_REQUEST_STREAMS` (1, 1..16, a [site tunable](#site-tunables) of the
+  Job) is how many dense embed requests each worker keeps in flight; the
+  endpoint then sees up to `INGEST_WORKERS` times that many. At 1 (the
+  default, and unset) each worker sends one at a time, as before. It changes
+  no vector, chunk identity or rules version, so it needs no re-embed; raise
+  it only as far as the embedding endpoint and the gateway take the load.
   `EMBED_TIMEOUT_S` (60, 10..600 s, up to three decimals) and
   `QDRANT_INGEST_TIMEOUT_S` (120, 30..600 s) set the Job's embed read timeout
   and Qdrant client timeout; the agent's embed timeout is not keyed.

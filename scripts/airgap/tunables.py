@@ -360,6 +360,11 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("HTTP_CONNECT_RETRIES", "int", 2, ("agent", "ingest"), "operational",
             "Connect-only retries of an outbound model call (the request was never sent).",
             minimum=0, maximum=5),
+    # The dense embed requests of one ingest worker (docs/ingest.md "Request bound").
+    Tunable("EMBED_REQUEST_STREAMS", "int", 1, _INGEST, "operational",
+            "Dense embed requests one ingest worker keeps in flight; the endpoint sees up to "
+            "INGEST_WORKERS times this many. Vectors, their order and the stored points are unchanged.",
+            minimum=1, maximum=16),
     # Text documents beside PDFs (docs/ingest.md section 1).
     Tunable("INGEST_TEXT_MD_ENABLED", "bool", True, _INGEST, "measured",
             "Ingest takes Markdown (.md) files beside PDFs. A file the walk stops taking is not "

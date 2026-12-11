@@ -834,3 +834,15 @@ showed "a z/OS observation" and now show the count. A turn whose calls brought
 no text adds nothing ([agent](agent.md#openwebui-docs-pipe)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-10 Several dense embed requests in flight per ingest worker, off by default
+
+A new site tunable of the ingest Job, `EMBED_REQUEST_STREAMS` (1..16,
+default 1), sets how many dense embed requests each ingest worker keeps in
+flight; the embedding endpoint then sees up to `INGEST_WORKERS` times that
+many ([ingest](ingest.md), [deploy](deploy.md#site-tunables)). Unset or 1
+sends one request at a time, as before. Vectors, their order, chunk identity
+and the rules version are unchanged, so it needs no re-embed. A failed request
+still fails the document, with no retry.
+
+Nothing is removed from the extension surface.
