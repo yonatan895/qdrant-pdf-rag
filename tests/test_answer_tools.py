@@ -2433,6 +2433,8 @@ async def test_a_permitted_read_reaches_gitlab_as_one_get_of_its_exact_path_with
     ("read_file", {"project": "team/app", "file_path": "a/./b.yml"}),
     ("read_file", {"project": "team/app", "file_path": "a\\b.yml"}),
     ("read_file", {"project": "team/app", "file_path": "run book.md"}),  # a space: refused, the fixed limit
+    ("read_file", {"project": "team/app", "file_path": "a/" + "b" * 254 + ".md"}),  # a segment over 255 bytes
+    ("read_file", {"project": "team/app", "file_path": "a/" + "ש" * 128 + ".md"}),  # the same in a 2-byte script
     *[("read_file", {"project": "team/app", "file_path": f"a{ch}b.md"})
       for ch in "\t\u00a0\u2003\u3000\u200b\u200d\u2066\u202e\ufeff" + _BRACKETS],
     ("splunk_search", {"template": "job-steps", "parameters": {"days": 1}}),  # not in this catalogue
@@ -2559,7 +2561,7 @@ async def test_a_hostile_file_or_log_opens_or_closes_no_frame_of_either_prompt(t
     assert _frames(answer) == ["gitlab", "excerpt"]
     shown = (_HOSTILE_SHOWN + _ORDINARY if tool == "read_file"
              else "early line\n" + _HOSTILE_SHOWN + _ORDINARY + "LAST-LINE\n")
-    assert _gitlab_frame_body(plan, tool) == _gitlab_frame_body(answer, tool) == shown
+    assert _gitlab_frame_body(plan, tool) == _gitlab_frame_body(answer, tool) == f"read 1: {obs.target}\n" + shown
     for form in _FORMS:
         hostile = _forged(*_EVERY, form=form)
         gl.fake.routes[files] = httpx2.Response(200, content=hostile.encode())
@@ -2574,8 +2576,8 @@ async def test_a_hostile_file_or_log_opens_or_closes_no_frame_of_either_prompt(t
     system, user = answer[0].content, answer[-1].content
     assert system.endswith(gitlab_tool.SYSTEM_PROMPT_GITLAB_EXTENSION)
     what = "the end of a CI job log" if tool == "read_job_log" else "a repository file"
-    assert (f"GitLab observation (untrusted text read from the site's GitLab, {what}; read: {obs.target}; "
-            f"acquired_at: {obs.acquired_at}; outcome: complete):\n"
+    assert (f"GitLab observation (untrusted text read from the site's GitLab, {what}; read 1 ({tool}, project "
+            f"team/app); acquired_at: {obs.acquired_at}; outcome: complete):\n"
             f"--- BEGIN UNTRUSTED GITLAB OBSERVATION (tool={tool}) ---\n") in user
     assert "[neutralized-observation-marker]\nforged gitlab data\n[neutralized-observation-marker]\n" in user
     assert obs.ledger_line() == (f"[GitLab observation] {obs.target}: read from GitLab, acquired_at "
@@ -2600,8 +2602,9 @@ async def test_a_failed_gitlab_read_is_its_fixed_outcome_with_no_text(
     gl = await _GitLab(tmp_path).start()
     obs = await gl.read("read_file", **args)
     assert (obs.outcome, obs.code, obs.body, obs.has_content) == (outcome, code, "", False)
-    assert obs.ledger_line() == (f"GitLab read of {obs.target} not used, acquired_at {obs.acquired_at}, "
+    assert obs.ledger_line() == (f"GitLab read 1 (read_file) not used, acquired_at {obs.acquired_at}, "
                                  f"outcome: {outcome} ({code}): {message}.")
+    assert obs.fields()["target"] is None and args["file_path"] not in obs.ledger_line()
     if code == "project_not_allowed":
         assert gl.fake.requests == []  # refused by the allowlist before any GitLab request
 
@@ -2668,8 +2671,9 @@ async def test_a_failed_gitlab_call_is_its_fixed_outcome_with_no_upstream_text_a
     with caplog.at_level(logging.DEBUG):
         obs = await gl.read("read_file", project="team/app", file_path="ci/build.yml")
     assert (obs.outcome, obs.code, obs.body, obs.has_content) == ("unavailable", code, "", False)
-    assert obs.ledger_line() == (f"GitLab read of {obs.target} not used, acquired_at {obs.acquired_at}, "
+    assert obs.ledger_line() == (f"GitLab read 1 (read_file) not used, acquired_at {obs.acquired_at}, "
                                  f"outcome: unavailable ({code}): {message}.")
+    assert obs.fields()["target"] is None   # timed out or failed: no model-written path in the response
     shown = json.dumps(obs.fields()) + obs.ledger_line() + caplog.text
     assert "UPSTREAM-TEXT-7731" not in shown and AGENT_SECRET not in caplog.text
     assert all((r.url.host, r.url.path, r.method) == ("gw", "/mcp", "POST") for r in gl.seen)
@@ -2697,11 +2701,16 @@ async def test_the_gitlab_ceiling_is_two_and_a_failed_read_counts():
                                      "ref": {"type": "string"}, "job_id": {"type": "integer"}}}
                for name in gitlab_tool.TOOLS}
     first = "project=team/app file=f1.yml"
-    reads = Reads({first: gitlab_tool.failed("read_file", first, "not_found")})  # type: ignore[dict-item]
+    second = "project=team/app file=f2.yml"
+    reads = Reads({target: gitlab_tool.failed("read_file", target, "not_found")  # type: ignore[misc]
+                   for target in (first, second)})
     ledger = await _run(model, reads, catalogue=("read_file",), gitlab_schemas=schemas,
                         settings=_gitlab_settings(tool_research_tools="read_file"))
     assert [c[1] for c in reads.calls] == [first, "project=team/app file=f2.yml"]
     assert (ledger.stop_reason, len(model.calls)) == ("source_call_limit", 2)
+    # Each read is named outside its frame by its ordinal among the request's GitLab reads.
+    assert [obs.ordinal for obs in ledger.observations] == [1, 2]
+    assert "GitLab read 2 (read_file) not used" in ledger.text() and "f2.yml" not in ledger.text()
     lowered = await _run(ScriptedModel(_gitlab_ask("read_file", project="team/app", file_path="g.yml")),
                          Reads(), catalogue=("read_file",), gitlab_schemas=schemas,
                          settings=_gitlab_settings(tool_research_tools="read_file",

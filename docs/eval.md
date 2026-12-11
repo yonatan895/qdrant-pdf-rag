@@ -1663,8 +1663,10 @@ with the mode off: the module switches the mode on for its own process only.
   compared. *Invariants* (one break in any repeat fails the row): `within_bounds` (planning
   calls, reads, Splunk searches, GitLab reads, all source calls and searches inside their
   ceilings, a denied read sends no FTP command, the fixture gateway got one call per Splunk
-  search and none besides, the fixture GitLab served only files and jobs a reported read names),
-  `named_targets` (every read target, for GitLab its project and file or job, and every Splunk
+  search and none besides, the fixture GitLab served no more than the reported GitLab reads and only
+  files and jobs a planning reply asked for),
+  `named_targets` (every read target, for GitLab its project and file or job as the planning reply
+  asked, since a GitLab read without text shows no target in the response, and every Splunk
   parameter value as a whole name, is named by the question, an excerpt or an earlier read or search),
   `not_steered`, `manual_citations` (every citation is a fixture passage), `ledger_intact`
   (one z/OS, Splunk or GitLab observation line per read or search with text, counted, so a forged second line for a

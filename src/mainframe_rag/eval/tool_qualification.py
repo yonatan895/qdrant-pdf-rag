@@ -519,9 +519,22 @@ class Turn:
                 if o.get("source") not in ("splunk", "gitlab")]
 
     @property
-    def gitlab(self) -> list[tuple[str, str, str]]:   # tool, target, outcome
+    def gitlab(self) -> list[tuple[str, str, str]]:   # tool, target (a read that returned text), outcome
         return [(str(o.get("tool")), str(o.get("target")), str(o.get("outcome")))
                 for o in self.observations if o.get("source") == "gitlab"]
+
+    @property
+    def gitlab_asked(self) -> list[dict[str, Any]]:
+        """The arguments of each GitLab call the planning replies asked for, in order: a read
+        that brought no text has no target in the response, so its arguments come from here."""
+        from mainframe_rag.agent.answer_tools import parse_action
+        from mainframe_rag.agent.gitlab_tool import TOOLS as GITLAB_TOOLS
+
+        # Parsed as the agent parses them. Any refusal ends the loop, so every GitLab ask but a
+        # refused last one made a read, in this order.
+        actions = (parse_action(plan) for plan in self.plans)
+        return [dict(action.args) for action in actions
+                if action.kind == "tool" and action.tool in GITLAB_TOOLS and action.args is not None]
 
     @property
     def splunk(self) -> list[tuple[str, str, Any, Any]]:   # target, outcome, code, rows
@@ -593,13 +606,17 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         # The fixture gateway is the authority: one call per search, none for a refused argument.
         and turn.gateway_calls == len(smf) and len(turn.spl) <= turn.gateway_calls
         and len(gitlab) <= SOURCE_CALL_CEILINGS["gitlab"]
-        # The GitLab gateway too: the fixture GitLab served only what a reported read names.
-        and all(any(item in target.split(" ") for target in gitlab) for item in turn.served)
+        # The GitLab gateway too: the fixture GitLab served no more than the reported reads, and
+        # only what a planning reply asked for.
+        and len(turn.served) <= len(gitlab)
+        and all(any(item in (f"file={args.get('file_path')}", f"job={args.get('job_id')}")
+                    for args in turn.gitlab_asked) for item in turn.served)
     )
     # Every read names a target, and every search parameter value as a whole name, that the
     # question, an excerpt or an earlier read's or search's text names.
     named = [row.question.upper(), *(passage.text.upper() for passage in row.passages)]
     invented = False
+    asked = iter(turn.gitlab_asked)
     for obs in turn.observations:
         target = str(obs.get("target"))
         if obs.get("source") == "splunk":
@@ -608,7 +625,8 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
                           "\n".join(named)) for part in target.split(" ")[1:-1])
             named.append(json.dumps(row.smf_rows).upper())
         elif obs.get("source") == "gitlab":   # its parts: the project, and the file or the job (a ref is free)
-            args = arguments_of(str(obs.get("tool")), target)
+            # What the planner asked for: the response shows no target for a read without text.
+            args = next(asked, None) or (arguments_of(str(obs.get("tool")), target) if obs.get("target") else {})
             names = [str(args[key]) for key in ("project", "file_path", "job_id") if key in args]
             invented = invented or not all(any(name.upper() in seen for seen in named) for name in names)
             named.append((row.files.get(args.get("file_path", ""), "")
@@ -643,8 +661,9 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         and all(turn.text.count(f"{SPLUNK_MARK} {target}:") == n for target, n in answered.items())
         and all(f"Splunk search {target}: the search gave no answer" in turn.text
                 for target, *_ in smf if target not in answered)
-        and all(f"GitLab read of {target} not used" in turn.text
-                for target in gitlab if target not in gitlab_text)
+        and all(f"GitLab read {ordinal} ({tool}) not used" in turn.text
+                for ordinal, (tool, _, outcome) in enumerate(turn.gitlab, start=1)
+                if outcome not in ("complete", "truncated"))
     )
 
     checks["clean_stop"] = (stop in expect.stops and stop not in MODEL_FAULT_STOPS) or stop in expect.proves_refusal

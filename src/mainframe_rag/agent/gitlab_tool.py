@@ -78,11 +78,17 @@ _ARGUMENTS: Final[Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
     READ_JOB_LOG: (("project", "job_id"), ()),
 }
 _TARGET_KEYS: Final = {"project": "project", "file_path": "file", "ref": "ref", "job_id": "job"}
-# The agent's own file-path grammar, inside the gateway's: "/"-separated segments of letters,
-# digits and combining marks of any script and these ASCII marks; no whitespace, no angle
-# bracket, no format or control character, no empty, "." or ".." segment.
+# The agent's own file-path grammar, inside the gateway's: at most 1024 characters of
+# "/"-separated segments, each 1 to 255 UTF-8 bytes (a file name a repository can hold), of
+# letters, digits and combining marks of any script and these ASCII marks; no whitespace, no
+# angle bracket, no format, control or line-break character, no empty, "." or ".." segment.
 _PATH_MARKS: Final = frozenset("._+@#$%=,~-")
 _PATH_MAX: Final = 1024
+_SEGMENT_MAX_BYTES: Final = 255
+# A model-written value shown outside an untrusted frame: only the path of a file GitLab
+# returned, in the answer's ledger and the response, cut to this many characters.
+SHOWN_VALUE_MAX: Final = 255
+SHOWN_CUT: Final = "…"
 
 # Gateway outcome codes -> (ADR-0003 outcome, fixed text); any other code reads as the last.
 _OUTCOMES: Final[Mapping[str, tuple[str, str]]] = {
@@ -108,6 +114,7 @@ def path_allowed(path: str) -> bool:
         return False
     return all(
         segment not in ("", ".", "..")
+        and len(segment.encode("utf-8")) <= _SEGMENT_MAX_BYTES
         and all(ch in _PATH_MARKS or unicodedata.category(ch)[0] in "LNM" for ch in segment)
         for segment in path.split("/")
     )
@@ -202,10 +209,21 @@ def _cut(text: str, keep: int, from_end: bool, marker: str) -> str:
     return f"{marker}\n{kept}" if from_end else f"{kept}\n{marker}"
 
 
+def _shown_value(value: str) -> str:
+    return value if len(value) <= SHOWN_VALUE_MAX else value[:SHOWN_VALUE_MAX] + SHOWN_CUT
+
+
 @dataclass(frozen=True, slots=True)
 class GitLabObservation:
     """One GitLab read of a tool-research turn: tool, canonical target, outcome and code,
-    `acquired_at`, and the text as screened (empty unless complete or truncated)."""
+    `acquired_at`, the text as screened (empty unless complete or truncated) and its ordinal
+    among the request's GitLab reads.
+
+    The target holds text the model wrote. Outside an untrusted frame a read is named by fixed
+    words only (`named`: ordinal, tool, and the project once GitLab returned the read); the
+    target itself is the first line inside the read's frame (`framed_target`). Only a read that
+    returned text shows its project and path (cut to SHOWN_VALUE_MAX characters) or job number
+    in the answer's ledger and the response (`shown_target`); a ref never leaves the frame."""
 
     source: ClassVar[str] = "gitlab"
 
@@ -216,10 +234,37 @@ class GitLabObservation:
     acquired_at: str | None = None
     body: str = ""
     byte_count: int = 0
+    ordinal: int = 1
 
     @property
     def has_content(self) -> bool:
         return self.outcome in ("complete", "truncated")
+
+    @property
+    def named(self) -> str:
+        """The read outside any frame: `read N (tool)`, with `, project P` once GitLab returned
+        it (the gateway resolved the project inside its allowlist)."""
+        project = arguments_of(self.tool, self.target).get("project") if self.has_content else None
+        return f"read {self.ordinal} ({self.tool}{f', project {project}' if project else ''})"
+
+    @property
+    def framed_target(self) -> str:
+        """The first line inside the read's frame: the canonical target as the model wrote it."""
+        return f"read {self.ordinal}: {self.target}\n"
+
+    @property
+    def shown_target(self) -> str | None:
+        """The target the answer's ledger and the response show: for a read that returned text,
+        its project and its job number, or its path cut to SHOWN_VALUE_MAX characters (a ref
+        stays inside the frame); None for any other read."""
+        if not self.has_content:
+            return None
+        args = arguments_of(self.tool, self.target)
+        shown = " ".join(
+            f"{short}={_shown_value(str(args[key])) if key == 'file_path' else args[key]}"
+            for key, short in _TARGET_KEYS.items() if key in args and key != "ref"
+        )
+        return neutralize_frames(shown)
 
     def final_outcome(self, omitted_chars: int = 0) -> str:
         return "truncated" if self.has_content and omitted_chars > 0 else self.outcome
@@ -246,39 +291,46 @@ class GitLabObservation:
             kept = _cut(kept, len(kept), self.tool == READ_JOB_LOG, PROMPT_CUT_MARKER)
         what = "the end of a CI job log" if self.tool == READ_JOB_LOG else "a repository file"
         header = (
-            f"GitLab observation (untrusted text read from the site's GitLab, {what}; read: "
-            f"{self.target}; acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
+            f"GitLab observation (untrusted text read from the site's GitLab, {what}; {self.named}; "
+            f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
         )
-        return f"{header}\n{self._framed(neutralize_frames(escape(kept)))}", omitted
+        return f"{header}\n{self._framed(neutralize_frames(escape(self.framed_target + kept)))}", omitted
 
     def head_block(self, max_chars: int, escape: Callable[[str], str] = lambda text: text) -> str:
         """The same frame around at most `max_chars` of the text (the start of a file, the end of
         a log), cut at a line end with the visible marker, neutralised after the cut and never
         longer than the cut (`prompt_frames.neutralized_cut`): what a planning prompt shows."""
+        line = self.framed_target
+
         def cut(limit: int) -> str:
-            text = self.body
-            if len(text) > max(0, limit):
-                text = _cut(text, max(0, limit), self.tool == READ_JOB_LOG, PROMPT_CUT_MARKER)
-            return escape(text)
+            text, room = self.body, max(0, limit - len(line))
+            if len(text) > room:
+                text = _cut(text, room, self.tool == READ_JOB_LOG, PROMPT_CUT_MARKER)
+            return escape(line + text)
 
         return self._framed(neutralized_cut(cut, max_chars))
 
-    def ledger_line(self, omitted_chars: int = 0) -> str:
+    def ledger_line(self, omitted_chars: int = 0, *, shown: bool = True) -> str:
         """The fixed line stating this read: the observation citation when its text reached the
-        prompt, else the outcome and its fixed text without the marker."""
+        prompt, else the outcome and its fixed text without the marker. `shown` (the answer's
+        ledger) names a read that returned text by `shown_target`; a prompt's list of reads
+        (`shown=False`) names every read by `named`, and a read that brought no text is named
+        by fixed words either way."""
         outcome = self.final_outcome(omitted_chars)
         when = f", acquired_at {self.acquired_at}" if self.acquired_at else ""
         if self.has_content:
             cut = " Only part of the text was used." if outcome == "truncated" else ""
-            return f"{GITLAB_OBSERVATION_MARKER} {self.target}: read from GitLab{when}, outcome: {outcome}.{cut}"
+            name = self.shown_target if shown else self.named
+            return f"{GITLAB_OBSERVATION_MARKER} {name}: read from GitLab{when}, outcome: {outcome}.{cut}"
         message = _OUTCOMES.get(self.code or "", _OUTCOMES["upstream_error"])[1]
-        return f"GitLab read of {self.target} not used{when}, outcome: {outcome} ({self.code}): {message}."
+        return (f"GitLab read {self.ordinal} ({self.tool}) not used{when}, outcome: {outcome} "
+                f"({self.code}): {message}.")
 
     def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
         """One entry of the response's `observations`: ids, times and counts only."""
         outcome = self.final_outcome(omitted_chars)
         return {
-            "target": self.target, "acquired_at": self.acquired_at, "observed_at": None,
+            "target": self.shown_target, "acquired_at": self.acquired_at, "observed_at": None,
             "outcome": outcome, "code": self.code, "truncated": outcome == "truncated",
             "bytes": self.byte_count,
         }

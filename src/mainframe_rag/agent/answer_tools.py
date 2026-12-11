@@ -15,7 +15,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -451,8 +451,10 @@ def build_plan_messages(
         for name in catalogue
     ))
     if observations or searches:
+        # A GitLab read is named here by fixed words; what the model wrote for it is the first
+        # line inside its frame below.
         made = "\n".join(
-            f"{index}. {_neutralize(call.ledger_line())}"
+            f"{index}. {_neutralize(call.ledger_line(shown=False) if isinstance(call, GitLabObservation) else call.ledger_line())}"
             for index, call in enumerate(_in_call_order(observations, searches), start=1)
         )
         sections.append(f"Reads already made (do not repeat one):\n{made}")
@@ -473,7 +475,7 @@ def build_plan_messages(
     sections.extend(
         obs.head_block(PLAN_OBSERVATION_CHARS, _neutralize)
         for obs in observations
-        if obs.has_content
+        if obs.has_content or isinstance(obs, GitLabObservation)
     )
     sections.append("Reply with JSON only:")
     return [
@@ -754,6 +756,8 @@ async def run_tool_research(
                     else cut_short_read(target)
                 )
             notes.ended()
+            if isinstance(observation, GitLabObservation):
+                observation = replace(observation, ordinal=calls[source])
             observations.append(observation)
             step_span.set_attributes(
                 {"rag.tool_step_source": source, "rag.tool_step_outcome": observation.outcome}
