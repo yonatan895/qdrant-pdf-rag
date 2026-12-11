@@ -756,7 +756,7 @@ def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, sto
         from concurrent.futures import ThreadPoolExecutor
 
         run_ingest.ProcessPoolExecutor = (
-            lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+            lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers))
     restore_frames = None
     if parse_in_threads and mode in ("timers", "tracemalloc"):
         # Parse threads share this process: wrap once here and undo after the pass.

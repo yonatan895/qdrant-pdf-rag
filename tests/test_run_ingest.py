@@ -351,11 +351,13 @@ def test_a_rebuilt_parse_pool_keeps_the_worker_logging(tmp_path, monkeypatch, ca
     assert records["SA22-7000-00.pdf"]["error_type"] == "BrokenProcessPool"
     survivor = records["SA22-7010-00.pdf"]
     assert survivor["status"] == "upserted"
-    [crash] = [i for i, e in enumerate(events)
-               if e.get("action") == "error" and e.get("error_type") == "BrokenProcessPool"]
+    # One worker takes the crasher first, so the survivor's parse fails with the first pool and
+    # is requeued: its embedding ran in a rebuilt pool.
+    [requeued] = [i for i, e in enumerate(events)
+                  if e.get("action") == "parse_requeued" and e["path"] == survivor["path"]]
     embedded = [(i, e) for i, e in enumerate(events) if e.get("action") == "embed_requests"]
     assert [e["inputs"] for _i, e in embedded] == [survivor["chunks"]]
-    assert embedded[0][0] > crash  # logged after the crash broke the first pool
+    assert embedded[0][0] > requeued
 
 
 def _session_processes(sid: int) -> dict[int, str]:
@@ -481,7 +483,7 @@ class _CrashSemanticsPool:
     submissions: ClassVar[list[tuple[str, bool, list[tuple[str, bool]]]]] = []
     seen: ClassVar[set[str]] = set()
 
-    def __init__(self, max_workers=None, mp_context=None):
+    def __init__(self, max_workers=None, mp_context=None, **_):
         import queue
         import threading
 
@@ -829,7 +831,7 @@ def test_private_copy_enospc_fails_only_that_document_and_leaves_no_scratch(tmp_
     monkeypatch.setattr(run_ingest, "_worker_settings", None)
 
     class _InlinePool(ThreadPoolExecutor):
-        def __init__(self, max_workers=None, mp_context=None):
+        def __init__(self, max_workers=None, mp_context=None, **_):
             super().__init__(max_workers=max_workers)
 
     monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", _InlinePool)
