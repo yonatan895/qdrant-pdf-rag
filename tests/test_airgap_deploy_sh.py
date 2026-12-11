@@ -4792,10 +4792,10 @@ def test_the_gitlab_tools_deploy_checks_the_agents_secret_and_pass_it_by_referen
     ({"FAKE_AGENT_SECRET_B64": b64("short-agent-7731")},
      ("E_TOOL_RESEARCH_GITLAB_SECRET: Secret tools-gitlab key agent-secret must be at least 32 characters, each "
       "A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown")),
-    ({"FAKE_AGENT_SECRET_B64": b64(SPLUNK_BEARER)}, "E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key "
-     "agent-secret holds the value of Secret gitlab-gw key bearer-secret"),
-    ({"FAKE_AGENT_SECRET_B64": b64(GITLAB_TOKEN)}, "E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key "
-     "agent-secret holds the value of Secret gitlab-gw key gitlab-token"),
+    ({"FAKE_AGENT_SECRET_B64": b64(SPLUNK_BEARER)}, ("E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key "
+                                                     "agent-secret holds the value of Secret gitlab-gw key bearer-secret")),
+    ({"FAKE_AGENT_SECRET_B64": b64(GITLAB_TOKEN)}, ("E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key "
+                                                    "agent-secret holds the value of Secret gitlab-gw key gitlab-token")),
 ])
 def test_a_bad_gitlab_tools_secret_refuses_before_any_release(tree, env, message):
     r = _gitlab_tools_deploy(tree, **env)
