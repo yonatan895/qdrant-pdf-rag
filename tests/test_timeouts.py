@@ -3,6 +3,9 @@
 No live Qdrant/vLLM: clients dial only in-process loopback recorders.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
@@ -242,7 +245,11 @@ async def test_model_client_queues_calls_beyond_the_configured_connection_limit(
             await asyncio.to_thread(llm.chat, question)
             server.posts = 0
             server.arm(hold_for=11)
-            results = await asyncio.gather(*(asyncio.to_thread(llm.chat, question) for _ in range(11)))
+            loop = asyncio.get_running_loop()
+            with ThreadPoolExecutor(max_workers=11) as threads:  # the default pool can be smaller
+                results = await asyncio.gather(
+                    *(loop.run_in_executor(threads, llm.chat, question) for _ in range(11))
+                )
         else:
             server.arm(hold_for=11)
             results = await asyncio.gather(*(llm.achat(question) for _ in range(11)))
@@ -331,6 +338,8 @@ async def test_agent_lifespan_pools_queue_calls_beyond_the_configured_connection
     body = {"model": "test-reasoning-model", "messages": [{"role": "user", "content": "q"}]}
     held: dict[str, tuple[int, int]] = {}
 
+    threads = ThreadPoolExecutor(max_workers=11)  # the default pool can be smaller than 11
+
     async def burst(name, call):
         server.posts = 0
         server.arm(hold_for=11)
@@ -340,10 +349,11 @@ async def test_agent_lifespan_pools_queue_calls_beyond_the_configured_connection
     try:
         async with app_mod.lifespan(app_mod.app):
             await burst("async", lambda: app_mod.http.post(f"{url}/chat/completions", json=body))
-            await burst("sync", lambda: asyncio.to_thread(
-                app_mod.http_sync.post, f"{url}/chat/completions", json=body))
+            await burst("sync", lambda: asyncio.get_running_loop().run_in_executor(
+                threads, partial(app_mod.http_sync.post, f"{url}/chat/completions", json=body)))
             await burst("model", lambda: app_mod.llm.achat(question))
     finally:
+        threads.shutdown()
         server.close()
     assert {name: posts for name, (posts, _) in held.items()} == {"async": 11, "sync": 11, "model": 11}
     assert {name: count <= 10 for name, (_, count) in held.items()} == {"async": True, "sync": True, "model": True}

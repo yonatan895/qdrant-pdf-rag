@@ -1239,7 +1239,7 @@ async Qdrant client on the query timeout, and, when `FEEDBACK_ENABLED`, the
 feedback client's own async pool on `FEEDBACK_TIMEOUT_S` (closed after a
 bounded drain). The connection counts are `HTTP_MAX_CONNECTIONS` and
 `HTTP_MAX_KEEPALIVE_CONNECTIONS`; a call past the cap waits for a free
-connection within its pool's timeout, and on the reasoning client that
+connection within that call's timeout, and on the reasoning client that
 expiry is a model timeout (`model_timeout`).
 
 - Startup fail-fast order: reject unknown `embed_mode`; refuse
