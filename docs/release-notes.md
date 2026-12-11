@@ -886,3 +886,22 @@ never gives a window chunk a retrieved hit's room, and drops the farthest first
 unchanged.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-11 Tag characters are not stored
+
+Ingest no longer stores the Unicode tag block (U+E0000-E007F), invisible
+characters that can spell text no reader sees
+([ingest](ingest.md#text-documents-text_docpy)). The page-text sanitizer drops
+them from every PDF page, title, bookmark, page label and text document; Hebrew
+text, the direction marks, variation selectors and the soft hyphen are stored as
+before. A text document's headings, fences, escapes and header block are read
+as before, with the tags in place, so a line that starts with a mark only once
+its tags are gone stays text. Markdown comments are stored as text, as before.
+Ingest logs one `hidden_text_dropped` line with the count for a document that
+had tags, and `text_check plan` reports it; the dropped text is never logged.
+The rule is fixed, not a site key. A document without tag characters stores the
+same chunk ids, chunk types, payload and vectors as before. The extraction
+rules version changes; this rides the same re-embed as the stored dense-input
+digest ([install and ops](install_and_ops.md#upgrade-across-a-rules-change)).
+
+Nothing is removed from the extension surface.

@@ -179,10 +179,24 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
 - `sanitize_page_text` drops CSI sequences, C0 controls, bidi marks, and
   zero-width chars **in that order**, preserving `\t` and `\n`, then spells
   the typographic ligatures U+FB00–FB06 out as letters (`ﬁ` → `fi`) so
-  typed queries match; all other printable bytes (including JCL padding,
-  full-width forms and private-use glyphs) are byte-identical. Sanitizing
+  typed queries match, then drops the tag block U+E0000-E007F (invisible, and
+  able to spell text no reader sees); all other printable bytes (including JCL padding,
+  full-width forms and private-use glyphs) are byte-identical. Not covered,
+  and kept as written: the variation selectors (U+FE00-FE0F, U+E0100-E01EF),
+  the soft hyphen U+00AD, the direction marks U+200E, U+200F and U+061C, the
+  word joiner and invisible operators U+2060-2064, and every other character.
+  The tag rule applies to every caller: page text, the metadata title, bookmark
+  titles, page labels and text documents (where structure is read before the
+  tags go: Text documents, below). Sanitizing
   happens **before** chrome stripping — fractured control bytes would
-  otherwise break line matching.
+  otherwise break line matching. The parse worker counts the tag characters
+  dropped from a document's page text (a text document: from the whole file);
+  when the count is above zero, ingest logs one line
+  `{"doc_id", "action": "hidden_text_dropped", "tag_characters"}`, a count
+  only, never the text. The tags in a PDF's title, bookmarks and labels are
+  dropped but not counted. The rule is fixed, not a site key: a key that let a
+  site store hidden text would reopen what the rule closes, and changing the
+  rule changes the rules version anyway.
 - `sha256_file` reads in 1 MiB chunks. The parent hashes each PDF once for
   the inventory skip-check and passes the digest through
   `parse_pdf(sha256=...)` so workers never re-read the file.
@@ -205,7 +219,10 @@ in any script). The reader changes five things and nothing else:
    bidirectional embedding, override and isolate controls (U+202A-202E,
    U+2066-2069), zero-width characters (U+200B-200D) and every U+FEFF
    (a leading byte-order mark and the same character anywhere else in the
-   text) are removed; ligatures U+FB00-FB06 are spelled out. The direction marks
+   text) are removed; ligatures U+FB00-FB06 are spelled out. The tag block
+   U+E0000-E007F is removed from what is stored (page text, title, outline and
+   header values) but not before structure is read ("Characters removed before
+   structure is read", below). The direction marks
    U+200E, U+200F and U+061C are kept, as are combining marks, Hebrew points,
    no-break spaces and every other character.
 2. **Line ends**: CR LF, CR, NEL, LS and PS each become one LF.
@@ -315,7 +332,12 @@ end a line before structure is read, wherever they stand in a paragraph.
 Every other character stays and is read as written; a line that starts with
 one (the direction marks U+200E, U+200F and U+061C, U+00A0, a tab) is never a
 heading, a fence, a table row or an escape. A ligature U+FB00-FB06 is spelled
-out, which never makes or unmakes a mark.
+out, which never makes or unmakes a mark. The tag block U+E0000-E007F is read
+as written too and removed only from what is stored: a line that starts with a
+mark only once its tag characters are gone is text, stored with its mark, as a
+reader of the Word file and a Markdown renderer both see it. A comment in a
+Markdown file (`<!-- -->`, `[//]: # (note)`) is stored as text, like any
+other line: a converted Word paragraph can hold those marks as visible text.
 
 The tool does not escape heading, label or note lines. A heading's words are
 read as above; a label line (`#### ...`) is level-4 text, stored as written;
@@ -560,8 +582,9 @@ or evidence reference).
 
 ### Page text extraction and table rows
 
-`ibm_pdf._extract_page_texts` (re-exported to `run_ingest`) owns page text
-extraction. It lives in `ibm_pdf.py` deliberately: that module is hashed
+`ibm_pdf.extract_page_texts_counted` (re-exported to `run_ingest`, where the
+parse worker calls it; `_extract_page_texts` is the same without the
+tag-character count) owns page text extraction. It lives in `ibm_pdf.py` deliberately: that module is hashed
 into `extraction_rules_version`, so any payload-changing extraction rule
 here moves the version and forces a distinct-generation re-ingest. A rule
 left in `run_ingest.py` would not, and resumed ingests would keep stale

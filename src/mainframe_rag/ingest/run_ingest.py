@@ -33,7 +33,7 @@ from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, nullcontext, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple, Self
 
@@ -107,8 +107,9 @@ from mainframe_rag.ingest.ibm_pdf import (
     FILENAME_DOCNO_RE,
     ParsedDoc,
     _bounded_toc,
-    _extract_page_texts,
+    _extract_page_texts,  # noqa: F401 - re-exported: docs/ingest.md section 2 names it here
     extract_doc_id,
+    extract_page_texts_counted,
     extract_product_version,
     extract_title,
     parse_pdf,
@@ -723,7 +724,8 @@ def _parse_one(
                 )
                 source_rev = walked_source_rev(parsed)
                 require_document_within("pages", parsed.page_count, settings.ingest_max_doc_pages)
-                page_texts, page_labels = _extract_page_texts(doc)
+                page_texts, page_labels, tags = extract_page_texts_counted(doc)
+                parsed = replace(parsed, tag_characters_dropped=tags)
             finally:
                 doc.close()
             stripped = strip_chrome(page_texts)
@@ -1888,6 +1890,14 @@ def _execute(
                         continue
                     stats.pages += record.pages
                     stats.parse_seconds += record.seconds
+                    if parsed.tag_characters_dropped:
+                        # Tag characters the sanitizer dropped: a count only, never the text
+                        # (docs/ingest.md section 2).
+                        log.info(json.dumps({
+                            "doc_id": record.doc_id,
+                            "action": "hidden_text_dropped",
+                            "tag_characters": parsed.tag_characters_dropped,
+                        }))
 
                     if dry_run and record.chunks == 0:
                         # Same policy as the real run (issue #1043): a
