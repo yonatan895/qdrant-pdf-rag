@@ -3092,6 +3092,47 @@ release values, the output of validate and deploy, and every answer are unchange
 - **What to watch.** Spans carry `rag.read_whole_*` counts; `evidence_omitted` counts
   excerpts the prompt trimmed. **Going back.** Remove the lines and re-run `airgap:deploy`.
 
+<a id="reading-window"></a>
+**Reading window.** Off by default. Four optional `airgap.env` keys, all [site
+tunables](#site-tunables) of the agent. Unset (the default) renders no variable: manifests,
+release values, the output of validate and deploy, and every answer are unchanged.
+- **What it does.** With `ANSWER_WINDOW_ENABLED=true` (and neighbour expansion on, its
+  default), each retrieved hit whose document stores a reading position on every point gets
+  the chunks just before and after it in the document's reading order, across pages and
+  sections, instead of the near neighbours the two-page walk can prove
+  ([agent contract](agent.md#reading-window)). A hit in a document without the position keeps
+  the walk. **It needs a generation built by a release that stores the position**
+  ([ingest](ingest.md#reading-position)): that release changes the rules version, so the
+  site rebuilds its generation once (an ordinary ingest of the old one is refused until it
+  is rebuilt with `--reingest`); on an older generation the key changes nothing.
+- **The keys, with their ranges and why the ceilings are there.**
+  - `ANSWER_WINDOW_PER_SIDE` (1 to 32, default 8): chunks read before and after each hit. One
+    read per hit returns at most 2N+1 payloads, so 32 keeps a read within 65 points, the
+    walk's own read limit.
+  - `ANSWER_WINDOW_BUDGET` (0 to 1024, default 256): window chunks one answer adds, nearest
+    first and then by hit rank; 0 adds none. 1,024 chunks of about 1,000 tokens fill the
+    largest window. The prompt budget bounds them again: packing gives the retrieved hits
+    and every other entry their room first and drops the farthest window chunks first, so a
+    small `LLM_MAX_MODEL_LEN` gets a smaller window, never fewer retrieved hits.
+  - `ANSWER_WINDOW_HITS` (1 to 100, default 8): how many of the best-ranked hits, in the order
+    the answer packs them, get a window; the rest keep the walk, and a retrieved hit is still
+    never displaced. 100 is the hit limit's own ceiling; at or above the number of hits, every
+    hit gets one. In the lab replay at 8 a side and a cap of 256, windows around the best 8
+    hits reached about as many fact pages as windows around every hit at half the added tokens.
+- **Store requests per answer, worst case.** One identity read, one probe per distinct
+  document of a windowed hit and one range read per windowed hit: `1 + D + H` with `D <= H`, so
+  33 at the default 16 hits and 201 at 100 hits; the range reads return at most
+  `H x (2N + 1)` payloads (272 at the defaults, 6,500 at every ceiling). All run under
+  the Setting `evidence_timeout_s` (10 s, no operator key) as the walk's reads do; a timeout
+  packs the hits as found.
+- **Prompt size.** Measured in a lab on public manuals, 8 a side with a cap of 256 moved the
+  median prompt from about 18k to about 109k tokens: set it for a site that serves a large
+  window, and expect the model's reading of the longer prompt to lengthen the answer's time.
+- **What this host could not show.** Answer quality and time to the first token on the site
+  model, and Qdrant's speed on the new integer index at the site's size. The tests prove the
+  reads, the order, the cap and the prompt budget on generated documents and on the pinned
+  Qdrant server. Going back: unset the key and re-run `airgap:deploy`.
+
 <a id="owui-tool-research"></a>
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured.
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode

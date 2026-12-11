@@ -770,6 +770,11 @@ class StoredChunksFake:
     @staticmethod
     def _matches(payload: dict, flt) -> bool:
         for cond in (flt.must if flt is not None else None) or []:
+            if getattr(cond, "is_empty", None) is not None:
+                # The server's IsEmpty: the key is missing, null or an empty list.
+                if payload.get(cond.is_empty.key) not in (None, []):
+                    return False
+                continue
             value = payload.get(cond.key)
             if cond.match is not None and value != cond.match.value:
                 return False

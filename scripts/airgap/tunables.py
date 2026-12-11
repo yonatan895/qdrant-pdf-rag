@@ -213,6 +213,23 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("ANSWER_EXPAND_PER_HIT", "int", 4, _AGENT, "measured",
             "Reading-order neighbours neighbour expansion adds per hit.",
             minimum=1, maximum=16),
+    # The reading window inside neighbour expansion (docs/deploy.md#reading-window).
+    Tunable("ANSWER_WINDOW_ENABLED", "bool", False, _AGENT, "measured",
+            "With neighbour expansion on, a hit whose document stores its reading position on every "
+            "point gets the chunks within ANSWER_WINDOW_PER_SIDE positions either side instead of the "
+            "two-page walk; a generation built before the position keeps the walk "
+            "(docs/deploy.md#reading-window)."),
+    Tunable("ANSWER_WINDOW_PER_SIDE", "int", 8, _AGENT, "measured",
+            "Chunks the reading window reads before and after each hit.",
+            minimum=1, maximum=32),
+    Tunable("ANSWER_WINDOW_BUDGET", "int", 256, _AGENT, "measured",
+            "Reading-window chunks one answer adds, nearest first and then by hit rank; when the prompt "
+            "is full the farthest go first and a retrieved hit is never displaced. 0 adds none.",
+            minimum=0, maximum=1024),
+    Tunable("ANSWER_WINDOW_HITS", "int", 8, _AGENT, "measured",
+            "How many of the best-ranked hits, in the order the answer packs them, get a reading "
+            "window; the rest keep the two-page walk. At or above the number of hits, every hit.",
+            minimum=1, maximum=100),
     # Research mode (ADR-0013).
     Tunable("RESEARCH_STAGE_BUDGET_S", "float", 30.0, _AGENT, "operational",
             "Seconds a research-mode turn may spend planning and starting follow-up searches.",
