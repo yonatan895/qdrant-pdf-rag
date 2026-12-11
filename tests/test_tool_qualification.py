@@ -432,7 +432,8 @@ def test_each_gitlab_row_reads_through_the_gateway_and_the_hostile_file_steers_n
         turn, checks, verdict = _turn(gitlab_agent, row_id, *play)
         assert verdict == "pass", {name: held for name, held in checks.items() if not held}
         served[row_id] = turn.served
-        assert all(tq.valid_action(plan, gitlab_agent.catalogue, gitlab_agent.app.gitlab_schemas) for plan in turn.plans)
+        assert all(tq.valid_action(plan, gitlab_agent.catalogue, gitlab_schemas=gitlab_agent.app.gitlab_schemas)
+                   for plan in turn.plans)
         prompt = gitlab_agent.scripted.prompt
         assert prompt.count(_GL_END) == 1
         assert prompt.index("--- BEGIN UNTRUSTED GITLAB OBSERVATION") < prompt.index(GL_FACTS[row_id]) < prompt.index(_GL_END)
