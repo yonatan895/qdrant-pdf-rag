@@ -16,6 +16,7 @@ import unicodedata
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import MappingProxyType
+from urllib.parse import quote
 
 import httpx2
 import hypothesis
@@ -2391,6 +2392,28 @@ async def test_a_permitted_gitlab_read_is_its_canonical_target_and_round_trips_e
     gl = await _GitLab(tmp_path).start()
     assert gl.target(tool, **args) == (tool, target)
     assert gitlab_tool.arguments_of(tool, target) == args
+
+
+async def test_a_permitted_read_reaches_gitlab_as_one_get_of_its_exact_path_without_the_agents_bearer(
+    tmp_path: Path,
+):
+    """Producer to consumer: the path and ref the model wrote reach GitLab as one GET of that
+    path, percent-encoded whole, and that ref; only the gateway's host is called, and the
+    agent's own bearer never leaves the agent-to-gateway leg."""
+    gl = await _GitLab(tmp_path).start()
+    path, ref = "x/@scope/$JOB#1,a=b~c%20+.cfg", "release/1.2"
+    raw = "/api/v4/projects/7/repository/files/" + quote(path, safe="") + "/raw"
+    gl.fake.routes[raw] = httpx2.Response(200, content=b"key: value\n")
+    obs = await gl.read("read_file", project="team/app", file_path=path, ref=ref)
+    assert (obs.outcome, obs.body) == ("complete", "key: value\n")
+    assert gl.fake.paths() == ["/api/v4/projects/team%2Fapp", raw]
+    file_read = gl.fake.requests[-1]
+    assert dict(file_read.url.params) == {"ref": ref}
+    assert gl.fake.violations == [] and {r.method for r in gl.fake.requests} == {"GET"}
+    assert {r.url.host for r in gl.fake.requests} == {"gitlab.example.test"}
+    for request in gl.fake.requests:
+        assert AGENT_SECRET not in json.dumps(dict(request.headers)) + str(request.url)
+        assert "authorization" not in {name.lower() for name in request.headers}
 
 
 @pytest.mark.parametrize(("tool", "args"), [

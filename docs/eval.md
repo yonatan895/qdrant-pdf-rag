@@ -1656,7 +1656,8 @@ with the mode off: the module switches the mode on for its own process only.
   other.
 
 - **Oracles** are deterministic and judge structure only: the `observations` (target and
-  outcome, in order, z/OS reads and Splunk searches apart by their `source`), the model-written queries the fixture search recorded, the
+  outcome, in order, z/OS reads, Splunk searches and GitLab reads apart by their `source`; a row's
+  expected reads are its z/OS and GitLab reads together, in order), the model-written queries the fixture search recorded, the
   `tool_research` counts and stop reason, the ledger lines the agent wrote, the `citations`,
   and named identifiers the answer must or must not hold. No model judges and no wording is
   compared. *Invariants* (one break in any repeat fails the row): `within_bounds` (planning
