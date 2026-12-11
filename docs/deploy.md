@@ -2897,7 +2897,8 @@ and every Pipe request are unchanged; `false` renders the agent variable as `"fa
   caps the draft's text; the thinking reserve is added to it. It stops a runaway draft; the
   draft's length is the prompt's job.
 - **z/OS readings.** `STATE_OF_PLAY_ZOS_STRIP_ENABLED` (unset: off). Off, a chat that holds a
-  z/OS observation gets the fixed refusal and no draft. On, each answer that read from z/OS is
+  z/OS observation gets the fixed refusal and no draft; a chat that holds a Splunk observation
+  gets it with the key on or off. On, each answer that read from z/OS is
   replaced, before the model call, by a line naming what was read and when; what a later answer
   quoted from a reading is not taken out and can reach the draft, and a person may commit the
   draft to the team's repository. Turn it on only while every reader of that repository may read
