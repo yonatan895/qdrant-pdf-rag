@@ -18,7 +18,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 
 from mainframe_rag.agent.prompt_frames import (
     GITLAB,
@@ -207,6 +207,8 @@ class GitLabObservation:
     """One GitLab read of a tool-research turn: tool, canonical target, outcome and code,
     `acquired_at`, and the text as screened (empty unless complete or truncated)."""
 
+    source: ClassVar[str] = "gitlab"
+
     tool: str
     target: str
     outcome: str
@@ -214,7 +216,6 @@ class GitLabObservation:
     acquired_at: str | None = None
     body: str = ""
     byte_count: int = 0
-    source: str = "gitlab"
 
     @property
     def has_content(self) -> bool:

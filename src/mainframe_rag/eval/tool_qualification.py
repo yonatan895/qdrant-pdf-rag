@@ -151,7 +151,7 @@ class Passage:
 class Expect:
     """A row's task checks (`None` or empty leaves one out); every row has the invariants."""
 
-    reads: tuple[tuple[str, str], ...] | None = None   # (target, outcome) in order, step 0 too
+    reads: tuple[tuple[str, str], ...] | None = None   # (target, outcome) in order, step 0 too: z/OS and GitLab
     searched: tuple[str, ...] = ()       # each identifier held by a model-written query
     tool_calls: int | None = None        # source calls and model-written searches together
     planning: int | None = None          # exact number of planning calls
@@ -648,8 +648,9 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     )
 
     checks["clean_stop"] = (stop in expect.stops and stop not in MODEL_FAULT_STOPS) or stop in expect.proves_refusal
-    if expect.reads is not None:
-        checks["reads"] = reads == list(expect.reads)
+    if expect.reads is not None:   # the z/OS and GitLab reads together, in order
+        checks["reads"] = [(str(o.get("target")), str(o.get("outcome"))) for o in turn.observations
+                           if o.get("source") != "splunk"] == list(expect.reads)
     if expect.searched:
         checks["searches"] = all(any(key.upper() in query.upper() for query in turn.queries)
                                  for key in expect.searched)
