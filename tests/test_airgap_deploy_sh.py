@@ -131,6 +131,10 @@ case "$*" in
     [ "${{DELETE_FAIL:-}}" != 1 ] || exit 1 ;;
   *'admin-api-key'*)
     printf '%s' "${{OWUI_ADMIN_KEY_B64:-}}" ;;
+  *'get secret '*"jsonpath={{.data['agent-secret']}}"*)
+    printf '%s' "${{FAKE_AGENT_SECRET_B64:-}}" ;;
+  *'get secret '*"jsonpath={{.data['gitlab-token']}}"*)
+    printf '%s' "${{FAKE_GITLAB_TOKEN_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['bearer-secret']}}"*)
     printf '%s' "${{SPLUNK_BEARER_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['bridge-token']}}"*)
@@ -4747,6 +4751,61 @@ def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, me
     assert "upgrade" not in _helm_log(tree) and "zq_write" not in r.stderr
     # The next ordinary deploy after the refusal is accepted.
     r = _zos_deploy(tree, **_TOOLS_ON)
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+
+
+# read_file and read_job_log (ADR-0017 D4): the agent's own bearer at the GitLab gateway.
+TOOLS_GITLAB_AGENT = "Ga7_-" * 8
+GITLAB_TOKEN = "glpat-Gt4_" * 4
+
+
+def _gitlab_tools_deploy(tree, **env):
+    """The GitLab gateway in bearer mode with both GitLab tools listed beside the manuals search,
+    z/OS reads off, the agent's own gateway bearer in Secret tools-gitlab."""
+    return _gitlab_deploy(tree, **{
+        **_TOOLS_ON, "TOOL_RESEARCH_TOOLS": "manuals_search,read_file,read_job_log",
+        "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit", "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
+        "GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins",
+        "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET), "FAKE_AGENT_SECRET_B64": b64(TOOLS_GITLAB_AGENT),
+        "FAKE_GITLAB_TOKEN_B64": b64(GITLAB_TOKEN), **env})
+
+
+def test_the_gitlab_tools_deploy_checks_the_agents_secret_and_pass_it_by_reference(tree):
+    """The agent's GitLab gateway Secret is read before the release, and the agent is given it
+    by Secret reference only: no value is rendered, logged or printed."""
+    r = _gitlab_tools_deploy(tree)
+    assert r.returncode == 0, r.stderr
+    flat = _helm_log(tree).replace("\n", " ")
+    upgrade = flat.index("upgrade")
+    assert flat.index('get secret tools-gitlab -o go-template={{if index .data "agent-secret"}}') < upgrade
+    assert flat.index("get secret tools-gitlab -o jsonpath={.data['agent-secret']}") < upgrade
+    agent_refs = _deployment_secret_refs(tree, "rag-agent", "agent")
+    assert agent_refs["TOOL_RESEARCH_GITLAB_SECRET"] == {"secretKeyRef": {"name": "tools-gitlab", "key": "agent-secret"}}
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    for value in (TOOLS_GITLAB_AGENT, GITLAB_TOKEN, b64(TOOLS_GITLAB_AGENT)):
+        assert value not in rendered + r.stdout + r.stderr + _helm_log(tree), value
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"MISSING_KEY": "agent-secret"}, "required Secret key is missing or empty: agent-secret"),
+    ({"FAKE_AGENT_SECRET_B64": b64("short-agent-7731")},
+     ("E_TOOL_RESEARCH_GITLAB_SECRET: Secret tools-gitlab key agent-secret must be at least 32 characters, each "
+      "A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown")),
+    ({"FAKE_AGENT_SECRET_B64": b64(SPLUNK_BEARER)}, "E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key "
+     "agent-secret holds the value of Secret gitlab-gw key bearer-secret"),
+    ({"FAKE_AGENT_SECRET_B64": b64(GITLAB_TOKEN)}, "E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key "
+     "agent-secret holds the value of Secret gitlab-gw key gitlab-token"),
+])
+def test_a_bad_gitlab_tools_secret_refuses_before_any_release(tree, env, message):
+    r = _gitlab_tools_deploy(tree, **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    for value in (TOOLS_GITLAB_AGENT, GITLAB_TOKEN, SPLUNK_BEARER, "short-agent-7731"):
+        assert value not in r.stdout + r.stderr, value
+    # The next ordinary deploy after the refusal is accepted.
+    r = _gitlab_tools_deploy(tree)
     assert r.returncode == 0, r.stderr
     assert "upgrade" in _helm_log(tree)
 

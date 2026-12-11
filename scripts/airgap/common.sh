@@ -1408,7 +1408,9 @@ secret_values_equal() {
 # No Secret named: nothing to read here (the mapper refuses a listed tool without one).
 # With splunk_search listed, the agent's own bearer at the Splunk gateway too (ADR-0017 D4):
 # key presence, the same shape, and in bearer mode a value that is not Open WebUI's bearer
-# (the gateway could not tell its two callers apart).
+# (the gateway could not tell its two callers apart). The agent's own bearer at the GitLab
+# gateway the same way, and in either mode a value that is not the gateway's GitLab token:
+# only the gateway holds that token (ADR-0014 D3).
 require_tool_research_secrets() {
     [ "${TOOL_RESEARCH_ENABLED:-false}" = "true" ] || return 0
     [ -n "${TOOL_RESEARCH_PIPE_SECRET:-}" ] || return 0
@@ -1424,6 +1426,7 @@ require_tool_research_secrets() {
     _tr_splunk=false
     [ -z "${TOOL_RESEARCH_SPLUNK_SECRET:-}" ] || _tr_splunk=true
     [ "$_tr_splunk" != true ] || require_secret_keys "${TOOL_RESEARCH_SPLUNK_SECRET:-}" agent-secret
+    [ -z "${TOOL_RESEARCH_GITLAB_SECRET:-}" ] || require_secret_keys "$TOOL_RESEARCH_GITLAB_SECRET" agent-secret
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     zos_secret_shape_ok "$TOOL_RESEARCH_PIPE_SECRET" pipe-secret ||
         die "E_TOOL_RESEARCH_PIPE_SECRET: Secret $TOOL_RESEARCH_PIPE_SECRET key pipe-secret must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
@@ -1439,6 +1442,18 @@ require_tool_research_secrets() {
         if [ "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ] && [ -n "${SPLUNK_GATEWAY_SECRET:-}" ] &&
             secret_values_equal "$TOOL_RESEARCH_SPLUNK_SECRET" agent-secret "$SPLUNK_GATEWAY_SECRET" bearer-secret; then
             die "E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED: Secret $TOOL_RESEARCH_SPLUNK_SECRET key agent-secret holds the value of Secret $SPLUNK_GATEWAY_SECRET key bearer-secret: the agent's bearer at the Splunk gateway is its own, never Open WebUI's (ADR-0017 D4); neither value is shown"
+        fi
+    fi
+    if [ -n "${TOOL_RESEARCH_GITLAB_SECRET:-}" ]; then
+        zos_secret_shape_ok "$TOOL_RESEARCH_GITLAB_SECRET" agent-secret ||
+            die "E_TOOL_RESEARCH_GITLAB_SECRET: Secret $TOOL_RESEARCH_GITLAB_SECRET key agent-secret must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
+        if [ "${GITLAB_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ] && [ -n "${GITLAB_GATEWAY_SECRET:-}" ] &&
+            secret_values_equal "$TOOL_RESEARCH_GITLAB_SECRET" agent-secret "$GITLAB_GATEWAY_SECRET" bearer-secret; then
+            die "E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret $TOOL_RESEARCH_GITLAB_SECRET key agent-secret holds the value of Secret $GITLAB_GATEWAY_SECRET key bearer-secret: the agent's bearer at the GitLab gateway is its own, never Open WebUI's (ADR-0017 D4); neither value is shown"
+        fi
+        if [ -n "${GITLAB_GATEWAY_SECRET:-}" ] &&
+            secret_values_equal "$TOOL_RESEARCH_GITLAB_SECRET" agent-secret "$GITLAB_GATEWAY_SECRET" gitlab-token; then
+            die "E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret $TOOL_RESEARCH_GITLAB_SECRET key agent-secret holds the value of Secret $GITLAB_GATEWAY_SECRET key gitlab-token: the agent's bearer at the GitLab gateway is never the gateway's GitLab token (ADR-0017 D4; ADR-0014 D3); neither value is shown"
         fi
     fi
 }

@@ -3204,11 +3204,16 @@ release value or script output changes, whatever the keys below hold.
   `GITLAB_GATEWAY_APPROVED_ROLES` (either gateway mode, no group waiver: the agent sees no group
   on the Docs path). No name or value is shown. The call ceiling and timeout are site tunables
   (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The gateway-wide caps
-  count both callers: size them for both. Validate and deploy do not read this Secret: its
-  shape is checked when the agent starts and, in bearer mode, its difference from Open WebUI's
-  bearer when the gateway starts. A Secret that does not exist, or has no `agent-secret` key,
-  leaves the one gateway pod unable to start, which takes the Team model's GitLab tools down
-  too: create it before deploying. The agent reads the tools the gateway lists for it once at
+  count both callers: size them for both. Whenever `TOOL_RESEARCH_GITLAB_SECRET` is set,
+  listed or not, validate and deploy read the Secret before any change and refuse a missing
+  Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_GITLAB_SECRET`), in bearer
+  mode one equal to Open WebUI's bearer, and in either mode one equal to the gateway's
+  `gitlab-token` (`E_TOOL_RESEARCH_GITLAB_SECRET_REUSED`): the agent holds a caller credential for
+  the gateway, never a GitLab token. No value is shown. The agent checks the shape again when it
+  starts and the gateway the difference from Open WebUI's bearer. A helm-direct install skips
+  validate: there a Secret that does not exist, or has no `agent-secret` key, leaves the one
+  gateway pod unable to start, which takes the Team model's GitLab tools down too: create it
+  before deploying. The agent reads the tools the gateway lists for it once at
   start-up: restart the agent after the gateway is Ready, or the mode's GitLab reads stay
   refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
