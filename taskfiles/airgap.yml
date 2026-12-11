@@ -316,6 +316,24 @@ tasks:
         done;
         sh scripts/airgap/prove.sh
 
+  read-whole-probe:
+    desc: Read one named document whole in the agent pod and print a text-free receipt
+    summary: |
+      `sh scripts/airgap/read_whole_probe.sh` (docs/deploy.md#read-whole): one exec of
+      `python -m mainframe_rag.eval.read_whole_probe` in deploy/rag-agent with the pod's
+      read-only keys. DOCUMENT names the stored document id, MEMBER (optional) a member
+      of that converted library. Writes nothing; prints counts, milliseconds and digests,
+      never text. Exit 0 read whole and finished, 1 not, 2 refused name, 3 probe error.
+    requires:
+      vars: [DOCUMENT]
+    env: *operator_env
+    cmds:
+      - >-
+        for _k in $TASK_OP_KEYS; do
+          eval "export ${_k}=\"\${TASK_${_k}:-}\"";
+        done;
+        DOCUMENT={{shellQuote .DOCUMENT}} MEMBER={{shellQuote (.MEMBER | default "")}} sh scripts/airgap/read_whole_probe.sh
+
   validate:
     desc: Validate bundle, workspace and configuration without mutating
     summary: |
@@ -386,3 +404,21 @@ tasks:
           eval "export ${_k}=\"\${TASK_${_k}:-}\"";
         done;
         sh scripts/airgap/config.sh {{.CLI_ARGS}}
+
+  qualify-tools:
+    desc: Qualify tool-directed research against this deployment's model, read-only
+    summary: |
+      `sh scripts/airgap/qualify_tools.sh [--tools dataset_read[,manuals_search]] [--repeats N] [--calibration]`.
+      Pass flags after `--`. Runs the scenario rows in one agent pod against fixture
+      sources the run starts itself (no z/OS, Splunk or GitLab; the agent's start-up makes
+      one read-only Qdrant version read), changes no cluster object, and prints a text-free
+      receipt; exit 0 when every row meets the thresholds, which are proposed, pending the
+      maintainer: necessary, not sufficient for a tool switch (docs/deploy.md#owui-tool-research).
+      docs/eval.md#tool-research-qualification
+    env: *operator_env
+    cmds:
+      - >-
+        for _k in $TASK_OP_KEYS; do
+          eval "export ${_k}=\"\${TASK_${_k}:-}\"";
+        done;
+        sh scripts/airgap/qualify_tools.sh {{.CLI_ARGS}}
