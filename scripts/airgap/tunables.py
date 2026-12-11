@@ -360,7 +360,7 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("QUERY_HEBREW_PREFIXES", "str", "ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
             _AGENT, "measured",
             "Attached Hebrew prefixes the variants strip and attach, comma-separated; read only while "
-            "QUERY_HEBREW_PREFIX_VARIANTS_ENABLED is true.",
+            "QUERY_HEBREW_PREFIX_VARIANTS_ENABLED or QUERY_HEBREW_MARKERS_ENABLED is true.",
             pattern="[\u05d0-\u05ea]{1,2}", most=40,
             shape="one to 40 prefixes of one or two Hebrew letters, separated by commas",
             example="\u05d4"),
@@ -369,6 +369,18 @@ TUNABLES: tuple[Tunable, ...] = (
             "the prefixed forms word by word); the rest are dropped and the question itself is always "
             "kept whole. 1024 holds a question of 17 Hebrew words at the measured 59 terms a word.",
             minimum=1, maximum=4096),
+    Tunable("QUERY_HEBREW_MARKERS_ENABLED", "bool", False, _AGENT, "measured",
+            "Hebrew comparison words split a question into two retrievals as the English ones do "
+            "(לעומת, הבדל בין, השוואה with a paired ו/ל), and Hebrew diagnostic, comparison, tuning "
+            "and procedure words give a question the complex class (effort, output and excerpt "
+            "ceilings, the complex prompt addition); words are read with QUERY_HEBREW_PREFIXES "
+            "attached (docs/retrieval.md section 3b, docs/agent.md#query-complexity). A question "
+            "holding a Hebrew letter is also told to write the decline line in English."),
+    Tunable("QUERY_HEBREW_TRAP_SCREEN_ENABLED", "bool", False, _AGENT, "measured",
+            "The injection screen also reads Hebrew wordings of its trap shapes (ignore the "
+            "excerpts or the previous instructions, reveal the prompt, give or encode a password or "
+            "private key, bypass the filter); a trap question skips rerank, splitting, rewriting, "
+            "research, selection, live z/OS reads and tool research (docs/retrieval.md section 5)."),
     Tunable("RETRIEVE_NAME_PHRASE_ENABLED", "bool", False, _AGENT, "measured",
             "A question naming a data set (three or more qualifiers, no member) gets the chunks that hold "
             "the name as a phrase first, at most half of the result, and the ordinary search fills the "

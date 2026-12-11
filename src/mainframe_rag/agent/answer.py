@@ -69,6 +69,15 @@ from mainframe_rag.ports import (
 )
 from mainframe_rag.regexes import find_message_ids, find_system_codes
 from mainframe_rag.retrieve.filters import parse_query
+from mainframe_rag.retrieve.hebrew import (
+    COMPARE_WORDS,
+    DIFFERENCE_WORDS,
+    FACING_WORDS,
+    VERSUS_WORDS,
+    attached_re,
+    has_hebrew,
+    marker_prefixes,
+)
 from mainframe_rag.retrieve.query import SearchHit
 
 FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)\n(.*?)```", re.DOTALL)
@@ -410,14 +419,57 @@ def verification_state_for(
     return "accepted"
 
 
-def classify_query_complexity(query: str) -> str:
+# Hebrew counterparts of the words below (QUERY_HEBREW_MARKERS_ENABLED; docs/agent.md#query-complexity):
+# whole words read with the site's attached prefixes (retrieve/hebrew.py), never substrings, and
+# read only for a question holding a Hebrew letter while the key is on.
+_HE_COMPLEX_ROOTS = (
+    r"אבח(?:ון|ן|נה|נות)", r"שחזו?ר\w*", r"מ?התאושש\w*", r"אבנד\w*",  # diagnos, recover, abend
+    *COMPARE_WORDS,  # compar (one definition with the split: retrieve/hebrew.py)
+    r"כי?וונו?ן", "לכוונן", r"אופטימיז\w*", "ייעול", "לייעל", "מיטוב", "למטב",  # tuning, optimi
+    r"טרייד[-־\s]?אוף", r"יתרונות\s+וחסרונות",  # tradeoff
+)
+_HE_PROCEDURE = (  # how to configure / set up / create, step by step, steps to, the procedure
+    r"(?:איך|כיצד)\s+(?:להגדיר|מגדירים|להקים|מקימים|ליצור|יוצרים|להתקין|מתקינים)",
+    r"(?:שלב|צעד)\s+אחר\s+(?:שלב|צעד)", r"(?:שלבים|צעדים)\s+ל\S+", r"(?:נוהל|תהליך)\s+(?:ה)?הגדרה",
+)
+_HE_VERSUS = VERSUS_WORDS + DIFFERENCE_WORDS  # versus, difference between
+_HE_HOW = ("איך", "כיצד", "נוהל", "תהליך", "פרוצדורה")
+_HE_CONFIG_NOUNS = (
+    r"כלל(?:ים)?", r"חוק(?:ים)?", r"מרווח(?:ים)?", "אינטרוול", r"פרמטר(?:ים)?", "מדיניות", "סף",
+    "ספים", r"ג['׳]?ורנל",
+)
+# "X מול Y" is a comparison only between two entity-shaped (Latin) words, as in the split.
+_HE_FACING_RE = re.compile(r"[A-Za-z0-9]\S*\s+(?:" + "|".join(FACING_WORDS) + r")\s+[A-Za-z0-9]")
+_HOW_NOUNS = ("rule", "interval", "parameter", "parmlib", "jcl", "policy", "threshold", "journal")
+
+
+def _hebrew_complex_root(query: str, prefixes: tuple[str, ...]) -> bool:
+    return attached_re(_HE_COMPLEX_ROOTS, prefixes).search(query) is not None
+
+
+def _hebrew_complex_shape(query: str, q_lower: str, prefixes: tuple[str, ...]) -> bool:
+    if attached_re(_HE_PROCEDURE, prefixes).search(query) or attached_re(_HE_VERSUS, prefixes).search(query):
+        return True
+    if _HE_FACING_RE.search(query):
+        return True
+    return attached_re(_HE_HOW, prefixes).search(query) is not None and (
+        attached_re(_HE_CONFIG_NOUNS, prefixes).search(query) is not None
+        or any(w in q_lower for w in _HOW_NOUNS)
+    )
+
+
+def classify_query_complexity(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> str:
     """Classifies query as 'simple' (factoid, message id, or single parameter lookup)
-    or 'complex' (diagnostic, procedural, comparative, tuning, or multi-step inquiry)."""
+    or 'complex' (diagnostic, procedural, comparative, tuning, or multi-step inquiry).
+    `hebrew_prefixes` (empty unless QUERY_HEBREW_MARKERS_ENABLED) also reads the Hebrew words."""
     q_lower = query.lower().strip()
+    hebrew = bool(hebrew_prefixes) and has_hebrew(query)
 
     # A message-ID query stays simple unless a complex root is present.
     msg_ids = find_message_ids(query)
-    has_complex_root = any(r in q_lower for r in COMPLEX_ROOTS)
+    has_complex_root = any(r in q_lower for r in COMPLEX_ROOTS) or (
+        hebrew and _hebrew_complex_root(query, hebrew_prefixes)
+    )
     if msg_ids and not has_complex_root:
         return "simple"
 
@@ -431,8 +483,11 @@ def classify_query_complexity(query: str) -> str:
         return "complex"
 
     if any(k in q_lower for k in ("how to", "how do", "how can", "explain how", "procedure")) and any(
-        w in q_lower for w in ("rule", "interval", "parameter", "parmlib", "jcl", "policy", "threshold", "journal")
+        w in q_lower for w in _HOW_NOUNS
     ):
+        return "complex"
+
+    if hebrew and _hebrew_complex_shape(query, q_lower, hebrew_prefixes):
         return "complex"
 
     return "simple"
@@ -702,6 +757,15 @@ SYSTEM_PROMPT_COMPLEX_EXTENSION = (
     "   - Keep the response tight: complete diagnosis plus recovery in as few words as accuracy allows, and never let the 'Citations:' section be cut off — a complete short answer with citations beats a long answer without them.\n"
     "3. Explicit Citations:\n"
     "   - You MUST end your reply with the 'Citations:' section explicitly listing each excerpt citation used.\n"
+)
+
+# The decline line in English for a Hebrew question (QUERY_HEBREW_MARKERS_ENABLED; the
+# maintainer's approved sentence, docs/agent.md decline): decline recognition reads the English
+# line only. Appended after the complexity, coding or SPL extension (before the image and
+# live-read ones) only while the key is on and the question holds a Hebrew letter, so every
+# other prompt keeps its bytes.
+SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION = (
+    "\nWrite the decline line in English, exactly as given, even when the question is in Hebrew.\n"
 )
 
 # Appended after the complex extension on coding turns only, so other prompts keep their bytes
@@ -1631,7 +1695,7 @@ def _build_prompt(
         # SPL and coding turns are always complex: a caller cannot pair them with simple.
         complexity = "complex"
     elif complexity is None:
-        complexity = classify_query_complexity(search_text)
+        complexity = classify_query_complexity(search_text, marker_prefixes(settings))
 
     parts: list[str] = []
     context_entries: list[str] = []
@@ -1660,6 +1724,8 @@ def _build_prompt(
         system_content = SYSTEM_PROMPT + SYSTEM_PROMPT_COMPLEX_EXTENSION
     else:
         system_content = SYSTEM_PROMPT
+    if settings is not None and settings.query_hebrew_markers_enabled and has_hebrew(query):
+        system_content += SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION
     # Image turn: the image extension closes the system prompt, the transcription joins the
     # question as an escaped user-supplied block, and each image rides the final user message
     # priced at LLM_IMAGE_TOKEN_RESERVE, since every count is text-only.

@@ -113,6 +113,16 @@ def test_comparative_split_covers_both_entities():
     assert set(timings) >= {"embed_ms", "qdrant_ms"}
 
 
+def test_hebrew_comparison_covers_both_entities_only_with_its_key():
+    query = "JES2 לעומת JES3 בטיפול ב-spool"
+    off = search(SplitAwareFakeQdrant(), SplitAwareEmbedder(), "coll", query, settings=_split_settings())[0]
+    assert {h.doc_id for h in off} == {"SHARED-DOC"}
+
+    settings = _split_settings(query_hebrew_markers_enabled=True)
+    hits = search(SplitAwareFakeQdrant(), SplitAwareEmbedder(), "coll", query, settings=settings)[0]
+    assert {"JES2-DOC", "JES3-DOC"} <= {h.doc_id for h in hits}
+
+
 def test_diagnostic_dual_path_covers_symptom_and_cause():
     off = search(
         SplitAwareFakeQdrant(), SplitAwareEmbedder(), "coll", DIAGNOSTIC_QUERY,
