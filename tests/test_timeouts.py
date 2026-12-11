@@ -213,6 +213,9 @@ class _ModelServer:
             **kw,
         )
 
+    def server_address_port(self) -> int:
+        return self.server.server_address[1]
+
     def close(self) -> None:
         self.stop.set()
         self.server.shutdown()
@@ -297,6 +300,53 @@ async def test_abandoned_model_streams_release_their_connections():
         server.close()
     assert [r.content for r in results] == ["pooled"] * 11
     assert server.held <= 10
+
+
+
+@pytest.mark.anyio
+async def test_agent_lifespan_pools_queue_calls_beyond_the_configured_connection_limit(monkeypatch):
+    """HTTP_MAX_CONNECTIONS bounds every HTTP pool the lifespan builds (shared async, shared sync,
+    reasoning client): N+1 concurrent calls on each hold at most N connections and complete."""
+    import asyncio
+
+    server = _ModelServer()
+    url = f"http://127.0.0.1:{server.server_address_port()}/v1"
+    for key, value in {
+        "QDRANT_URL": "http://localhost:6333", "EMBED_MODE": "hash", "ALLOW_HASH_MODE": "true",
+        "LLM_BASE_URL": url, "LLM_MODEL_REASONING": "test-reasoning-model",
+        "LLM_TOKEN_COUNT_SOURCE": "estimate", "ANSWER_TIMEOUT_S": "3", "EMBED_TIMEOUT_S": "3",
+        "HTTP_MAX_CONNECTIONS": "10", "HTTP_MAX_KEEPALIVE_CONNECTIONS": "5",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    class FakeAsyncQdrantClient:
+        def __init__(self, **kw):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("qdrant_client.AsyncQdrantClient", FakeAsyncQdrantClient)
+    question = [ChatMessage(role="user", content="q")]
+    body = {"model": "test-reasoning-model", "messages": [{"role": "user", "content": "q"}]}
+    held: dict[str, tuple[int, int]] = {}
+
+    async def burst(name, call):
+        server.posts = 0
+        server.arm(hold_for=11)
+        await asyncio.gather(*(call() for _ in range(11)))
+        held[name] = (server.posts, server.held)
+
+    try:
+        async with app_mod.lifespan(app_mod.app):
+            await burst("async", lambda: app_mod.http.post(f"{url}/chat/completions", json=body))
+            await burst("sync", lambda: asyncio.to_thread(
+                app_mod.http_sync.post, f"{url}/chat/completions", json=body))
+            await burst("model", lambda: app_mod.llm.achat(question))
+    finally:
+        server.close()
+    assert {name: posts for name, (posts, _) in held.items()} == {"async": 11, "sync": 11, "model": 11}
+    assert {name: count <= 10 for name, (_, count) in held.items()} == {"async": True, "sync": True, "model": True}
 
 
 def test_agent_lifespan_timeouts_and_retries(monkeypatch):
