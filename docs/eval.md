@@ -823,7 +823,7 @@ anchoring (`CHAT_FOLLOWUP_ANCHOR_ENABLED`), a 4000-character prior-turn cut
 (`ANSWER_EXPAND_ENABLED`). No pre-merge evidence exists for them
 on the site model; this visit is the deciding measurement. The release's
 defaults are the baseline. The visit runs in this order: step 0 (settings
-and probes), the A sessions on the old build (f117160c, `--hit-limit 8`),
+and probes), the A sessions on the old build ([its flags](#site-old-side-flags)),
 the upgrade, the B sessions on the new defaults, then the
 [ablation arms](#site-ablation-arms), each switching one feature off in
 `airgap.env` (anchor off, history 1000, count tokenize, depth 8/3, coding
@@ -850,9 +850,8 @@ tokens, an effort arm follows the ablations (`LLM_EXTRA_BODY` /
 `LLM_EFFORT_TRANSPORT`, [model request arguments](agent.md#model-request-arguments)).
 `--probe-count` says whether `/tokenize` or the completion-usage count serves
 this gateway, which decides what the `count-tokenize` arm can change.
-f117160c lacks it: on f117160c run `--probe-args` only, and run
-`--probe-count` after the candidate is deployed, before the first B
-session.
+On an old build whose `probe_gateway.py` lacks it, run `--probe-args`
+only there, and `--probe-count` before the first B session.
 
 **Where.** The bastion pod (devkit image, Python 3.14 with the dev lock),
 through `oc port-forward` with the operator's namespace session. The Route is
@@ -878,9 +877,10 @@ run() {  # $1 = session label, $2 = endpoint, then extra flags
     --out "$label-$endpoint.json" --summary "$label-$endpoint.md" \
     --export "$label-$endpoint.export.json" "$@" 2>"$label-$endpoint.log"
 }
-run T0 answer --subset 24 --hit-limit 8   # timed 24-row run first (on f117160c)
-run A1 answer --all --repeats 2 --hit-limit 8   # the full session, both endpoints
-run A1 chat --all --repeats 2 --hit-limit 8
+OLD=''   # the old side's hit limit (below), e.g. OLD='--hit-limit 8'
+run T0 answer --subset 24 $OLD   # timed 24-row run first (on the old build)
+run A1 answer --all --repeats 2 $OLD   # the full session, both endpoints
+run A1 chat --all --repeats 2 $OLD
 ```
 
 - Always pass `--golden evals/golden.jsonl` explicitly. Never the holdout:
@@ -897,27 +897,25 @@ run A1 chat --all --repeats 2 --hit-limit 8
 
 | Session | Build | When |
 |---|---|---|
-| A1 | old (f117160c) | the day before the upgrade |
+| A1 | old | the day before the upgrade |
 | A2 | old | just before deploying |
 | B1 | candidate | after the post-deploy smoke |
 | B2 | candidate | the next day |
 | C | candidate | after B2: one pass at `--temperature 0.2 --repeats 1`, both endpoints; it confirms, it never decides |
 
-A is the old release (f117160c, every feature off); B is this
-release with its defaults. A1 against A2 is the noise between sessions on an
-unchanged build. Every A run passes `--hit-limit 8`: f117160c retrieves
-8 hits per answer, and the eval's own default is the candidate agent's
-16, so without it the A sibling pool (`gold_retrieved`, citation recall)
-would be deeper than the answer it scores. The B runs pass neither flag.
-A follow-up-kinds run (`--turns 2 --follow-up ...`) against f117160c
-also passes `--prior-cap 1000`, its deployed cut (the candidate's default
-is 4000); `--prior-cap` needs `--follow-up`, and a plain `--turns 2` run
-reads the cut from the agent default instead (see `prior_answer_chars`).
-Check that `params.hit_limit` is 8 in every A export and absent in every
-B export, that
-`coverage.build_id` equals `build_id_end` in every export, that both A
-sessions name the same build, and that `params.sample.ids_sha256` and the
-dataset sha256 match across all sessions.
+<a id="site-old-side-flags"></a>
+A is the old release as deployed; B is this release with its defaults. A1
+against A2 is the noise between sessions on an unchanged build. The eval's
+defaults are the candidate's, so A runs declare the old build's values where
+they differ: `$OLD` holds `--hit-limit` with its `ANSWER_HIT_LIMIT` (a release
+without the key retrieves 8), and a follow-up-kinds run (`--follow-up`) adds
+`--prior-cap` with its `CHAT_MAX_PRIOR_TURN_CHARS`. Take each
+from step 0's receipt or, unset, from the settings table of `docs/agent.md` in
+the old workspace. The B runs pass neither flag. Check that
+`params.hit_limit` is `$OLD`'s in every A export and absent in every B
+export, that `coverage.build_id` equals `build_id_end` in every export, that
+both A sessions name the same build, and that `params.sample.ids_sha256` and
+the dataset sha256 match across all sessions.
 
 **What may leave the gap.** Only the `*.export.json` files and a receipt: the
 old and candidate commit SHAs, the agent image digests, the model name and the

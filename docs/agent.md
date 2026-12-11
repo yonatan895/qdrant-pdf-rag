@@ -2408,8 +2408,8 @@ check, so the operator path refuses the tool there, and the lane's tool list nam
 one exception). ADR-0017 D6 offers no Splunk tool before the paced check and an approved
 operation deadline, and the build enforces it: the agent's start-up, the chart and
 validate/deploy refuse `splunk_search` unless `TOOL_RESEARCH_SPLUNK_PACED_CHECK` is true (the
-operator's record that the paced check passed: D8 names a receipt recorded with the
-qualification run, but no key or form code can read) and the operation deadline exceeds 300 s.
+operator's record of a passed paced check; code cannot verify it) and the operation
+deadline exceeds 300 s.
 <a id="tool-research-paced-lift"></a>Until the paced check is recorded, a tool-research turn's
 operation deadline stays below 300 s whatever `ROUTE_TIMEOUT_S` is (D6's interim rule:
 `TOOL_RESEARCH_DEADLINE_S` ends at 299 s, and while it is unset a `REQUEST_DEADLINE_S` of 300 s
@@ -2419,7 +2419,8 @@ at validate, deploy and the chart, and below 3600 s (the route's own ceiling) in
 which never sees the route; `TOOL_RESEARCH_DEADLINE_S` then takes 1 to 3599. What a site sets
 to switch the tool on, in order:
 1. Pass the paced check over the whole path at the site (D6, D8), after the read-only checks of
-   a Route above 300 s ([route timeout](deploy.md#route-timeout)).
+   a Route above 300 s ([route timeout](deploy.md#route-timeout)). No site command runs it yet;
+   the Kind lane's paced phases use stand-ins.
 2. `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`, `ROUTE_TIMEOUT_S` of 302 or more, and
    `TOOL_RESEARCH_DEADLINE_S` above 300 and below the route (for example 600 and 599); the
    request deadline of every other request stays as it is. Stage budget plus answer reserve
