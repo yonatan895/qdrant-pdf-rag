@@ -42,6 +42,9 @@ _CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _BIDI_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
+# The tag block U+E0000-E007F: invisible, and able to spell text a reader never sees. Only this
+# block: the variation selectors (U+FE00-FE0F, U+E0100-E01EF), U+00AD and the direction marks stay.
+_TAG_RE = re.compile("[\U000e0000-\U000e007f]")
 # Typographic ligatures some fonts emit inside words ("con\ufb01guration"):
 # spelled out so a typed query matches (#870). Only U+FB00-FB06; blanket NFKC
 # would also rewrite full-width, superscript and other forms the corpus uses.
@@ -52,13 +55,20 @@ _LIGATURES = str.maketrans({
 
 
 def sanitize_page_text(text: str) -> str:
-    """Drop control, bidi-override, and zero-width characters from text
+    """Drop control, bidi-override, zero-width and tag characters from text
     extracted from a PDF page, and spell typographic ligatures out (#870).
     Other printable content is untouched."""
     text = _CSI_RE.sub("", text)
     text = _CONTROL_RE.sub("", text)
     text = _BIDI_RE.sub("", text)
+    text = _TAG_RE.sub("", text)
     return _ZERO_WIDTH_RE.sub("", text).translate(_LIGATURES)
+
+
+def tag_characters(text: str) -> int:
+    """How many tag characters `sanitize_page_text` drops from `text`: a count for logs and
+    reports, never the characters."""
+    return len(_TAG_RE.findall(text))
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +95,10 @@ class ParsedDoc:
     header_fields: tuple[tuple[str, str], ...] = ()
     # How a text document was read, "markdown" or "plain_text" (text_doc); empty for a PDF.
     text_kind: str = ""
+    # Counts for the ingest log and reports, never stored: tag characters the sanitizer dropped
+    # from the page text, and Markdown comments the text reader dropped (text_doc).
+    tag_characters_dropped: int = 0
+    comments_dropped: int = 0
 
 
 def sha256_file(path: Path) -> str:
@@ -562,7 +576,14 @@ def _page_label(page: pymupdf.Page) -> str | None:
 
 
 def _extract_page_texts(doc: pymupdf.Document) -> tuple[list[str], list[str | None]]:
-    """Page texts sanitized at extraction plus page labels, in page order.
+    """Page texts and page labels (`extract_page_texts_counted` without the count)."""
+    texts, labels, _ = extract_page_texts_counted(doc)
+    return texts, labels
+
+
+def extract_page_texts_counted(doc: pymupdf.Document) -> tuple[list[str], list[str | None], int]:
+    """Page texts sanitized at extraction plus page labels, in page order, and the number of
+    tag characters dropped from the page texts (a count for the ingest log).
 
     Lives beside the other payload rules (hashed into extraction_rules_version)
     and is unit-testable with a stub document: control/bidi/zero-width
@@ -574,8 +595,11 @@ def _extract_page_texts(doc: pymupdf.Document) -> tuple[list[str], list[str | No
     """
     page_texts: list[str] = []
     page_labels: list[str | None] = []
+    tags = 0  # tag characters dropped from the page texts: a count for the log
     for i in range(doc.page_count):
         page = doc[i]
-        page_texts.append(sanitize_page_text(extract_page_text(page)))
+        raw = extract_page_text(page)
+        tags += tag_characters(raw)
+        page_texts.append(sanitize_page_text(raw))
         page_labels.append(_page_label(page))
-    return page_texts, page_labels
+    return page_texts, page_labels, tags

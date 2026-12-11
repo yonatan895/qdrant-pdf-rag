@@ -852,3 +852,23 @@ generation built before it is refused by an ordinary ingest and rebuilt by
 rules versions: every rules change still re-embeds every chunk.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-11 Hidden text is not stored: tag characters and Markdown comments
+
+Ingest no longer stores two kinds of text a reader never sees
+([ingest](ingest.md#text-documents-text_docpy)). The page-text sanitizer drops the
+Unicode tag block (U+E0000-E007F) from every PDF page, title, bookmark, page
+label and text document; Hebrew text, the direction marks, variation selectors
+and the soft hyphen are stored as before. A Markdown document's HTML comments
+and `[//]: # (note)` lines are dropped outside front matter, fenced code and
+inline code; an opener with no closer stays text, and every other line keeps
+its place, so a document's outline and pages are those of the same document
+with its comments deleted by hand. Plain-text documents are unchanged. Ingest
+logs one `hidden_text_dropped` line with the counts for a document that had
+either, and `text_check plan` reports the counts; the dropped text is never
+logged. Both are fixed rules, not site keys. A document with neither stores
+the same chunk ids, chunk types, payload and vectors as before. The extraction
+rules version changes; this rides the same re-embed as the stored dense-input
+digest ([install and ops](install_and_ops.md#upgrade-across-a-rules-change)).
+
+Nothing is removed from the extension surface.

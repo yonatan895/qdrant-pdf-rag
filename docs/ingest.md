@@ -176,13 +176,26 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   label would name another page. Printable content is otherwise kept as
   written: ingest does not judge a `, p.` or doc number inside a title or
   label; the citation builder owns that refusal ([retrieval](retrieval.md)).
-- `sanitize_page_text` drops CSI sequences, C0 controls, bidi marks, and
-  zero-width chars **in that order**, preserving `\t` and `\n`, then spells
+- `sanitize_page_text` drops CSI sequences, C0 controls, bidi marks, tag
+  characters (the tag block U+E0000-E007F, invisible and able to spell text no
+  reader sees) and zero-width chars **in that order**, preserving `\t` and `\n`, then spells
   the typographic ligatures U+FB00–FB06 out as letters (`ﬁ` → `fi`) so
   typed queries match; all other printable bytes (including JCL padding,
-  full-width forms and private-use glyphs) are byte-identical. Sanitizing
+  full-width forms and private-use glyphs) are byte-identical. Not covered,
+  and kept as written: the variation selectors (U+FE00-FE0F, U+E0100-E01EF),
+  the soft hyphen U+00AD, the direction marks U+200E, U+200F and U+061C, the
+  word joiner and invisible operators U+2060-2064, and every other character.
+  It applies to every caller: page text, the metadata title, bookmark titles,
+  page labels and text documents. Sanitizing
   happens **before** chrome stripping — fractured control bytes would
-  otherwise break line matching.
+  otherwise break line matching. The parse worker counts the tag characters
+  it drops from a document's page text (a text document: from the whole
+  file), and the Markdown reader the comments it drops (Text documents,
+  below); when either count is above zero, ingest logs one line
+  `{"doc_id", "action": "hidden_text_dropped", "tag_characters", "comments"}`
+  for the document, counts only, never the text. These are fixed rules, not
+  site keys: a key that let a site store hidden text would reopen what the
+  rule closes, and changing either rule changes the rules version anyway.
 - `sha256_file` reads in 1 MiB chunks. The parent hashes each PDF once for
   the inventory skip-check and passes the digest through
   `parse_pdf(sha256=...)` so workers never re-read the file.
@@ -198,15 +211,16 @@ a text file as a document of its own, with pages, so a missed dispatch would
 not fail).
 
 What is stored is the file's text in the order it was written (logical order,
-in any script). The reader changes five things and nothing else:
+in any script). The reader changes six things and nothing else:
 
 1. **Extract-time sanitising, the PDF path's own** (`sanitize_page_text`):
    terminal escape sequences, C0 controls except tab and line ends, DEL, the
    bidirectional embedding, override and isolate controls (U+202A-202E,
-   U+2066-2069), zero-width characters (U+200B-200D) and every U+FEFF
+   U+2066-2069), zero-width characters (U+200B-200D), every U+FEFF
    (a leading byte-order mark and the same character anywhere else in the
-   text) are removed; ligatures U+FB00-FB06 are spelled out. The direction marks
-   U+200E, U+200F and U+061C are kept, as are combining marks, Hebrew points,
+   text) and the tag block U+E0000-E007F are removed; ligatures U+FB00-FB06
+   are spelled out. The direction marks U+200E, U+200F and U+061C are kept, as
+   are variation selectors, the soft hyphen, combining marks, Hebrew points,
    no-break spaces and every other character.
 2. **Line ends**: CR LF, CR, NEL, LS and PS each become one LF.
 3. **Heading lines**: in Markdown, an ATX heading line of level 1 to 3 is
@@ -219,7 +233,13 @@ in any script). The reader changes five things and nothing else:
    as structure is removed, so a line of the unified Markdown form (the Word
    migration tool's output) is stored as its author wrote it. The rule is the
    exact inverse of that tool's writer and is defined below ("Escapes").
-5. **Pages**: a Markdown file starts a new page at each heading of level 1
+5. **Comments** (Markdown only, outside front matter, fenced code blocks and
+   inline code spans; `text_doc.read_markdown`): an HTML comment and a
+   reference comment line, both hidden when the file is rendered, are removed
+   before the line's structure is read. Each line of the file stays one line:
+   a comment over several lines leaves its line ends. The rule is defined
+   below ("Comments").
+6. **Pages**: a Markdown file starts a new page at each heading of level 1
    to 3, unless the page so far holds only headings and blank lines (a
    heading with no text of its own shares the page of the next one). A
    plain-text file is one page.
@@ -229,8 +249,8 @@ excerpt differs from the page text in blanks only: a paragraph loses its
 leading and trailing blanks (the first line of a column listing loses its
 indent), a run of blank lines is one, code lines are grouped by statement and
 a paragraph longer than a chunk is cut by length, where the next chunk may
-repeat the end of the one before it. No visible character is added, dropped or
-moved.
+repeat the end of the one before it. No character a rendered Markdown file or a
+plain-text file shows is added, dropped or moved.
 
 Structure:
 
@@ -256,9 +276,16 @@ Structure:
   document id, and every chunk cites page 1.
 - **Product, version and vendor** come from the run's labels, then the corpus
   layout (§1); never from the text.
+- **Comments** do not count as text: a heading inside a comment is not a
+  heading, and a section whose only text was a comment shares the page of the
+  next heading, as a section with no text does. So in a document with comments
+  the outline and page numbers are those of the same document with its comments
+  deleted by hand, line ends kept; every chunk cites the page and heading its
+  remaining text is under. A document without comments is read exactly as
+  before.
 - **Page label** is empty: a text document has no printed folio. Its
   citations read `<doc id> <title>, <heading path>, p. PDF n`, where n is
-  the reader's page (5. above), not a page of a PDF. The citation string is
+  the reader's page (6. above), not a page of a PDF. The citation string is
   `retrieve.query.format_citation`'s, unchanged.
 
 Escapes. The Word migration tool writes a unified Markdown form; on a body
@@ -304,12 +331,57 @@ table row the tool writes as `| REXX | say a \|\| b |` is stored as
 - Nowhere else: a backslash in the middle of any other line, in front matter,
   inside a fenced code block and in a `.txt` file is text.
 
+Comments. A Markdown file's comments are hidden when it is rendered (in
+GitLab, for example), so the reader does not store them
+(`text_doc.read_markdown`, `text_doc._Comments`). The rule, on each line after
+the characters below are removed and before anything else is read:
+
+- **HTML comment**: `<!--`, then up to and including the first `-->` after
+  it (`<!-->` and `<!--->` are whole comments, as CommonMark reads them). An
+  opener that starts a line (at most three spaces before it) may close on a
+  later line: the lines between hold only comment text (a heading or a fence
+  line there is not one) and are stored empty, and the line that closes it
+  keeps what follows `-->`, read as any other line's text. An opener anywhere
+  else must close on its own line. An opener with no closer (a line-start
+  opener with no `-->` after it in the file; any other with none on its line)
+  is text, and so is everything after it: an unclosed opener never hides the
+  rest of the document.
+- **Reference comment line**: a link reference definition whose label is
+  `//` and whose target is `#`, alone on its line (at most three spaces
+  before it), with or without a title in double quotes, single quotes or
+  parentheses: `[//]: # (note)`, `[//]: # "note"`, `[//]: #`. It is a
+  definition only when it does not continue a paragraph: the line before is
+  blank (or held only a comment), a heading, the end of a fence, another such
+  line, or there is none. The line is stored empty.
+- **Not comments, stored as written**: front matter; every line of a fenced
+  code block, its fence lines included; an inline code span (a run of
+  backticks to the next run of the same length in its paragraph, so a span
+  may cross a line end but never a blank line, a fence line or a line that
+  opens with `<!--`); a line that starts with four spaces or a tab (it may be
+  code); an opener after an odd run of backslashes (`\<!--`); and every
+  `.txt` file. In such places the comment marks are content.
+- **What stays where**: the text before an opener and after its closer stays
+  on its line, the line ends inside a comment stay, so every line of the file
+  is one line of the reader's (`tools/text_check` reads each line's stored
+  form from the same function). A heading line is read as written and stored
+  as its words without the comment (`## Steps <!-- omit in toc -->` is the
+  heading `Steps`); a line that becomes a heading only once a comment is
+  gone is text. The header block is read from the lines without their
+  comments: a comment after a field value is not part of it, and a comment
+  line under the block ends the block as a blank line does.
+
+Each line is still read in a fixed number of passes: the closers and the
+code-span ends are found from positions computed once over the file. The
+reader counts the comments it drops (`comments_dropped` in `text_check plan`,
+the `hidden_text_dropped` log line, §2 under `sanitize_page_text`); the dropped text is never
+printed or logged.
+
 Characters removed before structure is read. The reader sanitises the whole
 file first (1. above) and reads headings, fences, front matter, table rows and
 escapes on what is left, so the tool must decide each escape on its text
 without these characters. Removed before structure is read: U+0000-0008,
 U+000B, U+000C, U+000E-001F, U+007F, U+200B-200D, U+202A-202E, U+2066-2069,
-U+FEFF, and a terminal escape sequence (ESC `[`, parameter bytes, one final
+U+FEFF, U+E0000-E007F, and a terminal escape sequence (ESC `[`, parameter bytes, one final
 byte) as a whole. Line ends: U+000A, U+000D, U+0085, U+2028 and U+2029 each
 end a line before structure is read, wherever they stand in a paragraph.
 Every other character stays and is read as written; a line that starts with

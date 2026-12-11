@@ -16,9 +16,11 @@ UTF-8, a heading ingest skips by name, the size and line bounds, no text), the p
 outline entries and chunks it would store, whether a Markdown file's header block is
 recognised (header_block: recognised, near_form when one blank added or removed on one
 line would make it so, not_recognised, or plain_text), whether its Source is stored split
-or only whole (header_source_form: split, whole, or none without fields), and how many
+or only whole (header_source_form: split, whole, or none without fields), how many
 header keys each chunk would carry (header_fields: the eight, the three parts of Source
-when it splits, the Version line and each English line stored, so 0 or 8 to 14; never a value), and the numbers of the lines
+when it splits, the Version line and each English line stored, so 0 or 8 to 14; never a value),
+how many tag characters and Markdown comments the reader drops (tag_characters_dropped,
+comments_dropped; counts only), and the numbers of the lines
 that look like literal credentials (the converter's pattern, tools/text_to_pdf.py). Ingest itself does
 not look for credentials: review those lines before the file enters the corpus.
 
@@ -393,6 +395,9 @@ def plan(path: Path) -> dict[str, Any]:
         header_fields=len(text.parsed.header_fields),
         header_source_form=("split" if any(key == "header_migrated" for key, _ in text.parsed.header_fields)
                             else "whole" if text.parsed.header_fields else "none"),
+        # What the reader drops as hidden text (docs/ingest.md section 2): counts, never the text.
+        tag_characters_dropped=text.parsed.tag_characters_dropped,
+        comments_dropped=text.parsed.comments_dropped,
     )
     if not chunks:
         return {**receipt, "result": "refused", "refusal": "no_text"}
