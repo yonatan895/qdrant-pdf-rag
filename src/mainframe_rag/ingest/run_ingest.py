@@ -842,14 +842,20 @@ def resolve_workers(requested: int | None, settings: Settings) -> int:
     return max(1, min(int(base), cap))
 
 
+# One INFO line per HTTP request: contextual ingest sends a request per chunk, so these stay
+# out of the worker's output; the embed diagnostics report requests by count and failure.
+_WORKER_QUIET_LOGGERS = ("httpx2",)
+
+
 def _init_worker_logging(level: int) -> None:
-    """Parse-pool initializer. A spawn worker starts with no logging set up, so without this its
-    INFO lines (the embedding request summary among them) were dropped and its warnings printed
-    bare. Each worker installs the parent's JSON handler on the stderr it inherits and takes the
-    parent's root level (an int, so the initializer cannot raise and break the pool). A record
-    is one write of one line (docs/ingest.md section 9, logs)."""
+    """Parse-pool initializer: a spawn worker, which starts with no logging set up, installs the
+    parent's JSON handler on the stderr it inherits at the parent's root level (an int, so the
+    initializer cannot raise and break the pool). A record is one write of one line
+    (docs/ingest.md section 9, logs)."""
     configure_logging()
     logging.getLogger().setLevel(level)
+    for name in _WORKER_QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(max(level, logging.WARNING))
 
 
 def _load_worker_settings() -> Settings:

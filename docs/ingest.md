@@ -2160,9 +2160,13 @@ thread pool.
   (`--log-level`). What a worker logs itself, such as the `embed`
   diagnostics of section 7, therefore reaches the ingest output once, with the
   parent's envelope (`ts`, `level`, `logger`) and without the parent's
-  trace ids (spans are parent-only). Each record is one write of one line; a
-  pipe keeps a write of up to 4 KiB (PIPE_BUF) whole, and worker lines are
-  counts and timings far below that.
+  trace ids (spans are parent-only). The HTTP client's one INFO line per
+  request (logger `httpx2`) is held at WARNING in workers: contextual ingest
+  sends a request per chunk, and the `embed` lines already count requests and
+  report failures. Worker volume therefore grows with embedding calls, not
+  with chunks. Each record is one write of one line; a pipe keeps a write of
+  up to 4 KiB (PIPE_BUF) whole, and worker lines are short JSON objects of ids,
+  counts and timings, far below that.
 
 Contract tests: `tests/test_run_ingest.py` (`main`, `resolve_workers`,
 `_DocLocks`, `_parse_one`), `tests/test_ingest_robustness.py`,
