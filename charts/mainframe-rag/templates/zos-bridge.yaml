@@ -141,6 +141,7 @@ spec:
             - name: MCP_NODE_IP
               valueFrom:
                 fieldRef:
+                  apiVersion: v1
                   fieldPath: status.hostIP
           readinessProbe:
             httpGet:

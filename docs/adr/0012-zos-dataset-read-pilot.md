@@ -609,9 +609,15 @@ above with no open point remaining. The maintainer accepted this record on
   Every workload on a permitted node, in any namespace, leaves the cluster
   from the same address. With plain FTP the password and the read text cross
   the network in clear text in both topologies: a dedicated egress address
-  does not protect them in transit. The one difference is where a captured
-  password can be used from: under A only from the bridge's one address,
-  under B from any workload on the permitted worker nodes. The remaining
+  does not protect them in transit. B differs from A in three ways: (a) a
+  captured password can be used from any workload on the permitted worker
+  nodes, not only from the bridge's one address; (b) the site's network
+  permit lets every workload on the permitted nodes reach the z/OS FTP ports
+  (TCP 21 and `PASSIVEPORTRANGE`) and attempt a logon with any user ID, not
+  only the bridge with its ID, because this repository's NetworkPolicy limits
+  only this release's pods; (c) when the permit names an address range, a
+  node added to that range later is admitted with no record in this
+  repository and no new acceptance. The remaining
   controls are the same in both: the password (held only in a Secret, rotated
   by the site), the ID's read-only scope on the allowlisted data, the
   submission blocks (D4), the bridge's verbs and allowlists, and the logon
@@ -621,9 +627,10 @@ above with no open point remaining. The maintainer accepted this record on
   what protects the password and the data in transit.
 - **Who accepts B:** the site's security owner, in writing, recorded at the
   site with the permitted addresses (or the pinned nodes and their
-  addresses) before the first live read. The platform owner confirms the
-  addresses and re-records them when a permitted node is replaced or
-  re-addressed.
+  addresses) before the first live read. When the permit is a range, the
+  acceptance names the range and who reviews nodes added to it. The
+  platform owner confirms the addresses and re-records them when a node is
+  added, replaced or re-addressed.
 - **Operator help (built, default off):** the logon-free probe and the site
   probe print the pod's node address, from the downward API
   (`status.hostIP`, `MCP_NODE_IP`), to stderr before they connect, as the

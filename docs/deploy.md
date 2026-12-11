@@ -4391,8 +4391,10 @@ it is not in effect until the maintainer accepts it.
 | Platform prerequisite | Cluster-admin creates the `EgressIP` | None |
 | What the site permits | That one address | The address of every worker the bridge may run on: every schedulable worker, or only the nodes in `ZOS_BRIDGE_NODES` |
 | Where a captured password can be used from | Only the bridge's one address | Any workload, in any namespace, on a permitted worker node |
+| What reaches the z/OS FTP ports (TCP 21, `PASSIVEPORTRANGE`) | Only the bridge | Every workload on a permitted node, for a logon with any user ID; the chart's NetworkPolicy limits only this release's pods |
+| A node added later | Not admitted: it has another address | Admitted without any record in this repository when its address falls in a permitted range; the acceptance names the range and who reviews additions |
 | Transport | Plain FTP sends the password and the read text in clear text in both topologies. Plain transport is its own recorded acceptance (`ZOS_FTP_PLAIN_ACCEPTED`, D5), independent of the topology; verified FTPS (`ZOS_FTP_TRANSPORT_MODE=ftps`, pinned, no fallback) protects both in transit | Same as A |
-| Who accepts it | The security owner (D4, D5) | The security owner, in writing, with the permitted addresses or pinned nodes, recorded at the site before the first live read |
+| Who accepts it | The security owner (D4, D5) | The security owner, in writing, with the permitted addresses, range or pinned nodes, recorded at the site before the first live read; the platform owner re-records them when a node is added, replaced or re-addressed |
 | Cost | A cluster-scoped object from the platform team | With `ZOS_BRIDGE_NODES` set and every named node drained, tainted or removed, the pod stays Pending and reads are unavailable until a named node returns or the key changes |
 
 Without `ZOS_BRIDGE_NODES` a permitted set narrower than every schedulable
@@ -4600,6 +4602,10 @@ gets the reads-off answer, without the observation marker line; such a turn
 is still kept out of the feedback store while its history holds the marker,
 but if later trimming drops the marked turns, a following turn can be
 recorded, as with reads off. The order does not matter; keep the gap short.
+
+**Upgrade.** With reads on, the bridge pod rolls once on the upgrade that
+adds its `MCP_NODE_IP` variable (the node address the probes print), whether
+`ZOS_BRIDGE_NODES` is set or not; with reads off nothing about the bridge renders.
 
 **Rollback.** `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
 prunes the bridge objects (four with ftps, three with plain; none holds data), the agent's `ZOWE_MCP_*`

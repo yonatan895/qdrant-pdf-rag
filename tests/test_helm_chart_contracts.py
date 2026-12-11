@@ -4161,7 +4161,9 @@ def test_zos_bridge_workload_contract(zos_chart):
         "MCP_FTP_PASSWORD": {"secretKeyRef": {"name": "zos-read", "key": "ftp-password"}},
         "MCP_BRIDGE_AUTH_TOKEN": {"secretKeyRef": {"name": "zos-bridge", "key": "bridge-token"}},
         # The node address for the probes (downward API): the source address without an EgressIP.
-        "MCP_NODE_IP": {"fieldRef": {"fieldPath": "status.hostIP"}},
+        # apiVersion is rendered as the API server defaults it, so the live object equals the render
+        # (the Kind lane's check_zos_bridge_mock compares the two).
+        "MCP_NODE_IP": {"fieldRef": {"apiVersion": "v1", "fieldPath": "status.hostIP"}},
     }
     # No node pin unless zosRead.nodeNames is set: the scheduler places the pod as before.
     assert "affinity" not in pod and "nodeSelector" not in pod
