@@ -343,9 +343,12 @@ the characters below are removed and before anything else is read:
   line there is not one) and are stored empty, and the line that closes it
   keeps what follows `-->`, read as any other line's text. An opener anywhere
   else must close on its own line. An opener with no closer (a line-start
-  opener with no `-->` after it in the file; any other with none on its line)
-  is text, and so is everything after it: an unclosed opener never hides the
-  rest of the document.
+  opener with no `-->` after it in the file, or whose first `-->` lies in a
+  fenced code block as the file is written, fences read without comments;
+  any other opener with none on its line) is text, and so is everything after
+  it: an unclosed opener never hides the rest of the document, and a `-->`
+  in code never closes a comment. A commented-out code block (its fence
+  lines inside the comment, the closer after them) is still a comment.
 - **Reference comment line**: a link reference definition whose label is
   `//` and whose target is `#`, alone on its line (at most three spaces
   before it), with or without a title in double quotes, single quotes or
@@ -632,8 +635,9 @@ or evidence reference).
 
 ### Page text extraction and table rows
 
-`ibm_pdf._extract_page_texts` (re-exported to `run_ingest`) owns page text
-extraction. It lives in `ibm_pdf.py` deliberately: that module is hashed
+`ibm_pdf.extract_page_texts_counted` (re-exported to `run_ingest`, where the
+parse worker calls it; `_extract_page_texts` is the same without the
+tag-character count) owns page text extraction. It lives in `ibm_pdf.py` deliberately: that module is hashed
 into `extraction_rules_version`, so any payload-changing extraction rule
 here moves the version and forces a distinct-generation re-ingest. A rule
 left in `run_ingest.py` would not, and resumed ingests would keep stale

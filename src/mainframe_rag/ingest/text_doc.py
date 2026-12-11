@@ -59,7 +59,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
@@ -168,7 +168,8 @@ _HEADER_PROPERTY = "Property "
 _COMMENT_OPEN = "<!--"
 _COMMENT_CLOSE = "-->"
 # A comment that opens a line (at most three spaces before it) may run over several lines, up to
-# the first `-->` after it; one that opens elsewhere in a line must close on that line.
+# the first `-->` after it unless that one is in a fenced code block as the file is written; one
+# that opens elsewhere in a line must close on that line.
 _BLOCK_COMMENT_RE = re.compile(r" {0,3}<!--")
 # A link reference definition whose label is `//` and whose target is `#`, with or without a
 # title in double quotes, single quotes or parentheses, alone on its line.
@@ -176,6 +177,7 @@ _REFERENCE_COMMENT_RE = re.compile(
     r" {0,3}\[//\]:[ \t]*#(?:[ \t]+(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?[ \t]*"
 )
 _BACKTICKS_RE = re.compile(r"`+")
+_CLOSE_RE = re.compile(r"(?=-->)")
 
 
 def _fence_opening(line: str) -> str | None:
@@ -204,14 +206,27 @@ class _Comments:
     fixed number of passes: every closer and code-span end is found from positions computed once
     over the whole file. Positions are offsets into the file's lines joined by line ends."""
 
-    def __init__(self, lines: Sequence[str]) -> None:
+    def __init__(self, lines: Sequence[str], front: int) -> None:
         self.starts: list[int] = []
         offset = 0
         for line in lines:
             self.starts.append(offset)
             offset += len(line) + 1
         text = "\n".join(lines)
-        self.last_close = text.rfind(_COMMENT_CLOSE)
+        # Every `-->` (overlapping ones too), and the lines inside a fence as the file is written,
+        # comments not read: a line-start comment whose first closer lies in such a line is text.
+        self.closers = [found.start() for found in _CLOSE_RE.finditer(text)]
+        self.fenced = [False] * len(lines)
+        fence: str | None = None
+        for n in range(front, len(lines)):
+            if fence is not None:
+                self.fenced[n] = True
+                stripped = lines[n].strip()
+                if stripped.startswith(fence) and not stripped.strip(fence[0]):
+                    fence = None
+                continue
+            fence = _fence_opening(lines[n])
+            self.fenced[n] = fence is not None
         # Start offsets of every maximal run of backticks, by run length.
         self.runs: dict[int, list[int]] = {}
         for run in _BACKTICKS_RE.finditer(text):
@@ -258,8 +273,10 @@ class _Comments:
         block = _BLOCK_COMMENT_RE.match(line)
         if block is not None:
             opened = block.end() - len(_COMMENT_OPEN)
-            # Closed by the first `-->` after it (`<!-->` and `<!--->` are whole comments).
-            if self.last_close >= base + opened + 2:
+            # Closed by the first `-->` after it (`<!-->` and `<!--->` are whole comments), unless
+            # there is none or it lies inside a fence as written: then the opener is text.
+            k = bisect_left(self.closers, base + opened + 2)
+            if k < len(self.closers) and not self.fenced[bisect_right(self.starts, self.closers[k]) - 1]:
                 self.dropped += 1
                 close = line.find(_COMMENT_CLOSE, opened + 2)
                 if close < 0:
@@ -506,7 +523,7 @@ def read_markdown(lines: list[str]) -> MarkdownLines:
     front = _front_matter_end(lines)
     rows: list[tuple[str, tuple[int, str] | None]] = [(line, None) for line in lines[:front]]
     kept_lines = list(lines[:front])
-    comments = _Comments(lines) if any(_may_hold_comment(line) for line in islice(lines, front, None)) else None
+    comments = _Comments(lines, front) if any(_may_hold_comment(line) for line in islice(lines, front, None)) else None
     fence: str | None = None
     # Whether the line before ends a block, or there is none: only then is a reference comment
     # line a link reference definition (one cannot continue a paragraph).

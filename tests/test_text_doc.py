@@ -2034,14 +2034,21 @@ CODE_AND_TEXT = "".join(f"{line}\n" for line in [
 
 def test_comments_in_code_front_matter_and_plain_text_and_unclosed_ones_are_text(tmp_path):
     """Inside a fence, an inline code span (one line or two), front matter, an indented line, after
-    a backslash, without a closer (a line-start opener with none after it in the file, an opener
-    elsewhere with none on its line), as a reference line that continues a paragraph, and in a
-    plain-text file: stored as written. Only the heading marks go."""
+    a backslash, without a closer (a line-start opener with none after it in the file or whose
+    first closer is in a fence, an opener elsewhere with none on its line), as a reference line that
+    continues a paragraph, and in a plain-text file: stored as written. Only the heading marks go."""
     expected = CODE_AND_TEXT.replace("# Code\n", "Code\n").replace("## Still a heading", "Still a heading").rstrip("\n")
     markdown = read_text_document(_write(tmp_path, "SITE-CODE-1.md", CODE_AND_TEXT))
     assert "\n".join(markdown.page_texts) == expected
     assert markdown.parsed.toc == ((2, "Still a heading", 2),)
     assert markdown.parsed.comments_dropped == 0
+    # A line-start opener whose first closer is inside a fence as written is text: the fence and
+    # the headings after it stay what they are.
+    fence = "```"
+    closed_in_code = read_text_document(_write(tmp_path, "SITE-CODE-2.md", "".join(
+        f"{line}\n" for line in ["<!-- TODO", "## Steps", fence + "xml", "a --> b", fence, "## Next", "text"])))
+    assert closed_in_code.page_texts == ("<!-- TODO", f"Steps\n{fence}xml\na --> b\n{fence}", "Next\ntext")
+    assert (closed_in_code.parsed.toc, closed_in_code.parsed.comments_dropped) == (((2, "Steps", 2), (2, "Next", 3)), 0)
     plain = read_text_document(_write(tmp_path, "SITE-CODE-1.txt", COMMENTED))
     assert plain.page_texts == (COMMENTED.rstrip("\n"),) and plain.parsed.comments_dropped == 0
 
