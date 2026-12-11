@@ -11,7 +11,6 @@ import json
 import logging
 import re
 import time
-import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Iterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
@@ -34,6 +33,12 @@ from mainframe_rag.agent.live_state import (
     SYSTEM_PROMPT_ZOS_EXTENSION,
     ZOS_WINDOW_SHARE,
     ZosObservation,
+)
+from mainframe_rag.agent.prompt_frames import (
+    EXCERPT_CLOSE,
+    EXCERPT_OPEN,
+    neutralize_before,
+    neutralize_frames,
 )
 from mainframe_rag.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION, SplunkObservation
 from mainframe_rag.agent.tokenizer import PromptWindowExceededError, estimate_tokens
@@ -761,67 +766,6 @@ TAIL_EXAMPLE_CITE = (
     "SA22-7592-05 z/OS MVS Initialization and Tuning Reference, IEASYSxx > LFAREA, p. 1-17"
 )
 
-# Excerpt frames isolate retrieved text from instructions. Delimiters carry no attributes and
-# bodies are escaped first, so the only exact delimiter lines are ours.
-EXCERPT_OPEN = "<retrieved-excerpt>"
-EXCERPT_CLOSE = "</retrieved-excerpt>"
-
-
-# Delimiter-shaped tags in retrieved text: a "<"-like bracket starts a candidate, compared with
-# the tag name under NFKD, case folding and Cyrillic/Greek and slash/minus lookalike folding,
-# skipping whitespace, `_`, dashes, format characters and combining marks. Each scan stops at
-# its first mismatch, so the pass is linear.
-_TAG_BRACKET_RE = re.compile("[<\uff1c\ufe64\u2039\u3008\u2329\u27e8\u276c\u29fc\u02c2\u226e]")
-_TAG_NAME = "/retrievedexcerpt"
-_TAG_FOLD = str.maketrans({
-    "\u0435": "e", "\u0415": "e", "\u03b5": "e", "\u0395": "e",
-    "\u0441": "c", "\u0421": "c", "\u03f2": "c", "\u03f9": "c",
-    "\u0440": "p", "\u0420": "p", "\u03c1": "p", "\u03a1": "p",
-    "\u0445": "x", "\u0425": "x", "\u03c7": "x", "\u03a7": "x",
-    "\u0442": "t", "\u0422": "t", "\u03c4": "t", "\u03a4": "t",
-    "\u0456": "i", "\u0406": "i", "\u03b9": "i", "\u0399": "i", "\u0131": "i",
-    "\u0433": "r", "\u0413": "r",
-    "\u03bd": "v", "\u0475": "v", "\u0474": "v",
-    "\u0501": "d", "\u0500": "d",
-    "\u2215": "/", "\u2044": "/", "\u29f8": "/",
-    "\u2212": "-",
-})
-_TAG_SKIP_CATEGORIES = frozenset({"Cf", "Mn", "Me", "Pd"})
-
-
-def _tag_follows(text: str, pos: int) -> bool:
-    """True when normalized characters from `pos` spell the tag name (leading `/` optional)."""
-    want = 0
-    for k in range(pos, len(text)):  # index loop: no per-candidate tail copy
-        for c in unicodedata.normalize("NFKD", text[k]).translate(_TAG_FOLD).casefold():
-            if c in "-_" or c.isspace() or unicodedata.category(c) in _TAG_SKIP_CATEGORIES:
-                continue
-            if want == 0 and c != "/":
-                want = 1
-            if c != _TAG_NAME[want]:
-                return False
-            want += 1
-            if want == len(_TAG_NAME):
-                return True
-    return False
-
-
-def _escape_excerpt(text: str) -> str:
-    """Neutralize delimiter-shaped tags (the bracket becomes `&lt;`) so chunk text cannot close or
-    reopen its frame; manual text never carries the tag, so real excerpts stay byte-identical."""
-    pieces: list[str] = []
-    last = 0
-    for m in _TAG_BRACKET_RE.finditer(text):
-        if _tag_follows(text, m.end()):
-            pieces.append(text[last : m.start()])
-            pieces.append("&lt;")
-            last = m.end()
-    if not pieces:
-        return text
-    pieces.append(text[last:])
-    return "".join(pieces)
-
-
 @dataclass(frozen=True)
 class EvidenceEntry:
     """One chunk supplied in the final prompt: chunk_id + doc_id and the retained range
@@ -891,15 +835,24 @@ def _excerpt_header(index: int, hit: SearchHit) -> str:
 
 
 def _priced_header(index: int, hit: SearchHit) -> str:
-    """Header plus frame delimiters, for pricing: `f"{priced}\\n{body}"` has the framed
-    block's exact length."""
-    return f"{EXCERPT_OPEN}\n{_excerpt_header(index, hit)}\n{EXCERPT_CLOSE}"
+    """Header (neutralised, as the prompt carries it) plus frame delimiters, for pricing:
+    `f"{priced}\\n{body}"` has the framed block's exact length."""
+    return f"{EXCERPT_OPEN}\n{neutralize_frames(_excerpt_header(index, hit))}\n{EXCERPT_CLOSE}"
+
+
+def _shipped_excerpt(index: int, hit: SearchHit, body: str) -> str:
+    """The framed excerpt as the prompt carries it (`order_prompt_blocks`): header and body
+    joined, then neutralised (`prompt_frames`). Every price, cut and packing decision is made
+    on it, so a rewrite never grows an excerpt past its cut; for text holding no delimiter it is
+    `f"{_priced_header(index, hit)}\\n{body}"`."""
+    joined = neutralize_frames(f"{_excerpt_header(index, hit)}\n{body}")
+    return f"{EXCERPT_OPEN}\n{joined}\n{EXCERPT_CLOSE}"
 
 
 def priced_excerpt_tokens(hit: SearchHit) -> int:
     """The packer's estimate (`_plan_packed_excerpts`) of one whole excerpt: its framed
     header and its whole stripped text, at a one-digit label."""
-    return estimate_tokens(f"{_priced_header(1, hit)}\n{hit.text.strip()}")
+    return estimate_tokens(_shipped_excerpt(1, hit, hit.text.strip()))
 
 
 def _compose_body(source: str, start: int, end: int) -> str:
@@ -942,7 +895,7 @@ class PackedExcerpt:
             truncated=self.truncated,
             included_chars=end,
             source_chars=len(source),
-            est_tokens=estimate_tokens(f"{_priced_header(self.index, self.hit)}\n{self.body}"),
+            est_tokens=estimate_tokens(_shipped_excerpt(self.index, self.hit, self.body)),
             units_total=len(spans),
             units_retained=sum(1 for sp in spans if start <= sp.start and sp.end <= end),
             start_char=start,
@@ -1233,6 +1186,34 @@ def _select_range(
     return prefix
 
 
+def _fitted_range(
+    source: str,
+    spans: tuple[UnitSpan, ...],
+    max_chars: int,
+    requested: re.Pattern[str] | None,
+    index: int,
+    hit: SearchHit,
+) -> tuple[int, int, int] | None:
+    """`_select_range`, narrowed until the body as the prompt carries it (neutralised) is
+    no longer than `max_chars` or the first selection, whichever is longer: neutralising never
+    grows an excerpt past the cut. The first selection itself when its body holds no delimiter
+    (and when a body that does still fits once neutralised)."""
+    selected = _select_range(source, spans, max_chars, requested)
+    if selected is None:
+        return None
+    target = max(max_chars, len(_compose_body(source, selected[0], selected[1])))
+    while selected is not None:
+        start, end = selected[0], selected[1]
+        shipped = len(neutralize_frames(_compose_body(source, start, end)))
+        if shipped <= target:
+            return selected
+        keep = min(end - start - 1, (end - start) * target // shipped)
+        if keep <= 0:
+            return None
+        selected = _select_range(source, spans, keep, requested)
+    return None
+
+
 def _packed_excerpt(
     index: int, hit: SearchHit, source: str, start: int, end: int, required_end: int
 ) -> PackedExcerpt:
@@ -1296,13 +1277,13 @@ def _plan_packed_excerpts(
             cap = max_chunk_chars
         start, end, required_end = 0, len(text), 0
         if cap is not None:
-            selected = _select_range(text, spans, cap, requested)
+            selected = _fitted_range(text, spans, cap, requested, i, hit)
             if selected is None:
                 continue
             start, end, required_end = selected
         excerpt = _packed_excerpt(i, hit, text, start, end, required_end)
         header = _priced_header(i, hit)
-        combined = f"{header}\n{excerpt.body}"
+        combined = _shipped_excerpt(i, hit, excerpt.body)
         chunk_tokens = estimate_tokens(combined)
         chunk_window = _dense_window_tokens(combined) if window_tokens is not None else chunk_tokens
         if total_tokens + chunk_tokens > budget_tokens and packed:
@@ -1310,11 +1291,13 @@ def _plan_packed_excerpts(
             # Leave room for the header, or the packed sum exceeds the budget by its size.
             body_rem_tokens = rem_tokens - estimate_tokens(header)
             if body_rem_tokens > 60:
-                reselected = _select_range(
+                reselected = _fitted_range(
                     text,
                     spans,
                     min(int(body_rem_tokens * _APPROX_CHARS_PER_TOKEN), end - start),
                     requested,
+                    i,
+                    hit,
                 )
                 if reselected is not None:
                     packed.append(_packed_excerpt(i, hit, text, *reselected))
@@ -1322,9 +1305,9 @@ def _plan_packed_excerpts(
         if window_tokens is not None and total_window + chunk_window > window_tokens and packed:
             rem_window = window_tokens - total_window - _dense_window_tokens(header)
             if rem_window > 60:
-                body_window = max(1, _dense_window_tokens(excerpt.body))
+                body_window = max(1, _dense_window_tokens(neutralize_frames(excerpt.body)))
                 keep_chars = min(int((end - start) * rem_window / body_window), end - start)
-                reselected = _select_range(text, spans, keep_chars, requested)
+                reselected = _fitted_range(text, spans, keep_chars, requested, i, hit)
                 if reselected is not None:
                     packed.append(_packed_excerpt(i, hit, text, *reselected))
             break
@@ -1336,8 +1319,7 @@ def _plan_packed_excerpts(
 
 def _excerpt_weight(excerpt: PackedExcerpt) -> int:
     """Conservative-token weight of one packed excerpt (header + body)."""
-    header = _priced_header(excerpt.index, excerpt.hit)
-    return max(1, conservative_tokens(f"{header}\n{excerpt.body}"))
+    return max(1, conservative_tokens(_shipped_excerpt(excerpt.index, excerpt.hit, excerpt.body)))
 
 
 def _trim_packed_by_weight(packed: list[PackedExcerpt], target_weight: float) -> None:
@@ -1366,7 +1348,7 @@ def _trim_packed_by_weight(packed: list[PackedExcerpt], target_weight: float) ->
             packed.pop()
             return
         body_len = end - start
-        body_w = max(1, conservative_tokens(last.body))
+        body_w = max(1, conservative_tokens(neutralize_frames(last.body)))
         cut = int(body_len * remaining / body_w) + _TRIM_OVERCUT_CHARS
         spans = _hit_spans(last.hit, source)
         new_end = _snap_window(source, spans, start, max(0, body_len - cut))
@@ -1485,7 +1467,7 @@ def order_prompt_blocks(
     multiset. "retrieval" keeps assembly order; "stable_cache" prepends `instructions`, then
     context, excerpts, question, tail. Unknown policies fail closed."""
     framed = [
-        (name, f"{EXCERPT_OPEN}\n{_escape_excerpt(text)}\n{EXCERPT_CLOSE}")
+        (name, f"{EXCERPT_OPEN}\n{neutralize_frames(text)}\n{EXCERPT_CLOSE}")
         if name == "excerpt"
         else (name, text)
         for name, text in blocks
@@ -1653,6 +1635,7 @@ def _build_prompt(
 
     parts: list[str] = []
     context_entries: list[str] = []
+    splunk_entry: str | None = None
     context_bits = []
     if product:
         context_bits.append(f"product: {product}")
@@ -1661,11 +1644,14 @@ def _build_prompt(
     if context_bits:
         context_entries.append(f"{SYSPLEX_LABEL} " + ", ".join(context_bits))
     if splunk_context:
-        splunk_text = splunk_context.strip()
+        # Third-party text (the caller's telemetry), neutralised before the cap; only the join
+        # pass after the observation blocks below can lengthen it, by at most one marker.
+        splunk_text = neutralize_frames(splunk_context.strip())
         # Cap caller telemetry like chunk text so one huge Splunk dump cannot starve excerpts.
         if len(splunk_text) > splunk_context_max_chars:
             splunk_text = splunk_text[:splunk_context_max_chars].rstrip() + _TRUNCATED_SUFFIX
-        context_entries.append(f"{SPLUNK_HEADER}\n" + splunk_text)
+        splunk_entry = f"{SPLUNK_HEADER}\n" + splunk_text
+        context_entries.append(splunk_entry)
     if spl:
         system_content = SYSTEM_PROMPT + SYSTEM_PROMPT_COMPLEX_EXTENSION + SYSTEM_PROMPT_SPL_EXTENSION
     elif coding:
@@ -1678,7 +1664,8 @@ def _build_prompt(
     # question as an escaped user-supplied block, and each image rides the final user message
     # priced at LLM_IMAGE_TOKEN_RESERVE, since every count is text-only.
     image_urls = tuple(image.url for image in images.images) if images is not None else ()
-    transcript = _escape_excerpt(images.transcript_block()) if images is not None else ""
+    # Third-party text: what an image shows is not what the user typed.
+    transcript = neutralize_frames(images.transcript_block()) if images is not None else ""
     if images is not None:
         system_content += SYSTEM_PROMPT_IMAGE_EXTENSION
     image_tokens = (
@@ -1720,11 +1707,16 @@ def _build_prompt(
         # One share for all blocks, spent in acquisition order (ADR-0017 D2).
         share = int(max(0, room) * ZOS_WINDOW_SHARE)
         for observation in zos_blocks:
-            zos_block, omitted = observation.prompt_block(share, _escape_excerpt)
+            zos_block, omitted = observation.prompt_block(share)
             share = max(0, share - conservative_tokens(zos_block))
             context_entries.append(zos_block)
             zos_omitted_each.append(omitted)
         zos_omitted = zos_omitted_each[0]
+        if splunk_entry is not None:
+            # Once more joined to the observation block after it, whose header is code-written:
+            # the context's end must not complete a delimiter with that header's words.
+            at = context_entries.index(splunk_entry)
+            context_entries[at] = neutralize_before(splunk_entry, "\n\n" + context_entries[at + 1])
     message_text = query
     # Estimator under-pricing of the fitted message (0 within `query_max_chars`).
     message_drift = 0
@@ -1947,19 +1939,20 @@ def _build_prompt(
                 if hit.chunk_type in ("syntax", "message", "table")
                 else min(max_chunk_chars, narrative_cap)
             )
-            selected = _select_range(text, spans, chunk_cap, requested)
+            selected = _fitted_range(text, spans, chunk_cap, requested, i, hit)
             if selected is None:
                 continue
             start, end, required_end = selected
             excerpt = _packed_excerpt(i, hit, text, start, end, required_end)
             header = _priced_header(i, hit)
-            chunk_len = len(header) + len(excerpt.body) + (2 if is_chat else 1)
+            # The framed block less its newline before the body, plus the separator.
+            chunk_len = len(_shipped_excerpt(i, hit, excerpt.body)) - 1 + (2 if is_chat else 1)
             if total_chars + chunk_len > max_context_chars and (is_chat or packed):
                 # Leave room for the header (label + source metadata) and the separator.
                 remaining = max_context_chars - total_chars - len(header) - (2 if is_chat else 1)
                 if remaining > 200:
-                    reselected = _select_range(
-                        text, spans, min(remaining, end - start), requested
+                    reselected = _fitted_range(
+                        text, spans, min(remaining, end - start), requested, i, hit
                     )
                     if reselected is not None:
                         packed.append(_packed_excerpt(i, hit, text, *reselected))

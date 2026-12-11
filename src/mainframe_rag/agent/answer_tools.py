@@ -30,18 +30,16 @@ from mainframe_rag.agent.answer_research import (
     packed_room,
     screen_followup_query,
 )
-from mainframe_rag.agent.live_state import (
-    ZosObservation,
-    cut_short_read,
-    exact_dataset_name,
-    neutralize_observation_markers,
+from mainframe_rag.agent.live_state import ZosObservation, cut_short_read, exact_dataset_name
+from mainframe_rag.agent.prompt_frames import (
+    DELIMITER_TEXT,
+    EXCERPTS_DATA,
+    data_close,
+    data_open,
+    neutralize_frames,
+    neutralized_cut,
 )
-from mainframe_rag.agent.splunk_tool import (
-    SmfOffer,
-    SplunkObservation,
-    neutralize_markers,
-    tool_line,
-)
+from mainframe_rag.agent.splunk_tool import SmfOffer, SplunkObservation, tool_line
 from mainframe_rag.agent.splunk_tool import cut_short as splunk_cut_short
 from mainframe_rag.agent.splunk_tool import validated_target as splunk_target
 from mainframe_rag.config import Settings
@@ -397,14 +395,9 @@ def start_catalogue(
 
 
 def _neutralize(text: str) -> str:
-    """Untrusted text that can neither close nor open a frame of the planning prompt."""
-    return neutralize_observation_markers(_PLAN_DELIMITER_RE.sub("[neutralized-delimiter]", text))
-
-
-def _neutralize_splunk(text: str) -> str:
-    """The same, also for a Splunk frame: used only while the request offers the Splunk tool,
-    so every other planning prompt keeps its bytes."""
-    return neutralize_markers(_neutralize(text))
+    """Untrusted text that can neither close nor open any prompt frame: every `<<<` and `>>>`
+    made inert, then the one rule for every frame (`prompt_frames.neutralize_frames`)."""
+    return neutralize_frames(_PLAN_DELIMITER_RE.sub(DELIMITER_TEXT, text))
 
 
 def _usable_hits(hits: Sequence[SearchHit]) -> list[SearchHit]:
@@ -427,30 +420,35 @@ def build_plan_messages(
     step offers: the loop passes the request's catalogue less every tool that can no longer
     be called, whose earlier calls stay among the calls made. `splunk_offers` are the
     templates of a request whose catalogue holds the Splunk tool (none otherwise): the tool's
-    line lists them, and every untrusted text is also kept from opening a Splunk frame."""
-    neutralize = _neutralize_splunk if splunk_offers else _neutralize
-    sections: list[str] = [f"Searched query: {neutralize(text)}" for text in searched]
+    line lists them. Every untrusted text is kept from opening or closing any frame, a Splunk
+    frame included whether or not the tool is offered."""
+    sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     sections.append("Tools:\n" + "\n".join(
         tool_line(splunk_offers) if name == "splunk_search" else _TOOL_LINES[name]
         for name in catalogue
     ))
     if observations or searches:
         made = "\n".join(
-            f"{index}. {neutralize(call.ledger_line())}"
+            f"{index}. {_neutralize(call.ledger_line())}"
             for index, call in enumerate(_in_call_order(observations, searches), start=1)
         )
         sections.append(f"Reads already made (do not repeat one):\n{made}")
     def clip(text: str, limit: int) -> str:
-        return neutralize(" ".join(text.split())[:limit])
+        collapsed = " ".join(text.split())
+        return neutralized_cut(
+            lambda size: _PLAN_DELIMITER_RE.sub(DELIMITER_TEXT, collapsed[:size]), limit
+        )
 
     excerpt_blocks = "\n\n".join(
         f"[{index}] {clip(hit.cite, PLAN_LABEL_CHARS)} | {clip(hit.heading, PLAN_LABEL_CHARS)}\n"
         f"{clip(hit.text, PLAN_EXCERPT_CHARS)}"
         for index, hit in enumerate(_usable_hits(hits)[:PLAN_MAX_EXCERPTS], start=1)
     )
-    sections.append(f"<<<EXCERPTS_DATA>>>\n{excerpt_blocks}\n<<<END_EXCERPTS_DATA>>>")
+    # Once more over the joined body: a delimiter split between a heading and its text.
+    excerpt_blocks = neutralize_frames(excerpt_blocks)
+    sections.append(f"{data_open(EXCERPTS_DATA)}\n{excerpt_blocks}\n{data_close(EXCERPTS_DATA)}")
     sections.extend(
-        obs.head_block(PLAN_OBSERVATION_CHARS, neutralize)
+        obs.head_block(PLAN_OBSERVATION_CHARS, _neutralize)
         for obs in observations
         if obs.has_content
     )
