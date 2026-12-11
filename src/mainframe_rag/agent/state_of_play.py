@@ -12,9 +12,10 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from mainframe_rag.agent.answer_tools import LEDGER_HEADER
+from mainframe_rag.agent.answer_tools import LEDGER_HEADER, carries_source_observation
 from mainframe_rag.agent.cites import extract_body_and_citations, is_citation_shaped
 from mainframe_rag.agent.live_state import ZOS_HISTORY_NOTICE, ZOS_OBSERVATION_MARKER
+from mainframe_rag.agent.prompt_frames import CHAT_END, CHAT_START, message_header, neutralize_chat
 from mainframe_rag.agent.user_message import conservative_tokens
 from mainframe_rag.ports import ChatMessage
 from mainframe_rag.retrieve.query import (
@@ -75,8 +76,6 @@ LABEL = (
     "State of play - unverified draft. Written by the model from this chat only; nothing in it "
     "was checked against the manuals or any system."
 )
-CHAT_START = "<<<CHAT START>>>"
-CHAT_END = "<<<CHAT END>>>"
 CITED_HEADING = (
     "Manual pages that earlier answers in this chat cited (carried over, not re-checked):"
 )
@@ -164,7 +163,7 @@ _CITATIONS_CHECKED_MAX_CHARS = 24_000
 
 
 class ObservationChat(Exception):
-    """The chat holds a z/OS observation the entry may not summarise."""
+    """The chat holds a z/OS observation the entry may not summarise, or a Splunk or GitLab one."""
 
 
 class TooLargeForWindow(Exception):
@@ -406,15 +405,21 @@ def _stripped(message: ChatMessage) -> tuple[str, int]:
 
 
 def _block(number: int, message: ChatMessage) -> str:
+    """One message under its header; the content, read raw everywhere else, is neutralised
+    here so it can open, close or forge no frame and no header (`prompt_frames.neutralize_chat`)."""
     role = "person" if message.role == "user" else "assistant"
-    return f"--- message {number}, {role} ---\n{message.content}"
+    return f"{message_header(number, role)}\n{neutralize_chat(message.content)}"
 
 
 def plan(messages: Sequence[ChatMessage], *, strip_zos: bool, room_tokens: int) -> Draft:
     """The framed chat and its counts. Every non-system message, in order and whole, keeps its
     number in the chat; earlier drafts are left out and counted. When the system text and the
     framed chat exceed `room_tokens` (an upper-bound price), the oldest whole messages are left
-    out until they fit. Raises ObservationChat or TooLargeForWindow."""
+    out until they fit. Raises ObservationChat or TooLargeForWindow. A Splunk or GitLab
+    observation, found as the request path finds it, is refused with the strip key on or off:
+    there is no line to replace a search or a GitLab read with."""
+    if carries_source_observation(messages):
+        raise ObservationChat
     marked = [m for m in messages if ZOS_OBSERVATION_MARKER in m.content]
     if marked and (not strip_zos or any(m.role == "system" for m in marked)):
         raise ObservationChat

@@ -38,6 +38,7 @@ MAX_ROWS: Final = 200
 MAX_BYTES: Final = 64 * 1024
 
 SPLUNK_OBSERVATION_MARKER: Final = "[Splunk observation]"
+
 OBS_BEGIN_PREFIX: Final = observation_begin(SPLUNK)
 OBS_END_MARKER: Final = observation_end(SPLUNK)
 PROMPT_CUT_MARKER: Final = "[... Splunk observation cut to fit the model window ...]"

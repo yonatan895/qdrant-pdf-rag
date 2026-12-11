@@ -1481,3 +1481,86 @@ def test_chat_over_window_400_drops_older_turns_before_touching_evidence():
     assert len(prepared.evidence.entries) == 1
     assert any("IEA500I is a synthetic message." in m.content for m in prepared.messages)
     assert len(calls) <= 3
+
+
+# The reading window under the prompt budget (docs/agent.md#reading-window): retrieved hits and every
+# other entry are planned first, in list order; window chunks then take what is left in slot
+# order (nearest first, then hit rank), whole or not at all; a count over the limit drops the
+# highest slot first. At the shipped 32k window the budget binds.
+
+_WINDOW_32K = {"llm_max_model_len": 32768}
+
+
+def _prose(name: str) -> SearchHit:
+    # About 3,500 characters of prose, which the planner prices at the estimator's rate.
+    words = f"{name}. " + "The operator checks the console and restarts the task when the lamp is green. " * 44
+    return _hit(words, chunk_type="narrative", units=(), index=name)
+
+
+def _window_chunk(name: str, slot: int):
+    from mainframe_rag.retrieve.query import NeighbourHit
+
+    return NeighbourHit(**_prose(name).model_dump(), neighbour_of="p0").in_window(slot)
+
+
+def _packed(prepared, names=None):
+    return [(e.prompt_index, e.chunk_id, e.start_char, e.included_chars, e.truncated)
+            for e in prepared.evidence.entries if names is None or e.chunk_id in names]
+
+
+class _InflatedCount:
+    """Counts 15% above the estimator, so the planned prompt overshoots and trim rounds run."""
+
+    remote_confirmed = False
+
+    def count_messages(self, messages, *, reasoning_effort=None) -> int:
+        return int(FallbackTokenizer().count_messages(messages) * 1.15)
+
+
+# Slots in list order: placement is by parent rank and reading order, not by slot.
+_SLOTS = [5, 1, 0, 2, 7, 3, 9, 4, 6, 8] * 4
+
+
+def _window_list(count: int):
+    return [_window_chunk(f"w{n}", slot + 10 * (n // 10)) for n, slot in enumerate(_SLOTS[:count])]
+
+
+@pytest.mark.parametrize("tokenizer", [FallbackTokenizer, _InflatedCount], ids=["plan", "count"])
+@pytest.mark.parametrize("primaries", [8, 48], ids=["primaries-fit", "primaries-alone-overflow"])
+def test_a_window_chunk_never_displaces_a_retrieved_hit_and_goes_farthest_first(tokenizer, primaries):
+    settings = _tokenizer_settings(**_WINDOW_32K)
+    hits = [_prose(f"p{n}") for n in range(primaries)]
+    window = _window_list(40)
+    alone = build_messages("q", hits, tokenizer=tokenizer(), settings=settings, complexity="simple")
+    full = build_messages("q", [*hits, *window], tokenizer=tokenizer(), settings=settings,
+                          complexity="simple")
+    names = {h.chunk_id for h in hits}
+    assert _packed(full, names) == _packed(alone)
+    kept = sorted(h.window_slot() for h in window
+                  if h.chunk_id in {e.chunk_id for e in full.evidence.entries})
+    assert kept == list(range(len(kept)))  # a prefix of the slot order
+    assert (0 < len(kept) < 40) if primaries == 8 else kept == []
+    if tokenizer is _InflatedCount and primaries == 8:
+        planned = build_messages("q", [*hits, *window], tokenizer=FallbackTokenizer(),
+                                 settings=settings, complexity="simple")
+        assert len(kept) < len(planned.evidence.entries) - primaries  # a trim round dropped some
+    assert all(not e.truncated for e in full.evidence.entries if e.chunk_id not in names)
+    assert [e.prompt_index for e in full.evidence.entries] == sorted(
+        e.prompt_index for e in full.evidence.entries)
+    assert set(full.evidence.omitted_indices) == set(range(1, len(hits) + 41)) - {
+        e.prompt_index for e in full.evidence.entries}
+
+
+def test_entries_after_the_window_chunks_are_planned_before_them():
+    """Hits a later stage appends after the window (a tool-research search) keep their place."""
+    settings = _tokenizer_settings(**_WINDOW_32K)
+    hits, later = [_prose(f"p{n}") for n in range(6)], [_prose("s0"), _prose("s1")]
+    window = _window_list(40)
+    alone = build_messages("q", [*hits, *later], tokenizer=FallbackTokenizer(), settings=settings,
+                           complexity="simple")
+    full = build_messages("q", [*hits, *window, *later], tokenizer=FallbackTokenizer(),
+                          settings=settings, complexity="simple")
+    shift = {n: n if n <= 6 else n + 40 for n in range(1, 9)}
+    assert _packed(full, {"p0", "p1", "p2", "p3", "p4", "p5", "s0", "s1"}) == [
+        (shift[i], *rest) for i, *rest in _packed(alone)]
+    assert 0 < len(full.evidence.entries) - 8 < 40

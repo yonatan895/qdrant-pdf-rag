@@ -171,3 +171,32 @@ def test_extract_page_texts_labels_are_one_bounded_sanitized_line(tmp_path) -> N
         assert "\n" in _decode_hex_label_prefix(doc[1].get_label())  # the hazard
         _, labels = run_ingest._extract_page_texts(doc)
     assert labels == ["1-6, Fake Heading, p. 9-9", "1- 7-1", "A -1", None]
+
+
+# The tag block U+E0000-E007F is invisible and can spell text no reader sees: every caller drops it.
+TAGS = "".join(chr(c) for c in (0xE0001, 0xE0020, 0xE0041, 0xE0062, 0xE007E, 0xE007F))
+# Its neighbours and the other invisible-looking characters the rule does not cover stay.
+TAG_NEIGHBOURS = "".join(chr(c) for c in (0xE0080, 0xE0100, 0xE01EF, 0xFE0F, 0x00AD, 0x200E, 0x200F, 0x061C, 0x2060))
+
+
+def test_the_tag_block_is_dropped_and_nothing_beside_it() -> None:
+    from mainframe_rag.ingest.ibm_pdf import tag_characters
+
+    hebrew = "שִׂים לֵב: הרץ את WKBKUP01 \N{RIGHT-TO-LEFT MARK}מיד\N{RIGHT-TO-LEFT MARK}"
+    assert sanitize_page_text(f"IEA{TAGS}500I {hebrew}") == f"IEA500I {hebrew}"
+    assert sanitize_page_text(f"a{TAG_NEIGHBOURS}b") == f"a{TAG_NEIGHBOURS}b"
+    # A subdivision flag loses its tag sequence and keeps its base character.
+    assert sanitize_page_text("\N{WAVING BLACK FLAG}" + TAGS) == "\N{WAVING BLACK FLAG}"
+    assert (tag_characters(f"x{TAGS}y{TAGS}"), tag_characters(TAG_NEIGHBOURS)) == (2 * len(TAGS), 0)
+
+
+def test_page_texts_titles_and_labels_lose_tag_characters_and_the_page_count_is_counted(tmp_path) -> None:
+    from mainframe_rag.ingest.ibm_pdf import extract_page_texts_counted
+
+    doc = _StubDoc([_StubPage(f"IEA500I{TAGS} text", f"1{TAGS}"), _StubPage("clean", "2"), _StubPage(TAGS, None)])
+    texts, labels, dropped = extract_page_texts_counted(doc)  # type: ignore[arg-type]
+    assert (texts, labels, dropped) == (["IEA500I text", "clean", ""], ["1", "2", None], 2 * len(TAGS))
+    parsed = parse_pdf(_metadata_pdf(
+        tmp_path / "SA22-0009-00.pdf", f"Wid{TAGS}get", toc=[[1, f"Chap{TAGS}ter 1", 1]], pages=1,
+    ))
+    assert (parsed.title, [tuple(e) for e in parsed.toc]) == ("Widget", [(1, "Chapter 1", 1)])

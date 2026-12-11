@@ -21,8 +21,8 @@ from mainframe_rag.config import HASH_EMBED_DIM, Settings, bearer_auth_headers, 
 from mainframe_rag.ingest.bounds import require_embed_inputs_within
 from mainframe_rag.ingest.chunk import Chunk
 
-# The embedded string's recipe is a rule module: an edit to it moves the rules version.
-from mainframe_rag.ingest.embed_text import chunk_embed_text
+# The embedded strings' recipe is a rule module: an edit to it moves the rules version.
+from mainframe_rag.ingest.embed_text import dense_embed_input, sparse_embed_input
 from mainframe_rag.logs import error_type
 from mainframe_rag.ports import Embedder, SparseVector
 
@@ -278,17 +278,16 @@ def embed_batch(
     embedder: Embedder,
     contexts: dict[str, str] | None = None,
 ) -> list[tuple[list[float], SparseVector]]:
-    """Dense + sparse vectors for a batch of chunks, aligned by index. The
-    contextual prefix feeds the DENSE leg only — sparse BM25
-    must keep matching the raw terms operators type, never LLM prose."""
+    """Dense + sparse vectors for a batch of chunks, aligned by index. Which leg takes the
+    contextual prefix (dense only) is `embed_text`'s rule, as is the dense string whose
+    digest each point stores."""
     dense_texts = [
-        chunk_embed_text(
-            c, product, version, title,
-            context=(contexts.get(c.chunk_id) if contexts else None),
+        dense_embed_input(
+            c, product, version, title, contexts.get(c.chunk_id) if contexts else None
         )
         for c in chunks
     ]
     dense = embedder.dense(dense_texts)
-    sparse_texts = [chunk_embed_text(c, product, version, title) for c in chunks]
+    sparse_texts = [sparse_embed_input(c, product, version, title) for c in chunks]
     sparse = embedder.sparse(sparse_texts)
     return list(zip(dense, sparse, strict=True))

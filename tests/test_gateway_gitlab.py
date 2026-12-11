@@ -1624,3 +1624,66 @@ def test_site_probe_unexpected_exception_keeps_a_whole_receipt_and_exits_3(tmp_p
     for marker in PROBE_MARKERS:
         assert marker.lower() not in (written + captured.err).lower(), marker
     assert fake.violations == []
+
+
+# --- the agent as a second caller (ADR-0017 D4; ADR-0014 D4 as amended) ----------------------
+
+AGENT_SECRET = "a" * 40
+TAG = "0123456789abcdef" * 4
+
+
+def _agent_gateway(tmp_path: Path, fake: FakeGitLab, mode: str = "bearer") -> gitlab.Gateway:
+    env = {**_env(tmp_path, mode), "GITLAB_GATEWAY_AGENT_SECRET": AGENT_SECRET}
+    return gitlab.build_gateway(env, transport=fake.transport(), jwks=None)
+
+
+def _agent_headers(tag: str | None = TAG) -> dict[str, str]:
+    return {"Authorization": f"Bearer {AGENT_SECRET}", **({"X-Rag-Audit-Tag": tag} if tag else {})}
+
+
+def _tools(app: object, headers: dict[str, str]) -> dict[str, dict[str, object]]:
+    reply = _post(app, [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}], headers)[0]
+    return {t["name"]: t["inputSchema"] for t in reply.json()["result"]["tools"]}
+
+
+@pytest.mark.parametrize("mode", ["bearer", "oidc"])
+def test_the_agent_caller_is_served_two_reads_with_exact_arguments_beside_either_mode(
+    tmp_path: Path, mode: str, caplog: pytest.LogCaptureFixture,
+):
+    """Kills: the agent offered the team's tools (a search or a listing), read_job_log's tail
+    left to the model, or the agent's secret replacing the caller mode."""
+    fake = FakeGitLab()
+    gateway = _agent_gateway(tmp_path, fake, mode)
+    listed = _tools(gateway.app, _agent_headers())
+    assert list(listed) == ["read_file", "read_job_log"]
+    assert set(listed["read_job_log"]["properties"]) == {"project", "job_id"}  # type: ignore[arg-type]
+    assert set(listed["read_file"]["properties"]) == {"project", "file_path", "ref"}  # type: ignore[arg-type]
+    team = {"Authorization": f"Bearer {BEARER if mode == 'bearer' else _user_token()}"}
+    assert len(_tools(gateway.app, team)) == 15
+    caplog.set_level(logging.INFO)
+    reply = _post(gateway.app, [_call("read_job_log", project="team/app", job_id=41)], _agent_headers())[0]
+    assert reply.json()["result"]["isError"] is False
+    (line,) = [json.loads(r.getMessage()) for r in caplog.records if '"gateway_call"' in r.getMessage()]
+    assert (line["sub"], line["sub_hash"], line["decision"]) == (
+        "service:rag-agent", common.tag_hash(TAG), "ok")
+    refused = _post(gateway.app, [_call("read_job_log", project="team/app", job_id=41, tail_bytes=1024),
+                                  _call("search_code", project="team/app", query="x")], _agent_headers())
+    assert _error(refused[0].json()["result"])["code"] == "invalid_arguments"
+    assert refused[1].json()["error"]["message"] == "unknown tool"
+    assert fake.paths().count("/api/v4/projects/7/jobs/41/trace") == 1
+
+
+def test_the_agent_never_reads_untagged_and_its_secret_is_its_own(tmp_path: Path):
+    """Kills: an untagged agent read reaching GitLab; the agent sharing Open WebUI's secret; the
+    agent's secret accepted while the agent is not configured."""
+    fake = FakeGitLab()
+    gateway = _agent_gateway(tmp_path, fake)
+    reply = _post(gateway.app, [_call("read_file", project="team/app", file_path="src/main.py")],
+                  _agent_headers(tag=None))[0]
+    assert reply.json()["error"]["message"] == "an audit tag is required"
+    assert fake.requests == []
+    with pytest.raises(common.GatewayConfigError, match="the agent's secret must differ from the bearer secret"):
+        gitlab.build_gateway({**_env(tmp_path), "GITLAB_GATEWAY_AGENT_SECRET": BEARER}, transport=fake.transport())
+    plain = gitlab.build_gateway(_env(tmp_path), transport=fake.transport())
+    assert _post(plain.app, [_call("read_file", project="team/app", file_path="src/main.py")],
+                 _agent_headers())[0].status_code == 401

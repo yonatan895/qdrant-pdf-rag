@@ -21,7 +21,7 @@ from mainframe_rag.agent.model_adapter import ModelAdapter
 from mainframe_rag.config import Settings
 from mainframe_rag.ingest.chunk import make_chunk_id
 from mainframe_rag.ports import ChatResult, TokenUsage
-from mainframe_rag.retrieve.query import NeighbourHit, SearchHit, hit_from_payload
+from mainframe_rag.retrieve.query import NeighbourHit, SearchHit, hit_from_payload, window_slot
 from tests.fakes import StoredChunksFake
 
 REV = "rev-a"
@@ -67,7 +67,9 @@ class Corpus:
         self.payloads: dict[str, dict] = {}
         self.ids: dict[str, str] = {}
 
-    def add(self, sections, *, rev=REV, product="z/OS", version="9.9", scope=None) -> Corpus:
+    def add(self, sections, *, rev=REV, product="z/OS", version="9.9", scope=None,
+            positioned=False) -> Corpus:
+        """'positioned' stores each chunk's reading_position: its place in the order added."""
         for heading, chunks in sections:
             for position, chunk in enumerate(chunks):
                 start, end, ordinal = (*chunk, position)[:3]
@@ -81,6 +83,8 @@ class Corpus:
                     "heading_path": heading, "page_start": start, "page_end": end,
                     "page_label": str(start + 1), "chunk_type": "narrative", "text": label,
                     "product": product, "version": version, "message_ids": [],
+                    **({"reading_position": sum(p["source_rev"] == rev for p in self.payloads.values())}
+                       if positioned else {}),
                     **(scope or {}).get(label, {}),
                 }
         return self
@@ -690,6 +694,16 @@ def test_the_generated_manual_has_the_shapes_the_order_rules_meet(stored_manual)
     assert _shape(stored_manual[0]) == _MANUAL_SHAPE
 
 
+def test_the_stored_reading_position_follows_the_chunkers_order_across_a_shared_page(stored_manual):
+    """Three message sections start on one page, where the order rules refuse; the stored
+    position still numbers the whole manual in the order _MANUAL_SHAPE writes out."""
+    chunks, client = stored_manual
+    records = {str(r.id): r.payload for r in client.retrieve(
+        "expand", ids=[c.chunk_id for c in chunks], with_payload=True)}
+    assert [(*_shape([c])[0], records[c.chunk_id]["reading_position"]) for c in chunks] == [
+        (*shape, position) for position, shape in enumerate(_MANUAL_SHAPE)]
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("hit,neighbours,stopped", _MANUAL_CASES)
 async def test_stored_points_of_the_real_chunker_expand_in_the_chunkers_order(
@@ -757,3 +771,333 @@ async def test_on_the_real_chunker_only_chunks_whose_text_or_heading_names_the_i
     packed, attributes = await neighbours_of_the_first_chunk(PLAIN_Q)
     assert packed == [1, 2, 3]
     assert "rag.expand_identifier_skipped" not in attributes
+
+
+# Reading window (docs/agent.md#reading-window): with ANSWER_WINDOW_ENABLED on, a hit whose document
+# stores reading_position on every point gets the chunks within ANSWER_WINDOW_PER_SIDE positions
+# either side, by a filtered read, instead of the page-limited walk.
+
+# Positions in the order added: A#0=0, A#1=1, B#0=2, C#0=3 (B and C start on one page, where the
+# walk's order rules refuse), D#0=4 forty pages on, E#0=5.
+_SHARED_PAGE = [("A", [(2, 2), (2, 2)]), ("B", [(3, 3)]), ("C", [(3, 3)]), ("D", [(40, 40)]),
+                ("E", [(41, 41)])]
+
+
+def _window(**overrides) -> dict:
+    return {"answer_window_enabled": True, **overrides}
+
+
+def _window_attributes(added, cut=0, *, hits=1, stopped=0, walk_cut=0) -> dict:
+    return {"rag.expand_mode": "expanded", "rag.expand_added": added, "rag.expand_hits": hits,
+            "rag.expand_stopped": stopped, "rag.expand_budget_cut": walk_cut,
+            "rag.expand_window_added": added, "rag.expand_window_cut": cut}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("per_side,neighbours", [
+    pytest.param(2, ["A#0", "A#1", "C#0", "D#0"], id="across-a-shared-page-and-forty-pages"),
+    pytest.param(1, ["A#1", "C#0"], id="one-each-side"),
+    pytest.param(8, ["A#0", "A#1", "C#0", "D#0", "E#0"], id="clipped-at-the-documents-ends"),
+])
+async def test_the_window_reads_the_positions_either_side_in_reading_order(per_side, neighbours):
+    corpus = Corpus().add(_SHARED_PAGE, positioned=True)
+    retrieved, found, attributes, _ = await _expand(
+        corpus, ["B#0"], **_window(answer_window_per_side=per_side))
+    assert found.hits[:1] == retrieved
+    assert _texts(found.hits[1:]) == neighbours
+    assert all(hit.neighbour_of == retrieved[0].chunk_id for hit in found.hits[1:])
+    assert attributes == _window_attributes(len(neighbours))
+
+
+@pytest.mark.anyio
+async def test_the_window_reads_one_probe_per_document_and_one_range_per_hit():
+    from qdrant_client import models
+
+    corpus = Corpus().add(_SHARED_PAGE, positioned=True).add(
+        [("X", [(0, 0)] * 4)], rev="rev-b", positioned=True)
+    retrieved, _, _, reader = await _expand(
+        corpus, ["B#0", "X#1"], **_window(answer_window_per_side=3))
+    collection = _settings().qdrant_collection
+    lookup, *reads = reader.calls
+    assert lookup == {"op": "retrieve", "collection": collection,
+                      "ids": [hit.chunk_id for hit in retrieved],
+                      "with_payload": ["source_rev", "heading_path", "page_start", "page_end",
+                                       "reading_position"]}
+
+    def shape(call):
+        conditions = []
+        for cond in call["filter"].must:
+            if isinstance(cond, models.IsEmptyCondition):
+                conditions.append(("empty", cond.is_empty.key))
+            elif cond.match is not None:
+                conditions.append((cond.key, cond.match.value))
+            else:
+                conditions.append((cond.key, (cond.range.gte, cond.range.lte)))
+        return call["limit"], call["with_payload"], conditions
+
+    probes, windows = reads[:2], reads[2:]
+    assert sorted(shape(call) for call in probes) == [
+        (1, False, [("source_rev", "rev-a"), ("empty", "reading_position")]),
+        (1, False, [("source_rev", "rev-b"), ("empty", "reading_position")])]
+    assert sorted(shape(call) for call in windows) == [
+        (7, True, [("source_rev", "rev-a"), ("reading_position", (0, 5))]),
+        (7, True, [("source_rev", "rev-b"), ("reading_position", (0, 4))])]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("budget,neighbours,cut", [
+    pytest.param(256, ["X#1", "X#2", "X#4", "X#5", "Y#1", "Y#2", "Y#4", "Y#5"], 0,
+                 id="cap-not-binding"),
+    pytest.param(5, ["X#2", "X#4", "X#5", "Y#2", "Y#4"], 3,
+                 id="nearest-first-then-hit-rank-placed-by-rank-then-reading-order"),
+    pytest.param(0, [], 8, id="a-cap-of-zero-adds-none"),
+])
+async def test_the_window_cap_keeps_the_nearest_chunks_of_the_higher_ranked_hits(
+    budget, neighbours, cut
+):
+    corpus = Corpus().add([("X", [(3, 3)] * 7)], positioned=True).add(
+        [("Y", [(3, 3)] * 7)], rev="rev-b", positioned=True)
+    retrieved, found, attributes, _ = await _expand(
+        corpus, ["X#3", "Y#3"], **_window(answer_window_per_side=2, answer_window_budget=budget))
+    assert found.hits[:2] == retrieved
+    assert _texts(found.hits[2:]) == neighbours
+    assert [hit.score for hit in found.hits[2:]] == [
+        retrieved["XY".index(text[0])].score for text in neighbours]
+    assert attributes == _window_attributes(
+        len(neighbours), cut, hits=len({text[0] for text in neighbours}))
+
+
+@pytest.mark.anyio
+async def test_a_window_chunk_is_packed_once():
+    """A chunk that is a hit, or in a higher-ranked or nearer hit's window, is not repeated."""
+    corpus = Corpus().add([("A", [(3, 3)] * 5)], positioned=True)
+    retrieved, found, attributes, _ = await _expand(
+        corpus, ["A#1", "A#2"], **_window(answer_window_per_side=2))
+    assert found.hits[:2] == retrieved
+    assert [(hit.text, hit.neighbour_of) for hit in found.hits[2:]] == [
+        ("A#0", corpus.ids["A#1"]), ("A#3", corpus.ids["A#2"]), ("A#4", corpus.ids["A#2"])]
+    assert attributes == _window_attributes(3, hits=2)
+
+
+@pytest.mark.anyio
+async def test_the_window_packs_chunks_that_name_no_identifier_on_an_identifier_turn():
+    corpus = Corpus().add(
+        [("M", [(3, 3)] * 3)], positioned=True, scope=_carrying(**{"M#1": ["IEA500I"]}))
+    _, found, attributes, _ = await _expand(corpus, ["M#1"], query=IDENTIFIER_Q, **_window())
+    assert _texts(found.hits[1:]) == ["M#0", "M#2"]
+    assert attributes == _window_attributes(2)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("scope,product,neighbours,stopped", [
+    pytest.param({"C#0": {"product": "IMS"}}, None, ["A#0", "A#1"], 1,
+                 id="another-product-stops-that-side"),
+    pytest.param({"A#1": {"version": "1.0"}}, None, ["C#0", "D#0"], 1,
+                 id="another-version-stops-that-side"),
+    pytest.param({}, "z/OS", ["A#0", "A#1", "C#0", "D#0"], 0, id="the-requests-own-scope-holds"),
+])
+async def test_the_window_keeps_the_hits_product_and_version(scope, product, neighbours, stopped):
+    corpus = Corpus().add(_SHARED_PAGE, positioned=True, scope=scope)
+    _, found, attributes, _ = await _expand(
+        corpus, ["B#0"], product=product, **_window(answer_window_per_side=2))
+    assert _texts(found.hits[1:]) == neighbours
+    assert attributes == _window_attributes(len(neighbours), stopped=stopped)
+
+
+@pytest.mark.anyio
+async def test_the_window_never_reads_another_source_revision():
+    corpus = Corpus().add([("A", [(3, 3)] * 2)], positioned=True).add(
+        [("A", [(3, 3)] * 2)], rev="rev-b", positioned=True)
+    _, found, _, _ = await _expand(corpus, ["A#0"], **_window())
+    assert [corpus.payloads[hit.chunk_id]["source_rev"] for hit in found.hits] == [REV, REV]
+
+
+def _unpositioned(corpus: Corpus, label: str) -> Corpus:
+    del corpus.payloads[corpus.ids[label]]["reading_position"]
+    return corpus
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("build", [
+    pytest.param(lambda: Corpus().add(_TWO_CONFINED), id="no-point-stores-a-position"),
+    pytest.param(lambda: _unpositioned(Corpus().add(_TWO_CONFINED, positioned=True), "D#0"),
+                 id="one-point-of-the-document-stores-none"),
+])
+async def test_a_document_without_a_position_on_every_point_keeps_todays_walk(build):
+    """Per document: the walk's own result for that document, the window for the other one."""
+    def corpus() -> Corpus:
+        return build().add([("Y", [(3, 3)] * 3)], rev="rev-b", positioned=True)
+
+    _, today, today_attributes, _ = await _expand(corpus(), ["A#0", "Y#1"])
+    _, found, attributes, _ = await _expand(corpus(), ["A#0", "Y#1"], **_window())
+    assert _texts(today.hits[2:]) == ["A#1", "Y#0", "Y#2"]
+    assert _texts(found.hits[2:]) == ["A#1", "Y#0", "Y#2"]
+    assert [type(hit) for hit in found.hits[2:]] == [NeighbourHit] * 3
+    assert [hit.window_slot() for hit in found.hits[2:]] == [None, 1, 0]
+    assert attributes == {**_window_attributes(3, hits=2, stopped=today_attributes["rag.expand_stopped"]),
+                          "rag.expand_window_added": 2}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("op,action,reason", [
+    ("retrieve", _raise_storage_error, "lookup_error"),
+    ("scroll", _raise_storage_error, "lookup_error"),
+    ("scroll", _never_answer, "timeout"),
+])
+async def test_a_window_lookup_failure_leaves_the_hits_exactly_as_they_were(op, action, reason, caplog):
+    corpus = Corpus().add(_SHARED_PAGE, positioned=True)
+    reader = StoredChunksFake(corpus.payloads, before=_Failing(op, action))
+    with caplog.at_level(logging.INFO):
+        retrieved, found, attributes, _ = await _expand(
+            corpus, ["B#0"], reader, evidence_timeout_s=0.05, **_window())
+    assert found.hits == retrieved
+    assert attributes == {
+        "rag.expand_mode": "fallback", "rag.expand_reason": reason, "rag.expand_added": 0,
+        "rag.expand_hits": 0, "rag.expand_stopped": 0, "rag.expand_budget_cut": 0,
+    }
+    assert CANARY not in caplog.text
+    assert [r.getMessage() for r in caplog.records if r.name.endswith("answer_expand")] == [
+        "neighbour expansion timed out; packing the hits unchanged" if reason == "timeout"
+        else "neighbour expansion failed (ConnectionError); packing the hits unchanged"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("sections,hits", [
+    pytest.param(_SHARED_PAGE, ["B#0", "D#0"], id="a-shared-page"),
+    pytest.param([("A", [(3, 3)] * 6)], ["A#2", "A#3"], id="one-section"),
+])
+async def test_with_the_window_off_stored_positions_change_nothing(sections, hits):
+    """The same stored points with and without reading_position, the window key off: the same
+    hits, span attributes and reads."""
+    runs = []
+    for positioned in (False, True):
+        _, found, attributes, reader = await _expand(
+            Corpus().add(sections, positioned=positioned), hits)
+        runs.append(([h.model_dump() for h in found.hits], attributes, [
+            {k: v for k, v in call.items() if k != "filter"} for call in reader.calls]))
+    assert runs[0] == runs[1]
+    assert all(not any(k.startswith("rag.expand_window") for k in run[1]) for run in runs)
+
+
+@pytest.mark.anyio
+async def test_a_window_chunk_is_returned_exactly_as_a_neighbour_is():
+    corpus = Corpus().add(_SHARED_PAGE, positioned=True)
+    retrieved, found, _, _ = await _expand(corpus, ["B#0"], **_window(answer_window_per_side=1))
+    [parent], window = retrieved, found.hits[1:]
+    assert [hit.window_slot() for hit in window] == [1, 0]
+    assert [hit.model_dump() for hit in window] == [
+        {**corpus.hit(label, parent.score).model_dump(), "neighbour_of": parent.chunk_id}
+        for label in ("A#1", "C#0")]
+
+
+# Three positioned documents, one section of three chunks each on one page: the walk and the
+# window both find the middle chunk's two neighbours, so only window_slot tells them apart.
+def _three_documents() -> Corpus:
+    corpus = Corpus()
+    for name in ("X", "Y", "Z"):
+        corpus.add([(name, [(3, 3)] * 3)], rev=f"rev-{name}", positioned=True)
+    return corpus
+
+
+_THREE_HITS = ["X#1", "Y#1", "Z#1"]
+
+
+@pytest.mark.anyio
+async def test_only_the_first_hits_in_packing_order_get_a_window():
+    """ANSWER_WINDOW_HITS=2: X and Y (excerpts 1 and 2) are windowed; Z is packed as today, with
+    its ordinary walk, and its document is neither probed nor range-read."""
+    from qdrant_client import models
+
+    _, today, _, _ = await _expand(_three_documents(), _THREE_HITS)
+    _, found, attributes, reader = await _expand(
+        _three_documents(), _THREE_HITS, **_window(answer_window_hits=2))
+    assert _texts(found.hits[3:]) == ["X#0", "X#2", "Y#0", "Y#2", "Z#0", "Z#2"]
+    windowed = [hit.window_slot() is not None for hit in found.hits[3:]]
+    assert windowed == [True, True, True, True, False, False]
+    assert [h.model_dump() for h in found.hits[7:]] == [h.model_dump() for h in today.hits[7:]]
+    assert attributes["rag.expand_window_added"] == 4
+    position_reads = [call for call in reader.calls if call["op"] == "scroll" and any(
+        getattr(cond, "key", None) == "reading_position" or isinstance(cond, models.IsEmptyCondition)
+        for cond in call["filter"].must)]
+    revisions = {cond.match.value for call in position_reads for cond in call["filter"].must
+                 if getattr(cond, "key", None) == "source_rev"}
+    assert len(position_reads) == 4 and revisions == {"rev-X", "rev-Y"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("limit", [3, 100])
+async def test_a_hit_count_at_or_above_the_hits_windows_every_hit(limit):
+    """Every hit windowed, exactly as without the key: the same hits, attributes and reads as the
+    default (8, above these three hits)."""
+    runs = []
+    for overrides in ({}, {"answer_window_hits": limit}):
+        _, found, attributes, reader = await _expand(
+            _three_documents(), _THREE_HITS, **_window(**overrides))
+        runs.append(([h.model_dump() for h in found.hits], [window_slot(h) for h in found.hits],
+                     attributes, reader.calls))
+    assert runs[0] == runs[1]
+    assert all(slot is not None for slot in runs[1][1][3:]) and len(runs[1][1]) == 9
+
+
+@pytest.mark.anyio
+async def test_with_the_window_off_the_window_hit_count_changes_nothing():
+    runs = []
+    for overrides in ({}, {"answer_window_hits": 1}):
+        _, found, attributes, reader = await _expand(_three_documents(), _THREE_HITS, **overrides)
+        runs.append(([h.model_dump() for h in found.hits], [window_slot(h) for h in found.hits],
+                     attributes, reader.calls))
+    assert runs[0] == runs[1]
+    assert all(slot is None for slot in runs[0][1])
+
+
+_PROSE = "The operator checks the console and restarts the task when the lamp is green. " * 44
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("window_hits", [8, 4])
+async def test_at_a_32k_window_the_reading_window_never_displaces_a_retrieved_hit(stream, window_hits):
+    """The budget binds: eight hits each with 16 window chunks of about 800 tokens. The retrieved
+    hits are packed exactly as with the window off; the window chunks packed are the nearest
+    (a prefix of their slots), and the span counts the ones the budget left out."""
+    from mainframe_rag.agent.answer_core import execute_answer_core_stream
+    from mainframe_rag.agent.tokenizer import FallbackTokenizer
+
+    corpus = Corpus()
+    for d in range(8):
+        labels = [f"S{d}#{n}" for n in range(17)]
+        corpus.add([(f"S{d}", [(n, n) for n in range(17)])], rev=f"rev-{d}", positioned=True,
+                   scope={label: {"text": f"{label}. {_PROSE}"} for label in labels})
+    retrieved = [corpus.hit(f"S{d}#8", 0.9 - 0.01 * d) for d in range(8)]
+    runs = {}
+    for window_on in (False, True):
+        settings = _settings(llm_max_model_len=32768, answer_window_enabled=window_on,
+                             answer_window_hits=window_hits)
+        deps = AnswerCoreDeps(settings=settings, llm=ModelAdapter(_AnswerLLM()),
+                              retrieve=_Search(retrieved), neighbours=StoredChunksFake(corpus.payloads),
+                              tokenizer=FallbackTokenizer())
+        root = _root()
+        if stream:
+            events = [event async for event in execute_answer_core_stream(
+                AnswerCoreInput(query=PLAIN_Q), deps, parent_span=root)]
+            out = events[-1]["output"]
+        else:
+            out = await execute_answer_core(AnswerCoreInput(query=PLAIN_Q), deps, parent_span=root)
+        runs[window_on] = out, dict(root.attributes)
+    (off, off_attributes), (on, attributes) = runs[False], runs[True]
+    primary = {hit.chunk_id for hit in retrieved}
+
+    def packed(out):
+        return [(e.prompt_index, e.chunk_id, e.start_char, e.included_chars, e.truncated)
+                for e in out.evidence.entries if e.chunk_id in primary]
+
+    assert packed(on) == packed(off) and len(packed(on)) == 8
+    assert not any(entry[4] for entry in packed(on))
+    supplied = {e.chunk_id for e in on.evidence.entries}
+    window = [hit for hit in on.hits if window_slot(hit) is not None]
+    assert len(window) == attributes["rag.expand_window_added"] == 16 * window_hits
+    assert {hit.neighbour_of for hit in window} == {hit.chunk_id for hit in retrieved[:window_hits]}
+    kept = sorted(hit.window_slot() for hit in window if hit.chunk_id in supplied)
+    assert 0 < len(kept) < len(window) and kept == list(range(len(kept)))
+    assert attributes["rag.expand_window_token_cut"] == len(window) - len(kept)
+    assert "rag.expand_window_token_cut" not in off_attributes

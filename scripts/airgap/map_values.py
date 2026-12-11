@@ -143,13 +143,14 @@ def observability() -> tuple[bool, str, bool]:
     # ADR-0012 D3(c) amendment: with z/OS reads on no monitoring namespace reaches
     # the agent port, so no ServiceMonitor is deployed; metrics stay on.
     zos_reads = strict_bool("ZOS_READ_ENABLED", env("ZOS_READ_ENABLED"), False)
-    # The same caller paths are closed while tool research lists splunk_search (ADR-0017 D4).
-    splunk_search = strict_bool("TOOL_RESEARCH_ENABLED", env("TOOL_RESEARCH_ENABLED"), False) and "splunk_search" in [
-        item.strip() for item in re.split(r"[,\n]", env("TOOL_RESEARCH_TOOLS"))]
+    # The same caller paths are closed while tool research lists splunk_search, read_file or
+    # read_job_log (ADR-0017 D4).
+    gateway_reads = strict_bool("TOOL_RESEARCH_ENABLED", env("TOOL_RESEARCH_ENABLED"), False) and bool(
+        {"splunk_search", "read_file", "read_job_log"} & {item.strip() for item in re.split(r"[,\n]", env("TOOL_RESEARCH_TOOLS"))})
     return (
         tracing,
         endpoint,
-        (metrics if monitor is None else monitor) and not zos_reads and not splunk_search,
+        (metrics if monitor is None else monitor) and not zos_reads and not gateway_reads,
     )
 
 

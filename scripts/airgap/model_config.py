@@ -1074,7 +1074,11 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
 # config.TOOL_RESEARCH_TOOL_NAMES and the chart helper's catalogue. These scripts run on the
 # bastion without the agent package and the chart cannot read Python, so each keeps a copy;
 # tests fail when the three differ.
-TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search", "splunk_search")
+TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
+# The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
+# config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
+TOOL_RESEARCH_QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
+TOOL_RESEARCH_GITLAB_TOOLS = ("read_file", "read_job_log")
 
 # splunk_search's site names (ADR-0017 D3): one operator key per SMF source of the gateway's
 # fixed templates, each comma-separated name=value pairs with exactly that source's names. No
@@ -1225,6 +1229,49 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
     return {"secretName": secret, "smf": smf}
 
 
+def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
+    """ADR-0017 D4's render guards of read_file and read_job_log, in the chart helper's order:
+    the agent is the GitLab gateway's second caller (ADR-0014 D4 as amended), with a bearer
+    Secret of its own, closed caller paths, and every sign-in and admin role an approved role of
+    the gateway, in either of its auth modes (the agent knows no group on the Docs path)."""
+    remove = "or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS"
+    if not parse_strict_bool("GITLAB_GATEWAY_ENABLED", values.get("GITLAB_GATEWAY_ENABLED", ""), False):
+        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log without GITLAB_GATEWAY_ENABLED=true: the "
+                         "tools read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Set "
+                         f"GITLAB_GATEWAY_ENABLED=true, {remove}")
+    paths = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 "
+             f"guard (c)); change it, {remove}")
+    policy_enabled, policy_namespaces = network_policy(values)
+    if not policy_enabled:
+        raise ValueError(f"TOOL_RESEARCH_TOOLS names read_file or read_job_log with AGENT_NETWORK_POLICY=false: {paths}")
+    if policy_namespaces:
+        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log with "
+                         f"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}")
+    if not secret:
+        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log without TOOL_RESEARCH_GITLAB_SECRET: the "
+                         "agent calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 "
+                         f"D4). Create the Secret (key agent-secret) and set it, {remove}")
+    others = ("GITLAB_GATEWAY_SECRET", "TOOL_RESEARCH_SPLUNK_SECRET", "TOOL_RESEARCH_PIPE_SECRET",
+              "TOOL_RESEARCH_AUDIT_SECRET", "ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET", "ZOS_READ_PIPE_SECRET",
+              "ZOS_READ_AUDIT_SECRET")
+    if secret in [values.get(key, "") for key in others]:
+        raise ValueError("TOOL_RESEARCH_GITLAB_SECRET must differ from GITLAB_GATEWAY_SECRET, "
+                         "TOOL_RESEARCH_SPLUNK_SECRET, TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every "
+                         "z/OS read Secret: the agent's gateway secret has its own Secret, rotation and readers")
+    allowed = [role.strip() for role in values.get("OPENWEBUI_OIDC_ALLOWED_ROLES", "").split(",") if role.strip()]
+    if not allowed:
+        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log without OPENWEBUI_OIDC_ALLOWED_ROLES: no "
+                         "listed sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). "
+                         f"Set the sign-in roles, {remove}")
+    approved = _approved_roles("GITLAB_GATEWAY_APPROVED_ROLES", values)
+    admins = [role.strip() for role in values.get("OPENWEBUI_OIDC_ADMIN_ROLES", "").split(",") if role.strip()]
+    if any(role not in approved for role in allowed + admins):
+        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log: every role in "
+                         "OPENWEBUI_OIDC_ALLOWED_ROLES and OPENWEBUI_OIDC_ADMIN_ROLES must be listed in "
+                         "GITLAB_GATEWAY_APPROVED_ROLES, in either gateway auth mode (ADR-0017 D4; ADR-0014 D4 guard "
+                         "(b), E4); role names are not shown. Approve the role after the premise review, " + remove)
+
+
 # The agent's start-up rule for the mode (config.Settings._tool_research_bounds), restated:
 # these scripts run on the bastion without the agent package (`python3 -I`), so they cannot
 # ask it. Its numbers, by the agent's Setting names, are site tunables: `tunables.effective`
@@ -1280,7 +1327,8 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     that owner first. A name outside the closed list is refused whatever the switch says.
     A listed tool needs the entry's own Secret, whatever the z/OS read's switch says, and
     one audit-tag key: the z/OS read's while reads are on, the entry's own otherwise.
-    splunk_search's guards are the gateway's caller rules (_tool_research_splunk).
+    splunk_search's guards are the gateway's caller rules (_tool_research_splunk), and
+    read_file's and read_job_log's the GitLab gateway's (_tool_research_gitlab).
     A selection the agent would refuse to start with is refused here, before any change."""
     enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
     pipe_secret = values.get("TOOL_RESEARCH_PIPE_SECRET", "")
@@ -1299,6 +1347,9 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
                                     False)
     if splunk_secret and (len(splunk_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(splunk_secret) is None):
         raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must be a DNS-subdomain Secret name")
+    gitlab_secret = values.get("TOOL_RESEARCH_GITLAB_SECRET", "")
+    if gitlab_secret and (len(gitlab_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(gitlab_secret) is None):
+        raise ValueError("TOOL_RESEARCH_GITLAB_SECRET must be a DNS-subdomain Secret name")
     smf: dict[str, dict[str, object]] = {}
     for source, smf_key in TOOL_RESEARCH_SPLUNK_SMF_KEYS.items():
         site_names = _smf_site_names(source, values.get(smf_key, ""))
@@ -1352,6 +1403,8 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
                              "and set it, or clear TOOL_RESEARCH_TOOLS")
     if "splunk_search" in tools:
         _tool_research_splunk(values, splunk_secret, smf)
+    if any(tool in TOOL_RESEARCH_GITLAB_TOOLS for tool in tools):
+        _tool_research_gitlab(values, gitlab_secret)
     splunk = {**({"secretName": splunk_secret} if splunk_secret else {}), **({"smf": smf} if smf else {}),
               **({"pacedCheck": True} if paced_check else {})}
     # The deadline as the agent pod will get it: the operator's key, else the chart default.
@@ -1409,6 +1462,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     operation_deadline = rule["tool_research_deadline_s"] or deadline
     if "splunk_search" in tools and not (paced_check and operation_deadline > OPERATION_DEADLINE_INTERIM_S):
         raise ValueError(TOOL_RESEARCH_SPLUNK_D6_REFUSAL)
+    if any(tool not in TOOL_RESEARCH_QUALIFIED_TOOLS for tool in tools):
+        raise ValueError("TOOL_RESEARCH_TOOLS names a tool with no scenarios in the site qualification command "
+                         "(ADR-0017 D8, D10): it cannot be listed until its scenarios exist; tool names are not "
+                         "shown. Remove it from TOOL_RESEARCH_TOOLS")
     # A Secret reference is written only when the operator names one, so a selection
     # without one writes what it did.
     return {
@@ -1416,6 +1473,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
         **({"pipeSecret": {"secretName": pipe_secret}} if pipe_secret else {}),
         **({"auditKey": {"secretName": audit_secret, "key": audit_key}} if audit_secret else {}),
         **({"splunk": splunk} if splunk else {}),
+        **({"gitlab": {"secretName": gitlab_secret}} if gitlab_secret else {}),
     }
 
 

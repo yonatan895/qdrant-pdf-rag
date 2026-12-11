@@ -933,6 +933,8 @@ def test_slow_model_stand_in_answers_the_selection_call_at_once_in_retrieval_ord
     question = "What does the operator do next? ZQTESTMARK1"
     messages = [{"role": m.role, "content": m.content}
                 for m in build_select_messages(question, None, candidates, 4)]
+    every = [{"role": m.role, "content": m.content}  # a limit above the count: every candidate
+             for m in build_select_messages(question, None, candidates, 6)]
     paced, paced_url = _mock("select", {"MOCK_PACED_MARKER": "ZQTESTMARK1", "MOCK_PACED_TTFT_MS": "1500",
                                         "MOCK_PACED_STREAM_MS": "0"})
     try:
@@ -942,6 +944,7 @@ def test_slow_model_stand_in_answers_the_selection_call_at_once_in_retrieval_ord
         assert reply == "[1, 2, 3, 4]"
         picked = parse_selection(reply, len(candidates))
         assert order_selection(candidates, picked, 4) == candidates[:4]
+        assert _content(_post(paced_url, every, stream)[1], stream) == "[1, 2, 3, 4, 5, 6]"
         answer = [{"role": "system", "content": "x"},
                   {"role": "user", "content": f"{question}\n[1] SA22-0000-00 outline, p. 3\nIEA500I means a test."}]
         slow, _ = _post(paced_url, answer, stream)
@@ -2166,7 +2169,9 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
     # The lane lists every tool of the catalogue but one, named here: the operator path the lane
     # deploys through refuses splunk_search until ADR-0017 D6's precondition holds (the paced check
     # and an operation deadline above 300 s and below the route timeout, which the lane does not set).
-    lane_cannot_list = ("splunk_search",)
+    # Nor the GitLab reads: they need the GitLab gateway with the agent as its caller and E4's
+    # approved roles, which the lane does not deploy.
+    lane_cannot_list = ("splunk_search", "read_file", "read_job_log")
     assert checks.TOOL_RESEARCH_TOOLS + lane_cannot_list == config.TOOL_RESEARCH_TOOL_NAMES
     assert set(checks.TOOL_STOP_REASONS) < set(typing.get_args(answer_tools.ToolStopReason.__value__))
     entry = docs_pipe.TOOL_RESEARCH

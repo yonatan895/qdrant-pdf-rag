@@ -1,14 +1,16 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""The frames that hold source text in the answer prompt and the two planning prompts, and the
-one rule that keeps that text from opening or closing any of them (ADR-0012 D6, ADR-0013,
-ADR-0017 D5).
+"""The frames that hold source text in the answer prompt, the two planning prompts, the
+candidate-selection prompt and the state of play, and the one rule that keeps that text from
+opening or closing any of them (ADR-0012 D6, ADR-0013, ADR-0017 D5).
 
 Source text sits in frames: retrieved excerpts between `<retrieved-excerpt>` tags in the
 answer prompt, excerpt heads between `<<<EXCERPTS_DATA>>>` lines in the tool-research and
-research-mode planning prompts, and each read of a site source between its
-`--- BEGIN/END UNTRUSTED <SOURCE> OBSERVATION` lines. Those builders, and the z/OS bridge that
-frames what it reads, take these delimiters from here; a frame line can be built only for a
-frame listed here.
+research-mode planning prompts and the candidate-selection prompt, each read of a site source
+between its `--- BEGIN/END UNTRUSTED <SOURCE> OBSERVATION` lines, and the state of play's
+messages between `<<<CHAT START>>>` and `<<<CHAT END>>>`, each under its
+`--- message K, <role> ---` header. Those builders, and the z/OS bridge that frames what it
+reads, take these delimiters from here; a frame line can be built only for a frame listed
+here.
 
 `neutralize_frames` finds a delimiter by its words under one stated folding, whatever frame
 the text sits in: each character is decomposed (NFKD), mapped through `_FOLD` (the listed
@@ -36,10 +38,19 @@ context against the code-written block after it once that block is built. The z/
 neutralises each part of a job-log window before it measures and trims it. Text that holds no
 delimiter is returned unchanged.
 
+The chat frame's lines are found only by `neutralize_chat`, in the state of play's message
+blocks (no other prompt carries that frame): a marker line by CHAT and START or END with a
+bracket run beside them, each run rewritten as `[neutralized-delimiter]`; a header by at
+least one dash on its line before MESSAGE, a number, an optional comma and a listed role, that
+span and the dashes after it rewritten as `[neutralized-delimiter]`. A header written with no
+dash reads as prose and is not found. Code-written lines stand between every two messages, so
+no delimiter can be joined across them.
+
 Covered: retrieved excerpts, site-source reads, image transcriptions and the caller's Splunk
-context (text the user did not type), and every text the planning prompts show. Not covered:
-the user's own typed question (the user is the principal), and prompts with frames of their
-own (the state of play)."""
+context (text the user did not type), every text the planning prompts and the selection prompt
+show (searched texts included, as an image turn's holds the image reads and a condensed
+follow-up's is a model rewrite), and every message the state of play frames. Not covered: the
+user's own typed question in the answer prompt (the user is the principal)."""
 
 from __future__ import annotations
 
@@ -60,7 +71,15 @@ DATA_FRAMES: Final = (EXCERPTS_DATA,)
 # The observation frames, one per site source, named as their delimiters name them.
 ZOS: Final = "Z/OS"
 SPLUNK: Final = "SPLUNK"
-OBSERVATION_FRAMES: Final = (ZOS, SPLUNK)
+GITLAB: Final = "GITLAB"
+OBSERVATION_FRAMES: Final = (ZOS, SPLUNK, GITLAB)
+
+# The state of play's chat frame (agent/state_of_play.py; its bytes are approved as written):
+# two marker lines around one block per message, each opened by a header line. Its rule runs
+# only in that prompt (`neutralize_chat`): no other prompt carries the frame.
+CHAT_START: Final = "<<<CHAT START>>>"
+CHAT_END: Final = "<<<CHAT END>>>"
+CHAT_ROLES: Final = ("person", "assistant")
 
 OBSERVATION_MARKER_TEXT: Final = "[neutralized-observation-marker]"
 DELIMITER_TEXT: Final = "[neutralized-delimiter]"
@@ -88,6 +107,11 @@ def observation_begin(source: str) -> str:
 
 def observation_end(source: str) -> str:
     return f"--- END UNTRUSTED {_listed(source, OBSERVATION_FRAMES)} OBSERVATION ---"
+
+
+def message_header(number: int, role: str) -> str:
+    """The chat frame's header line of message `number`."""
+    return f"--- message {number}, {_listed(role, CHAT_ROLES)} ---"
 
 
 # The folding: one table of confusables, in one place.
@@ -149,12 +173,16 @@ _DATA_WORDS: Final = re.compile(
     + ")"
 )
 _TAG_WORDS: Final = re.compile("<-*+/?-*+" + _spelled(re.sub("[^a-z]", "", EXCERPT_OPEN)))
+_CHAT_WORDS: Final = re.compile(_words(_spelled("CHAT"), f"(?:{_spelled('START')}|{_spelled('END')})"))
+_HEADER_WORDS: Final = re.compile(_words(
+    _spelled("MESSAGE"), "[0-9]++", ",?+", "(?:" + "|".join(map(_spelled, CHAT_ROLES)) + ")"))
 _LINE_END: Final = re.compile("[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 # Cheap necessary conditions, checked on the whole text before any per-character work.
 _NOT_LETTER: Final = re.compile("[^a-z/]+")
 _OBSERVATION_KEYS: Final = ("untrusted", "observation")
 _DATA_KEYS: Final = tuple(re.sub("[^a-z]", "", name.casefold()) for name in DATA_FRAMES)
 _TAG_KEY: Final = re.sub("[^a-z]", "", EXCERPT_OPEN)
+_HEADER_KEYS: Final = ("message", *CHAT_ROLES)
 
 
 def _folded(text: str) -> str:
@@ -176,13 +204,16 @@ def _fold(text: str) -> tuple[str, list[int]]:
     return "".join(folded), origin
 
 
-def _edits(text: str, observations_only: bool) -> list[tuple[int, int, str]]:
-    """The (start, end, replacement) rewrites of every delimiter in `text`, in its own indices."""
+def _edits(text: str, observations_only: bool, chat: bool = False) -> list[tuple[int, int, str]]:
+    """The (start, end, replacement) rewrites of every delimiter in `text`, in its own indices;
+    `chat` adds the chat frame's lines."""
     letters = _NOT_LETTER.sub("", _folded(text))
     scan_observations = all(key in letters for key in _OBSERVATION_KEYS)
     scan_data = not observations_only and any(key in letters for key in _DATA_KEYS)
     scan_tag = not observations_only and _TAG_KEY in letters
-    if not (scan_observations or scan_data or scan_tag):
+    scan_markers = chat and "chat" in letters
+    scan_headers = chat and _HEADER_KEYS[0] in letters and any(r in letters for r in CHAT_ROLES)
+    if not (scan_observations or scan_data or scan_tag or scan_markers or scan_headers):
         return []
     folded, origin = _fold(text)
     edits: list[tuple[int, int, str]] = []
@@ -200,28 +231,52 @@ def _edits(text: str, observations_only: bool) -> list[tuple[int, int, str]]:
                 found = _LINE_END.search(text, last + 1)
                 line_end = found.start() if found else len(text)
             edits.append((origin[start], line_end, OBSERVATION_MARKER_TEXT))
-    if scan_data:
-        for match in _DATA_WORDS.finditer(folded):
-            before = match.start()
-            while before > 0 and folded[before - 1] == "-":
-                before -= 1
-            opened = before
-            while opened > 0 and folded[opened - 1] == "<":
-                opened -= 1
-            if opened < before:
-                edits.append((origin[opened], origin[before - 1] + 1, DELIMITER_TEXT))
-            after = match.end()
-            while after < len(folded) and folded[after] == "-":
-                after += 1
-            closed = after
-            while closed < len(folded) and folded[closed] == ">":
-                closed += 1
-            if closed > after:
-                edits.append((origin[after], origin[closed - 1] + 1, DELIMITER_TEXT))
+    for words, scan in ((_DATA_WORDS, scan_data), (_CHAT_WORDS, scan_markers)):
+        if scan:
+            edits.extend(_bracket_runs(words, folded, origin))
+    if scan_headers:
+        for match in _HEADER_WORDS.finditer(folded):
+            # A header line: at least one dash before the words on the same line; dashes on
+            # the line above belong to it, and dashless prose is not a header.
+            start = match.start()
+            while (start > 0 and folded[start - 1] == "-"
+                   and not _LINE_END.search(text, origin[start - 1], origin[start])):
+                start -= 1
+            if start == match.start():
+                continue
+            end = match.end()
+            while (end < len(folded) and folded[end] == "-"
+                   and not _LINE_END.search(text, origin[end - 1], origin[end])):
+                end += 1
+            edits.append((origin[start], origin[end - 1] + 1, DELIMITER_TEXT))
     if scan_tag:
         edits.extend((origin[match.start()], origin[match.start()] + 1, TAG_BRACKET_TEXT)
                      for match in _TAG_WORDS.finditer(folded))
     return sorted(edits)
+
+
+def _bracket_runs(words: re.Pattern[str], folded: str, origin: list[int]) -> list[tuple[int, int, str]]:
+    """A data or chat marker line: each bracket run beside the words (dashes between allowed)
+    rewritten; words with no bracket run beside them are prose and stay."""
+    edits: list[tuple[int, int, str]] = []
+    for match in words.finditer(folded):
+        before = match.start()
+        while before > 0 and folded[before - 1] == "-":
+            before -= 1
+        opened = before
+        while opened > 0 and folded[opened - 1] == "<":
+            opened -= 1
+        if opened < before:
+            edits.append((origin[opened], origin[before - 1] + 1, DELIMITER_TEXT))
+        after = match.end()
+        while after < len(folded) and folded[after] == "-":
+            after += 1
+        closed = after
+        while closed < len(folded) and folded[closed] == ">":
+            closed += 1
+        if closed > after:
+            edits.append((origin[after], origin[closed - 1] + 1, DELIMITER_TEXT))
+    return edits
 
 
 def _rewritten(text: str, edits: list[tuple[int, int, str]]) -> str:
@@ -244,6 +299,15 @@ def neutralize_frames(text: str) -> str:
     """`text` with every delimiter of every listed frame, found under the stated folding,
     rewritten inert; text with none is returned unchanged."""
     return _rewritten(text, _edits(text, observations_only=False))
+
+
+def neutralize_chat(text: str) -> str:
+    """`neutralize_frames(text)` plus the chat frame's lines: a marker line (CHAT START or
+    CHAT END with a bracket run beside it, each run rewritten as `[neutralized-delimiter]`)
+    and a message header (dashes on the line, then MESSAGE, a number, an optional comma and a
+    listed role, rewritten with its dashes as `[neutralized-delimiter]`). For the state of
+    play's message blocks only."""
+    return _rewritten(text, _edits(text, observations_only=False, chat=True))
 
 
 def neutralize_before(text: str, following: str) -> str:

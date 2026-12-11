@@ -20,6 +20,10 @@
   measurements. Marked "Amended 2026-12-09" in D4.
   **Amended 2026-12-10 (maintainer):** "1. I approve both", answering "Approve the 900-second time-budget ceilings, and the ADR-0003 amendment for six z/OS reads in tool research?": the stage
   budget's ceiling becomes 900 s. Marked "Decided 2026-12-10" in D4.
+  **Amendment PROPOSED 2026-12-11, not accepted:** a site key that lets a
+  research turn keep candidate selection (D1, point 4); see "Amendment
+  (proposed 2026-12-11)" at the end. D1 stands as written until the
+  maintainer accepts it.
   **Dependency (settled):** `ROADMAP.md` closed corrective retrieval with "do
   not re-propose" (C20). The **re-measurement change** (`0f7eb07c`, a
   `ROADMAP.md` and `docs/retrieval.md` change) recorded the profile on which
@@ -458,3 +462,45 @@ remains.
 | 14 | The HyDE/step-back gate is treated as covering a model-written follow-up query and is not waived here; the re-measurement change's merge would settle it with the corrective-retrieval gate | Status; D10; C21 |
 | 15 | Merging the re-measurement change is enough to accept this record, to build the mode default-off and to measure it on the stand-in lane and under D9; it is not enough for the site pilot, which rests on point 9, and a default needs D9's paired run | D9; Status |
 | 16 | The planning call reads only the request's searched texts and the excerpts held: no chat history, image or separate transcription directly | D4 (planning prompt) |
+
+## Amendment (proposed 2026-12-11): research turns may keep candidate selection
+
+- **Status:** PROPOSED. Not accepted; the maintainer accepts or rejects it.
+  Built behind a key that is off by default, so D1 point 4 (exclusive per
+  request) remains what every deployment does until a site sets the key.
+- **Context:** D1 point 4 kept the two stages apart so that each could be
+  measured alone, and combined only after both had results. Both now have
+  results. A connected-lab comparison on public manuals (relative comparisons
+  only; the figures are recorded in the issue that tracks this change, not
+  here) found that a research turn loses evidence on questions that need no
+  second look, because its first round is the plain fused list instead of the
+  selected one, and that a prototype keeping selection on research turns
+  recovered most of that loss while keeping research's gain on questions that
+  do. The prototype did not charge the selection call to the stage budget;
+  this rule does (below), so its measurement is to be repeated.
+- **Rule change:** with the site key `RESEARCH_SELECT_ENABLED` on (and
+  candidate selection on), a research turn runs candidate selection exactly as
+  the same turn would with research off: the same bypass reasons (an
+  identifier or abend code, a trap, tool research, no more candidates than the
+  hit limit), the same pinning of an anchored follow-up's antecedent hits and
+  the same fallback to the fused order. The selected list is the first round:
+  the planning call reads it in selected order, follow-up hits append after it
+  and D4's evidence rule (never dropped or reordered, the packed cap) holds
+  for it. With the key off, D1 point 4 is unchanged byte for byte: selection
+  bypasses with reason `research_mode`.
+- **Time accounting:** the research stage clock starts just before the
+  selection call, so the call spends `research_stage_budget_s` and D4's
+  start-up bound (stage budget plus one search's timeouts below the request
+  deadline) needs no new term. A call the budget cuts packs the fused order
+  (reason `stage_budget`) and the stage stops before any planning call. A
+  slow call therefore shortens planning; it cannot lengthen the turn.
+  *Alternative considered:* adding the selection call's own bound to the
+  start-up sum; the call has no bound below the model timeout (300 s), which
+  does not fit the 270 s deadline, so that design needs a new timeout key.
+- **Default:** off. A default change is a separate decision on measurements
+  (D9).
+- **Owners:** `answer_core._retrieve_selected` (the gate),
+  `answer_select.select_candidates` (the budget cut),
+  `answer_research.run_research` (the shared stage clock);
+  [docs/agent.md](../agent.md#research-mode) (contract) and
+  [docs/deploy.md](../deploy.md#research-select) (the key).

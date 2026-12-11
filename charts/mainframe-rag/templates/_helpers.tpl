@@ -72,10 +72,11 @@ http://openobserve:5080/api/default
 {{/*
 Off while z/OS reads are on (ADR-0012 D3(c)): the agent port also serves
 /v1/chat and /v1/answer, which plan reads. In-namespace /metrics stays. Off too while
-tool research lists splunk_search, whose caller paths are closed the same way (ADR-0017 D4).
+tool research lists splunk_search, read_file or read_job_log, whose caller paths are closed the
+same way (ADR-0017 D4).
 */}}
 {{- define "mainframe-rag.agentPlatformScrape" -}}
-{{- if and .Values.metrics.enabled (not (include "mainframe-rag.zosReadEnabled" .)) (not (include "mainframe-rag.toolResearchSplunk" .)) -}}true{{- end -}}
+{{- if and .Values.metrics.enabled (not (include "mainframe-rag.zosReadEnabled" .)) (not (include "mainframe-rag.toolResearchSplunk" .)) (not (include "mainframe-rag.toolResearchGitlab" .)) -}}true{{- end -}}
 {{- end -}}
 
 {{- define "mainframe-rag.feedbackEnabled" -}}
@@ -607,14 +608,15 @@ Secret and without its source's render guards. dataset_read's guards (approved r
 caller paths, the read's own Secrets) are the z/OS read's, so this helper asks that owner
 instead of repeating them, and they are all a read in the mode needs beyond the mode's own
 secret; the manuals search is the agent's own retrieval and has none; splunk_search's are the
-gateway's caller rules (toolResearchSplunkGuards). The entry's audit tag
+gateway's caller rules (toolResearchSplunkGuards), and read_file's and read_job_log's the
+GitLab gateway's (toolResearchGitlabGuards). The entry's audit tag
 is keyed by the z/OS read's key while that read is on, so a user has one tag, and by the
 entry's own key otherwise.
 */}}
 {{- define "mainframe-rag.toolResearchEnabled" -}}
 {{- $t := .Values.toolResearch | default dict -}}
 {{- $tools := $t.tools | default list -}}
-{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" -}}
+{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" -}}
 {{- range $tools -}}
 {{- if not (has (toString .) $catalogue) -}}
 {{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
@@ -652,6 +654,9 @@ entry's own key otherwise.
 {{- end -}}
 {{- if has "splunk_search" $tools -}}
 {{- include "mainframe-rag.toolResearchSplunkGuards" . -}}
+{{- end -}}
+{{- if or (has "read_file" $tools) (has "read_job_log" $tools) -}}
+{{- include "mainframe-rag.toolResearchGitlabGuards" . -}}
 {{- end -}}
 {{- end -}}
 {{- if $t.enabled -}}
@@ -774,6 +779,59 @@ mapper holds the same bounds (tunables.py, route_timeout).
 {{- if ge $operation (float64 .Values.route.timeoutSeconds) -}}
 {{- fail "the operation deadline (tunables.agent.TOOL_RESEARCH_DEADLINE_S, else requestDeadlineSeconds) must be below route.timeoutSeconds while toolResearch.splunk.pacedCheck=true: a tool-research turn's deadline must end before the route cut (ADR-0017 D6). Lower TOOL_RESEARCH_DEADLINE_S or REQUEST_DEADLINE_S, or raise ROUTE_TIMEOUT_S" -}}
 {{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+read_file's and read_job_log's render guards (ADR-0017 D4), the mapper's in
+model_config._tool_research_gitlab in the same order; messages name keys, never values. The
+agent is the GitLab gateway's second caller (ADR-0014 D4 as amended): the gateway is deployed,
+the agent's callers are closed to this namespace, the agent has a bearer Secret of its own
+(never Open WebUI's, the Splunk tool's, the mode's or a z/OS read's), sign-in roles are listed,
+and every sign-in and admin role is an approved role of the gateway, in either auth mode, with
+no group waiver (the agent sees no group on the Docs path). Renders nothing.
+*/}}
+{{- define "mainframe-rag.toolResearchGitlabGuards" -}}
+{{- $t := .Values.toolResearch | default dict -}}
+{{- $team := (.Values.teamTools | default dict).gitlab | default dict -}}
+{{- $z := .Values.zosRead | default dict -}}
+{{- if not (include "mainframe-rag.gitlabGatewayEnabled" .) -}}
+{{- fail "toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true: the tools read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Deploy the gateway (GITLAB_GATEWAY_ENABLED=true in airgap.env), or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- $paths := "the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 guard (c)); change it, or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS" -}}
+{{- if not .Values.networkPolicy.enabled -}}
+{{- fail (printf "toolResearch.tools names read_file or read_job_log with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): %s" $paths) -}}
+{{- end -}}
+{{- if .Values.networkPolicy.allowedNamespaces -}}
+{{- fail (printf "toolResearch.tools names read_file or read_job_log with networkPolicy.allowedNamespaces set (AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): %s" $paths) -}}
+{{- end -}}
+{{- $secret := toString (($t.gitlab | default dict).secretName | default "") -}}
+{{- if not $secret -}}
+{{- fail "toolResearch.tools names read_file or read_job_log without toolResearch.gitlab.secretName: the agent calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create the Secret (key agent-secret) and set it (TOOL_RESEARCH_GITLAB_SECRET in airgap.env), or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- $others := list (toString ($team.secretName | default "")) (toString (($t.splunk | default dict).secretName | default "")) (toString (($t.pipeSecret | default dict).secretName | default "")) (toString (($t.auditKey | default dict).secretName | default "")) (toString ($z.secretName | default "")) (toString (($z.bridgeToken | default dict).secretName | default "")) (toString (($z.pipeSecret | default dict).secretName | default "")) (toString (($z.auditKey | default dict).secretName | default "")) -}}
+{{- if has $secret (compact $others) -}}
+{{- fail "toolResearch.gitlab.secretName must differ from teamTools.gitlab.secretName, toolResearch.splunk.secretName, toolResearch.pipeSecret.secretName, toolResearch.auditKey.secretName and every zosRead Secret: the agent's gateway secret has its own Secret, rotation and readers" -}}
+{{- end -}}
+{{- $oidc := .Values.openwebui.oidc | default dict -}}
+{{- /* Open WebUI's own guard and the schema already refuse an empty or blank list while it is on. */ -}}
+{{- if not ($oidc.allowedRoles | default "" | trim) -}}
+{{- fail "toolResearch.tools names read_file or read_job_log without openwebui.oidc.allowedRoles: no listed sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). Set the sign-in roles (OPENWEBUI_OIDC_ALLOWED_ROLES in airgap.env), or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- $approved := $team.approvedRoles | default list -}}
+{{- range $raw := concat (splitList "," (toString ($oidc.allowedRoles | default ""))) (splitList "," (toString ($oidc.adminRoles | default ""))) -}}
+{{- $role := trim $raw -}}
+{{- if and $role (not (has $role $approved)) -}}
+{{- fail "toolResearch.tools names read_file or read_job_log: every role in openwebui.oidc.allowedRoles and openwebui.oidc.adminRoles must be listed in teamTools.gitlab.approvedRoles, in either gateway auth mode (ADR-0017 D4; ADR-0014 D4 guard (b), E4); role names are not shown. Approve the role after the premise review (GITLAB_GATEWAY_APPROVED_ROLES in airgap.env), or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Whether read_file or read_job_log renders: the mode is on (its guards passed) and either is listed. */}}
+{{- define "mainframe-rag.toolResearchGitlab" -}}
+{{- $tools := (.Values.toolResearch | default dict).tools | default list -}}
+{{- if and (include "mainframe-rag.toolResearchEnabled" .) (or (has "read_file" $tools) (has "read_job_log" $tools)) -}}
 true
 {{- end -}}
 {{- end -}}

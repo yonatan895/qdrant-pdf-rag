@@ -187,7 +187,7 @@ def _chat_content(messages: list) -> str:
 # keeps the first `limit` candidates in order and is never paced.
 _SELECT_PROMPT_PREFIX = "You choose which manual excerpts will be used to answer a question."
 _SELECT_LIMIT_RE = re.compile(r"at most (\d+)\.")
-_CANDIDATE_RE = re.compile(r"(?:excerpts:\n|\n\n)\[(\d+)\] ")
+_CANDIDATE_RE = re.compile(r"(?:EXCERPTS_DATA>>>\n|\n\n)\[(\d+)\] ")
 
 
 def _select_limit(messages: list) -> int | None:

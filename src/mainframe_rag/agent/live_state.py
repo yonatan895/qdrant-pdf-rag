@@ -254,6 +254,17 @@ def audit_splunk_search(
            audit_tag=audit_tag, step=step, source="splunk")
 
 
+def audit_gitlab_read(
+    request_id: str, audit_tag: str, *, step: int, tool: str, byte_count: int,
+    degraded: str | None,
+) -> None:
+    """The audit record of one GitLab read of a tool-research turn (ADR-0017 D4): step, source,
+    tool, outcome, bytes and the tag. No argument value (project, path, ref, job): those are in
+    the gateway's own records under its rules, and no text is ever recorded."""
+    _audit(request_id, "live", [tool], byte_count, degraded, audit_tag=audit_tag, step=step,
+           source="gitlab")
+
+
 # Docs-path read gate (ADR-0012 D3): a read needs the docs Pipe's secret and one
 # audit tag. Refusals are silent (reads-off path, nothing logged) so a caller
 # never learns a read was possible.

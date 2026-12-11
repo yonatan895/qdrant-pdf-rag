@@ -12,8 +12,9 @@ things and nothing else:
   terminal escape sequences, the C0 controls other than tab, LF and CR (U+0000-0008,
   U+000B, U+000C, U+000E-001F), DEL, the bidirectional embedding, override and isolate
   controls, zero-width characters and every U+FEFF, wherever it stands;
-  U+FB00-FB06 ligatures are spelled out). The directional marks U+200E, U+200F and
-  U+061C stay;
+  U+FB00-FB06 ligatures are spelled out; the tag block U+E0000-E007F is removed from
+  what is stored only, after every structure rule has read the line with it). The
+  directional marks U+200E, U+200F and U+061C stay;
 - every line end (CR LF, CR, NEL, LS, PS) is one LF;
 - in Markdown, an ATX heading line of level 1 to 3 is stored as its words without the
   `#` marks, because those words are also the title or an element of the heading path;
@@ -68,7 +69,9 @@ from mainframe_rag.ingest.ibm_pdf import (
     _bounded_title,
     _bounded_toc,
     _metadata_line,
-    sanitize_page_text,
+    drop_tag_characters,
+    sanitize_keeping_tags,
+    tag_characters,
 )
 from mainframe_rag.ingest.walk import MARKDOWN_SUFFIX, detect_vendor, infer_from_path
 
@@ -312,7 +315,7 @@ def header_fields(lines: Sequence[str]) -> tuple[tuple[str, str], ...]:
                     line.startswith(_HEADER_PROPERTY) and line[len(_HEADER_PROPERTY):len(_HEADER_PROPERTY) + 1].strip())):
                 return ()
             allowed = len(HEADER_OPTIONAL)
-    return tuple(fields)
+    return tuple((key, drop_tag_characters(value)) for key, value in fields)
 
 
 def _front_matter_end(lines: list[str]) -> int:
@@ -326,11 +329,12 @@ def _front_matter_end(lines: list[str]) -> int:
     return 0
 
 
-def markdown_lines(lines: list[str]) -> list[tuple[str, tuple[int, str] | None]]:
-    """Each line of a Markdown file as it is stored, with (level, words) when it is a
-    heading of level 1 to 3. Front matter and fenced lines are stored as written; a heading
-    is stored as its words; any other line loses the one escape backslash `_unescaped`
-    names. The reader and `tools/text_check` both take a line's stored form from here."""
+def _markdown_rows(lines: list[str]) -> list[tuple[str, tuple[int, str] | None]]:
+    """Each line of a Markdown file, with (level, words) when it is a heading of level 1 to 3,
+    tag characters still in place. Front matter and fenced lines are stored as written; a
+    heading is stored as its words; any other line loses the one escape backslash
+    `_unescaped` names. The reader and `tools/text_check` both take a line's stored form
+    from here, through `markdown_lines`."""
     front = _front_matter_end(lines)
     out: list[tuple[str, tuple[int, str] | None]] = [(line, None) for line in lines[:front]]
     fence: str | None = None
@@ -352,6 +356,13 @@ def markdown_lines(lines: list[str]) -> list[tuple[str, tuple[int, str] | None]]
     return out
 
 
+def markdown_lines(lines: list[str]) -> list[tuple[str, tuple[int, str] | None]]:
+    """`_markdown_rows` as stored: every rule, pages included, reads a line with its tag
+    characters (as before the tag rule); what is stored is without them."""
+    return [(drop_tag_characters(form), None if heading is None else (heading[0], drop_tag_characters(heading[1])))
+            for form, heading in _markdown_rows(lines)]
+
+
 def _markdown_pages(
     lines: list[str],
 ) -> tuple[str | None, list[list[str]], tuple[tuple[int, str, int], ...], frozenset[int]]:
@@ -369,7 +380,7 @@ def _markdown_pages(
     toc: list[tuple[int, str, int]] = []
     only_headings = True
     seen_heading = False
-    for line, heading in markdown_lines(lines):
+    for line, heading in _markdown_rows(lines):
         if heading is None:
             pages[-1].append(line)
             only_headings = only_headings and not line.strip()
@@ -434,7 +445,7 @@ def text_document(
         decoded = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise TextDocumentNotUtf8 from None
-    lines = sanitize_page_text(decoded).splitlines()
+    lines = sanitize_keeping_tags(decoded).splitlines()
     doc_id = path.stem
     title: str | None = None
     pages: list[list[str]] = [lines]
@@ -462,6 +473,7 @@ def text_document(
         toc_cut=toc_cut,
         page_count=len(pages),
         text_kind="markdown" if markdown else "plain_text",
+        tag_characters_dropped=tag_characters(decoded),
     )
-    text = TextDocument(parsed, tuple("\n".join(page) for page in pages), head)
+    text = TextDocument(parsed, tuple(drop_tag_characters("\n".join(page)) for page in pages), head)
     return read_header(text) if header else text

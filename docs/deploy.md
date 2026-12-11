@@ -2868,6 +2868,14 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   (995 with rerank), which needs [`ROUTE_TIMEOUT_S`](#route-timeout) raised above that
   deadline. Under the default 300 s route the largest budget that starts is 208 s (203 s
   with rerank), and every budget below 180 s (175 s with rerank) starts at the chart's 270 s.
+- <a id="research-select"></a>**Keeping candidate selection.** The measured site tunable
+  `RESEARCH_SELECT_ENABLED` (`true`/`false`, unset false) lets a research turn keep
+  candidate selection while `ANSWER_SELECT_ENABLED` is on: the first search is the
+  selected list, and the follow-up hits append after it. Off, research turns bypass
+  selection as before and nothing changes. The selection call spends the stage budget
+  (`RESEARCH_STAGE_BUDGET_S`), whose clock then starts before it, so the start-up bound
+  above is unchanged and a slow call leaves less time for planning, never a longer turn
+  ([agent contract](agent.md#research-mode)). A nightly evaluation counts the extra call.
 - **Grant the entry.** Open WebUI shows a model only with its own read grant: after the deploy an
   admin grants `mainframe_rag_docs.research` to the docs group, as for the depth entries
   ([answer depth](#owui-answer-depth)). Model settings as for the other entries: no tools, no
@@ -2897,7 +2905,8 @@ and every Pipe request are unchanged; `false` renders the agent variable as `"fa
   caps the draft's text; the thinking reserve is added to it. It stops a runaway draft; the
   draft's length is the prompt's job.
 - **z/OS readings.** `STATE_OF_PLAY_ZOS_STRIP_ENABLED` (unset: off). Off, a chat that holds a
-  z/OS observation gets the fixed refusal and no draft. On, each answer that read from z/OS is
+  z/OS observation gets the fixed refusal and no draft; a chat that holds a Splunk or GitLab
+  observation gets it with the key on or off. On, each answer that read from z/OS is
   replaced, before the model call, by a line naming what was read and when; what a later answer
   quoted from a reading is not taken out and can reach the draft, and a person may commit the
   draft to the team's repository. Turn it on only while every reader of that repository may read
@@ -3092,13 +3101,57 @@ release values, the output of validate and deploy, and every answer are unchange
 - **What to watch.** Spans carry `rag.read_whole_*` counts; `evidence_omitted` counts
   excerpts the prompt trimmed. **Going back.** Remove the lines and re-run `airgap:deploy`.
 
+<a id="reading-window"></a>
+**Reading window.** Off by default. Four optional `airgap.env` keys, all [site
+tunables](#site-tunables) of the agent. Unset (the default) renders no variable: manifests,
+release values, the output of validate and deploy, and every answer are unchanged.
+- **What it does.** With `ANSWER_WINDOW_ENABLED=true` (and neighbour expansion on, its
+  default), each retrieved hit whose document stores a reading position on every point gets
+  the chunks just before and after it in the document's reading order, across pages and
+  sections, instead of the near neighbours the two-page walk can prove
+  ([agent contract](agent.md#reading-window)). A hit in a document without the position keeps
+  the walk. **It needs a generation built by a release that stores the position**
+  ([ingest](ingest.md#reading-position)): that release changes the rules version, so the
+  site rebuilds its generation once (an ordinary ingest of the old one is refused until it
+  is rebuilt with `--reingest`); on an older generation the key changes nothing.
+- **The keys, with their ranges and why the ceilings are there.**
+  - `ANSWER_WINDOW_PER_SIDE` (1 to 32, default 8): chunks read before and after each hit. One
+    read per hit returns at most 2N+1 payloads, so 32 keeps a read within 65 points, the
+    walk's own read limit.
+  - `ANSWER_WINDOW_BUDGET` (0 to 1024, default 256): window chunks one answer adds, nearest
+    first and then by hit rank; 0 adds none. 1,024 chunks of about 1,000 tokens fill the
+    largest window. The prompt budget bounds them again: packing gives the retrieved hits
+    and every other entry their room first and drops the farthest window chunks first, so a
+    small `LLM_MAX_MODEL_LEN` gets a smaller window, never fewer retrieved hits.
+  - `ANSWER_WINDOW_HITS` (1 to 100, default 8): how many of the best-ranked hits, in the order
+    the answer packs them, get a window; the rest keep the walk, and a retrieved hit is still
+    never displaced. 100 is the hit limit's own ceiling; at or above the number of hits, every
+    hit gets one. In the lab replay at 8 a side and a cap of 256, windows around the best 8
+    hits reached about as many fact pages as windows around every hit at half the added tokens.
+- **Store requests per answer, worst case.** One identity read, one probe per distinct
+  document of a windowed hit and one range read per windowed hit: `1 + D + H` with `D <= H`, so
+  33 at the default 16 hits and 201 at 100 hits; the range reads return at most
+  `H x (2N + 1)` payloads (272 at the defaults, 6,500 at every ceiling). All run under
+  the Setting `evidence_timeout_s` (10 s, no operator key) as the walk's reads do; a timeout
+  packs the hits as found.
+- **Prompt size.** Measured in a lab on public manuals, 8 a side with a cap of 256 moved the
+  median prompt from about 18k to about 109k tokens: set it for a site that serves a large
+  window, and expect the model's reading of the longer prompt to lengthen the answer's time.
+- **What this host could not show.** Answer quality and time to the first token on the site
+  model, and Qdrant's speed on the new integer index at the site's size. The tests prove the
+  reads, the order, the cap and the prompt budget on generated documents and on the pinned
+  Qdrant server. Going back: unset the key and re-run `airgap:deploy`.
+
 <a id="owui-tool-research"></a>
 **Tool-directed research (ADR-0017 D10).** Off by default, with no tier configured.
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
-on, comma-separated. The catalogue is the agent's: `dataset_read` and `manuals_search`
-(`config.TOOL_RESEARCH_TOOL_NAMES`; the operator scripts and the chart each keep a copy, and tests
-fail when the three differ). One chart block
+on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
+`splunk_search`, `read_file` and `read_job_log` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
+operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
+with no scenarios in the site qualification command (ADR-0017 D8, D10;
+`config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
+validate, deploy and the agent's start-up refuse it. One chart block
 sets both sides: the agent's `TOOL_RESEARCH_ENABLED` and `TOOL_RESEARCH_TOOLS` ([agent
 contract](agent.md#tool-directed-research)) and, with Open WebUI on, `RAG_TOOL_RESEARCH=true` on
 the Open WebUI pod, which makes the docs Pipe list one more entry, last:
@@ -3182,6 +3235,37 @@ release value or script output changes, whatever the keys below hold.
   gateway's template list once at start-up: restart the agent after the gateway is Ready (as for
   the z/OS bridge), or the mode starts with an empty catalogue and is refused. Rotation: change
   the Secret, then restart the agent and the gateway.
+- **The GitLab reads (`read_file`, `read_job_log`, ADR-0017 D4; ADR-0014 D4 as amended).** The
+  agent becomes the GitLab gateway's second caller, `service:rag-agent`, served only these two
+  tools: one text file of a project by its exact path, or the end of one CI job's log. Keys:
+  `TOOL_RESEARCH_GITLAB_SECRET` (chart `toolResearch.gitlab.secretName`) names an
+  operator-created Secret with data key `agent-secret` (at least 32 of A-Z a-z 0-9 _ -), the
+  agent's own bearer at the gateway, read by the agent and the gateway pods; it is never
+  `GITLAB_GATEWAY_SECRET`, `TOOL_RESEARCH_SPLUNK_SECRET`, the mode's or a z/OS read's Secret.
+  While `read_file` or `read_job_log` is listed (and only then) the chart renders the agent's
+  `TOOL_RESEARCH_GITLAB_URL` and secret, the gateway's `GITLAB_GATEWAY_AGENT_SECRET`, and an
+  ingress rule for agent pods on the gateway's NetworkPolicy. Validate, deploy and the chart
+  refuse either tool without the GitLab gateway (`GITLAB_GATEWAY_ENABLED=true`), with
+  `AGENT_NETWORK_POLICY=false` or `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set (the caller
+  paths of ADR-0012 D3 guard (c) are closed as for z/OS reads, so with a GitLab read listed no
+  agent ServiceMonitor is deployed and no monitoring namespace reaches the agent port), without
+  the Secret, with the Secret named as another of those Secrets, without
+  `OPENWEBUI_OIDC_ALLOWED_ROLES`, or unless every Open WebUI sign-in and admin role is in
+  `GITLAB_GATEWAY_APPROVED_ROLES` (either gateway mode, no group waiver: the agent sees no group
+  on the Docs path). No name or value is shown. The call ceiling and timeout are site tunables
+  (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The gateway-wide caps
+  count both callers: size them for both. Whenever `TOOL_RESEARCH_GITLAB_SECRET` is set,
+  listed or not, validate and deploy read the Secret before any change and refuse a missing
+  Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_GITLAB_SECRET`), in bearer
+  mode one equal to Open WebUI's bearer, and in either mode one equal to the gateway's
+  `gitlab-token` (`E_TOOL_RESEARCH_GITLAB_SECRET_REUSED`): the agent holds a caller credential for
+  the gateway, never a GitLab token. No value is shown. The agent checks the shape again when it
+  starts and the gateway the difference from Open WebUI's bearer. A helm-direct install skips
+  validate: there a Secret that does not exist, or has no `agent-secret` key, leaves the one
+  gateway pod unable to start, which takes the Team model's GitLab tools down too: create it
+  before deploying. The agent reads the tools the gateway lists for it once at
+  start-up: restart the agent after the gateway is Ready, or the mode's GitLab reads stay
+  refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
   `dataset_read` without `ZOS_READ_ENABLED=true`; a tool without `TOOL_RESEARCH_PIPE_SECRET`;
@@ -4830,7 +4914,8 @@ process can send, and each process start at its own count: with s = 2 under `LLM
 2 + c, plus s when selection is on (an arm that turns selection off is charged 2 + c); a
 research turn (a research-mode arm's run whose process has the mode on, asked over
 `/v1/chat`) runs no selection and is 2 + c + `RESEARCH_MAX_ROUNDS` × (c + s), one prompt
-count and one planning call per round. An arm of depth, chunks per manual, expansion,
+count and one planning call per round, plus s when selection is on and
+[`RESEARCH_SELECT_ENABLED`](#research-select) keeps it on research turns. An arm of depth, chunks per manual, expansion,
 effort or thinking reserve sends the same requests as the serving configuration (a deeper
 pack makes trim rounds likelier, which stay uncounted, below). With `LLM_STREAM`,
 selection and counts through completions on: 5 per answer, 3 with selection off, 9 with

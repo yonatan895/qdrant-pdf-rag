@@ -149,6 +149,8 @@ ZOS_INPUT = {
                                    "completion=e,abend=f,subtype=g"),
     "TOOL_RESEARCH_SPLUNK_SMF14_15": "index=main,sourcetype=s,retention_days=1,job=a,dataset=b,record_type=c",
     "TOOL_RESEARCH_SPLUNK_SMF62_64": "index=main,sourcetype=s,retention_days=1,job=a,dataset=b,record_type=c",
+    # The agent's own GitLab gateway Secret, written whenever set (no GitLab read listed).
+    "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
     # With z/OS reads on the entry's audit-tag key is the read's, named again.
     "TOOL_RESEARCH_AUDIT_SECRET": "zos-audit", "TOOL_RESEARCH_AUDIT_SECRET_KEY": "audit-key",
     # The mode's start-up bound: the mapper refuses the maximal input's 200 s with the mode on.

@@ -846,3 +846,80 @@ and the rules version are unchanged, so it needs no re-embed. A failed request
 still fails the document, with no retry.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-10 Every stored point records the digest of what it embedded
+
+Each chunk point stores one new payload field, `dense_input_sha256`: the
+SHA-256 of the exact string the dense embedder was sent for it, contextual
+prefix included when one was used
+([ingest](ingest.md#dense-input-digest)). It is a record only: nothing
+filters, ranks or decides on it, it is never logged, and no vector, point id,
+chunk key, `chunk_type` or default changes. The rule saying which leg takes the
+contextual prefix moves into the rules module that builds the embedded string.
+The extraction rules version changes, because the stored payload and that
+module change. This rides the one re-embed the text-document change already
+needs ([install and ops](install_and_ops.md#upgrade-across-a-rules-change)); a
+generation built before it is refused by an ordinary ingest and rebuilt by
+`--reingest`, as for any rules change. Stored vectors are not reused across
+rules versions: every rules change still re-embeds every chunk.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-11 A stored reading position, and a reading window around each hit (off)
+
+Every chunk point stores one more payload field, `reading_position`: the chunk's place in
+its document's reading order, 0 to n-1, across sections and pages
+([ingest](ingest.md#reading-position)). It is integer-indexed and changes no point id,
+vector, `chunk_type`, chunk key or default. It shares one rules-version change with the
+dense-input digest above, approved by the maintainer as one change: an ordinary ingest of a
+generation built before it is refused until `--reingest` rebuilds it, and the site
+re-embeds once for both.
+
+Four site tunables, off by default: `ANSWER_WINDOW_ENABLED`, `ANSWER_WINDOW_PER_SIDE` (1 to
+32, default 8), `ANSWER_WINDOW_BUDGET` (0 to 1024, default 256) and `ANSWER_WINDOW_HITS` (1 to
+100, default 8). On, one of the first `ANSWER_WINDOW_HITS` retrieved hits, in packing order,
+whose document stores the position on every point gets the chunks within N positions either
+side, read by one filtered query, instead of the two-page walk; the hit's product and version
+scope still holds, and a document without the position keeps the walk. The prompt budget
+never gives a window chunk a retrieved hit's room, and drops the farthest first
+([agent](agent.md#reading-window), [deploy](deploy.md#reading-window)). Off, every answer is
+unchanged.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-11 Tag characters are not stored
+
+Ingest no longer stores the Unicode tag block (U+E0000-E007F), invisible
+characters that can spell text no reader sees
+([ingest](ingest.md#text-documents-text_docpy)). The page-text sanitizer drops
+them from every PDF page, title, bookmark, page label and text document; Hebrew
+text, the direction marks, variation selectors and the soft hyphen are stored as
+before. A text document's headings, fences, escapes and header block are read
+as before, with the tags in place, so a line that starts with a mark only once
+its tags are gone stays text. Markdown comments are stored as text, as before.
+Ingest logs one `hidden_text_dropped` line with the count for a document that
+had tags, and `text_check plan` reports it; the dropped text is never logged.
+The rule is fixed, not a site key. A document without tag characters stores the
+same chunk ids, chunk types, payload and vectors as before. The extraction
+rules version changes; this rides the same re-embed as the stored dense-input
+digest ([install and ops](install_and_ops.md#upgrade-across-a-rules-change)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-11 Research turns may keep candidate selection, off by default
+
+A new measured site tunable of the agent, `RESEARCH_SELECT_ENABLED` (default
+false), lets a research-mode turn keep candidate selection while
+`ANSWER_SELECT_ENABLED` is on. The turn's first search is then the selected
+list, the planning call reads it in that order and follow-up hits append after
+it. Selection still bypasses for its other reasons (an identifier or abend
+code, a trap, tool research, too few candidates). The selection call spends
+the research stage budget (`RESEARCH_STAGE_BUDGET_S`), so the start-up bound
+on `REQUEST_DEADLINE_S` is unchanged; a call the budget cuts packs the fused
+order, with the new selection reason `stage_budget` on the root span
+([agent](agent.md#research-mode), [deploy](deploy.md#research-select)).
+Unset, research turns behave exactly as before. A nightly evaluation charges
+the selection call to research turns when the key is on. The rule change is
+proposed as an amendment of ADR-0013 D1.
+
+Nothing is removed from the extension surface.

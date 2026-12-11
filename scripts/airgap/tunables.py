@@ -213,6 +213,23 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("ANSWER_EXPAND_PER_HIT", "int", 4, _AGENT, "measured",
             "Reading-order neighbours neighbour expansion adds per hit.",
             minimum=1, maximum=16),
+    # The reading window inside neighbour expansion (docs/deploy.md#reading-window).
+    Tunable("ANSWER_WINDOW_ENABLED", "bool", False, _AGENT, "measured",
+            "With neighbour expansion on, a hit whose document stores its reading position on every "
+            "point gets the chunks within ANSWER_WINDOW_PER_SIDE positions either side instead of the "
+            "two-page walk; a generation built before the position keeps the walk "
+            "(docs/deploy.md#reading-window)."),
+    Tunable("ANSWER_WINDOW_PER_SIDE", "int", 8, _AGENT, "measured",
+            "Chunks the reading window reads before and after each hit.",
+            minimum=1, maximum=32),
+    Tunable("ANSWER_WINDOW_BUDGET", "int", 256, _AGENT, "measured",
+            "Reading-window chunks one answer adds, nearest first and then by hit rank; when the prompt "
+            "is full the farthest go first and a retrieved hit is never displaced. 0 adds none.",
+            minimum=0, maximum=1024),
+    Tunable("ANSWER_WINDOW_HITS", "int", 8, _AGENT, "measured",
+            "How many of the best-ranked hits, in the order the answer packs them, get a reading "
+            "window; the rest keep the two-page walk. At or above the number of hits, every hit.",
+            minimum=1, maximum=100),
     # Research mode (ADR-0013).
     Tunable("RESEARCH_STAGE_BUDGET_S", "float", 30.0, _AGENT, "operational",
             "Seconds a research-mode turn may spend planning and starting follow-up searches.",
@@ -237,6 +254,10 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of research mode's planning call.",
             minimum=32, maximum=32768),
+    Tunable("RESEARCH_SELECT_ENABLED", "bool", False, _AGENT, "measured",
+            "With ANSWER_SELECT_ENABLED on, a research-mode turn keeps candidate selection: its first "
+            "search is the selected list and the follow-up hits append after it. The selection call "
+            "spends RESEARCH_STAGE_BUDGET_S (docs/agent.md#research-mode)."),
     # The currency line of an answer citing a site document (docs/agent.md#the-currency-line).
     Tunable("ANSWER_CURRENCY_LINE_ENABLED", "bool", False, _AGENT, "measured",
             "A chat answer citing a document with a stored header ends with one code-written line per "
@@ -344,6 +365,12 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=2),
     Tunable("TOOL_RESEARCH_SPLUNK_TIMEOUT_S", "float", 60.0, _AGENT, "operational",
             "Seconds the agent waits for one Splunk search of a tool-research turn.",
+            minimum=5, maximum=120),
+    Tunable("TOOL_RESEARCH_MAX_GITLAB_CALLS", "int", 2, _AGENT, "measured",
+            "GitLab reads of a tool-research turn; the key can only lower the ceiling.",
+            minimum=1, maximum=2),
+    Tunable("TOOL_RESEARCH_GITLAB_TIMEOUT_S", "float", 30.0, _AGENT, "operational",
+            "Seconds the agent waits for one GitLab read of a tool-research turn.",
             minimum=5, maximum=120),
     Tunable("TOOL_RESEARCH_MAX_SEARCHES", "int", 2, _AGENT, "measured",
             "Model-written manuals searches of a tool-research turn, apart from the first retrieval "

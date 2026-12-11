@@ -66,7 +66,7 @@ COLLECTION = "profile_ingest"
 STAGE_MAP: tuple[tuple[str, str, str], ...] = (
     ("parse", "mainframe_rag.ingest.run_ingest", "parse_walked"),
     ("parse", "mainframe_rag.ingest.run_ingest", "read_walked_text"),
-    ("parse", "mainframe_rag.ingest.run_ingest", "_extract_page_texts"),
+    ("parse", "mainframe_rag.ingest.run_ingest", "extract_page_texts_counted"),
     ("parse", "mainframe_rag.ingest.run_ingest", "strip_chrome"),
     ("parse", "mainframe_rag.ingest.run_ingest", "read_header"),
     ("parse", "mainframe_rag.ingest.run_ingest", "private_verified_copy"),

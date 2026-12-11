@@ -2571,10 +2571,16 @@ def test_every_observation_source_the_agent_has_shows_its_own_status_part():
     empty = status([])
     unknown = status([{"source": "unlabelled-source", "tool": "x", "outcome": "complete"}])
     for kind in kinds:
-        assert SOURCE_TOOLS[kind.tool] == kind.source
-        shown = status([{"source": kind.source, "tool": kind.tool, "outcome": "complete"}])
-        assert shown != empty, kind.source
-        assert shown != unknown, kind.source
+        # A kind serving one tool names it; one serving several (GitLab's) is shown for each.
+        tools = [tool for tool, source in SOURCE_TOOLS.items() if source == kind.source]
+        if isinstance(getattr(kind, "tool", None), str):
+            assert SOURCE_TOOLS[kind.tool] == kind.source
+            tools = [kind.tool]
+        assert tools, kind.source
+        for tool in tools:
+            shown = status([{"source": kind.source, "tool": tool, "outcome": "complete"}])
+            assert shown != empty, (kind.source, tool)
+            assert shown != unknown, (kind.source, tool)
 
 
 # --- Tool-directed research (ADR-0017 D10) -----------------------------------

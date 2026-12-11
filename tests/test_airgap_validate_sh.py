@@ -2555,7 +2555,7 @@ GITLAB_KUBECTL = SPLUNK_KUBECTL.replace("splunk-gw", "gitlab-gw").replace("SG_SE
 GITLAB_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
 
-def _gitlab_validate(tree, **env):
+def _gitlab_validate(tree, kubectl=GITLAB_KUBECTL, **env):
     import base64
     import json
 
@@ -2566,7 +2566,7 @@ def _gitlab_validate(tree, **env):
         "allowed_groups": ["team-example"]}}))
     ca = tree / "site-gitlab-ca.pem"
     ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
-    write_stub(tree / "bin" / "kubectl", GITLAB_KUBECTL)
+    write_stub(tree / "bin" / "kubectl", kubectl)
     selected = {
         **OWUI_OPERATOR_ENV, "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer",
         "GITLAB_GATEWAY_SECRET": "gitlab-gw", "GITLAB_GATEWAY_CONFIG_FILE": str(config),
@@ -3189,8 +3189,8 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
     ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
      "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
     ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"},
-     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search (ADR-0017 D3); tool names "
-      "are not shown")),
+     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log "
+      "(ADR-0017 D3); tool names are not shown")),
     ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
     # What an operator of the read-only selection must add: validate names the key and the Secret's data key.
     ({"TOOL_RESEARCH_PIPE_SECRET": ""},
@@ -3317,6 +3317,64 @@ def test_validate_live_checks_the_agents_splunk_secret_whenever_it_is_named(tree
     else:
         assert r.returncode != 0 and message in r.stderr
     for value in (TOOLS_GOOD_AGENT, SPLUNK_GOOD_BEARER, "short-agent-7731", "idx_a"):
+        assert value not in out, value
+
+
+# read_file and read_job_log (ADR-0017 D4): the agent's own bearer at the GitLab gateway, in its
+# own Secret. The gateway's Secret answers each key apart: Open WebUI's bearer and the GitLab token.
+GITLAB_GOOD_TOKEN = "glpat-Gt4_" * 4
+_GITLAB_TOOL_KUBECTL = SPLUNK_KUBECTL.replace("""  *'get secret splunk-gw '*'jsonpath='*)""", """  *'get secret tools-pipe '*'jsonpath='*) printf '%s' "${ENTRY_B64:-}" ;;
+  *'get secret tools-gitlab '*'jsonpath='*) printf '%s' "${AGENT_B64:-}" ;;
+  *'get secret tools-gitlab'*)
+    case "${TG_SECRET:-ok}" in
+      notfound) echo 'Error from server (NotFound): secrets "tools-gitlab" not found' >&2; exit 1 ;;
+      forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
+    esac ;;
+  *'get secret gitlab-gw '*gitlab-token*) printf '%s' "${TOKEN_B64:-}" ;;
+  *'get secret splunk-gw '*'jsonpath='*)""").replace("splunk-gw", "gitlab-gw").replace("SG_SECRET", "GG_SECRET")
+_GITLAB_TOOL_ON = {
+    "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe",
+    "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit", "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
+    "GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins",
+    "ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode()), "AGENT_B64": _b64(TOOLS_GOOD_AGENT.encode()),
+    "TOKEN_B64": _b64(GITLAB_GOOD_TOKEN.encode()),
+}
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({}, None),
+    ({"TOOL_RESEARCH_TOOLS": "manuals_search,read_file,read_job_log"}, None),
+    # Not named: nothing of it is read.
+    ({"TOOL_RESEARCH_GITLAB_SECRET": "", "TG_SECRET": "notfound", "MISSING_KEY": "agent-secret"}, None),
+    ({"TG_SECRET": "notfound"}, ("Secret 'tools-gitlab' not found in namespace 'mainframe-rag' — create it (key "
+                                 "agent-secret), or unset TOOL_RESEARCH_GITLAB_SECRET")),
+    ({"TG_SECRET": "forbidden"}, "this identity may not read Secret 'tools-gitlab'"),
+    ({"MISSING_KEY": "agent-secret"}, "required Secret key is missing or empty: agent-secret"),
+    ({"AGENT_B64": _b64(b"short-agent-7731")},
+     ("E_TOOL_RESEARCH_GITLAB_SECRET: Secret tools-gitlab key agent-secret must be at least 32 characters, each A-Z, "
+      "a-z, 0-9, '_' or '-' (no newline); the value is not shown")),
+    ({"AGENT_B64": _b64(SPLUNK_GOOD_BEARER.encode())},
+     ("E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key agent-secret holds the value of Secret gitlab-gw "
+      "key bearer-secret: the agent's bearer at the GitLab gateway is its own, never Open WebUI's (ADR-0017 D4); "
+      "neither value is shown")),
+    # The agent never holds the GitLab token, in either mode: only the gateway does.
+    ({"AGENT_B64": _b64(GITLAB_GOOD_TOKEN.encode())},
+     ("E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key agent-secret holds the value of Secret gitlab-gw "
+      "key gitlab-token: the agent's bearer at the GitLab gateway is never the gateway's GitLab token (ADR-0017 D4; "
+      "ADR-0014 D3); neither value is shown")),
+])
+def test_validate_live_checks_the_agents_gitlab_secret_whenever_it_is_named(tree, env, message):
+    """With the agent's GitLab gateway Secret named validate reads it before any change: it
+    exists, has its key, has the accepted shape, and is neither Open WebUI's bearer nor the
+    gateway's GitLab token. No value is shown. The tools may be listed or not: a site prepares
+    the Secret first."""
+    r = _gitlab_validate(tree, _GITLAB_TOOL_KUBECTL, AIRGAP_DRYRUN="0", **{**_GITLAB_TOOL_ON, **env})
+    out = r.stdout + r.stderr
+    if message is None:
+        assert r.returncode == 0, r.stderr
+    else:
+        assert r.returncode != 0 and message in r.stderr
+    for value in (TOOLS_GOOD_AGENT, SPLUNK_GOOD_BEARER, GITLAB_GOOD_TOKEN, "short-agent-7731"):
         assert value not in out, value
 
 

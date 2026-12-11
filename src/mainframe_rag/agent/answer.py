@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 log = logging.getLogger(__name__)
 
 from mainframe_rag.agent.chat_turn import prepare_chat_turn
+from mainframe_rag.agent.gitlab_tool import SYSTEM_PROMPT_GITLAB_EXTENSION, GitLabObservation
 from mainframe_rag.agent.images import (
     SYSTEM_PROMPT_IMAGE_EXTENSION,
     ImageChatMessage,
@@ -78,7 +79,10 @@ from mainframe_rag.retrieve.hebrew import (
     has_hebrew,
     marker_prefixes,
 )
-from mainframe_rag.retrieve.query import SearchHit
+from mainframe_rag.retrieve.query import SearchHit, window_slot
+
+# A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
+type SourceObservation = ZosObservation | SplunkObservation | GitLabObservation
 
 FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)\n(.*?)```", re.DOTALL)
 # Fence tags kept as `script` instead of unwrapped; `spl` regardless of ANSWER_SPL_MODE_ENABLED.
@@ -1322,13 +1326,22 @@ def _plan_packed_excerpts(
     requested: re.Pattern[str] | None = None,
     *,
     window_tokens: int | None = None,
+    reading: dict[int, int] | None = None,
 ) -> list[PackedExcerpt]:
     """Estimator-only planning shared by both tokenizer paths. Cuts keep whole atomic units,
-    prefer a requested entry heading, and omit a hit whose needed unit does not fit."""
+    prefer a requested entry heading, and omit a hit whose needed unit does not fit.
+
+    'reading' maps the label of each reading-window chunk to its slot: every other hit is
+    planned first, in list order, then the window chunks in slot order, each whole or not at
+    all, stopping at the first that does not fit; labels stay list positions."""
     packed: list[PackedExcerpt] = []
     total_tokens = 0
     total_window = 0
-    for i, hit in enumerate(hits, 1):
+    order: list[tuple[int, SearchHit]] = list(enumerate(hits, 1))
+    if reading:
+        order = [entry for entry in order if entry[0] not in reading] + sorted(
+            (entry for entry in order if entry[0] in reading), key=lambda entry: reading[entry[0]])
+    for i, hit in order:
         text = hit.text.strip()
         spans = _hit_spans(hit, text)
         cap: int | None = None
@@ -1350,6 +1363,12 @@ def _plan_packed_excerpts(
         combined = _shipped_excerpt(i, hit, excerpt.body)
         chunk_tokens = estimate_tokens(combined)
         chunk_window = _dense_window_tokens(combined) if window_tokens is not None else chunk_tokens
+        if reading and i in reading and (
+            total_tokens + chunk_tokens > budget_tokens
+            or (window_tokens is not None and total_window + chunk_window > window_tokens)
+        ):
+            # A window chunk is never cut to fit, and none farther is tried.
+            break
         if total_tokens + chunk_tokens > budget_tokens and packed:
             rem_tokens = budget_tokens - total_tokens
             # Leave room for the header, or the packed sum exceeds the budget by its size.
@@ -1378,7 +1397,22 @@ def _plan_packed_excerpts(
         packed.append(excerpt)
         total_tokens += chunk_tokens
         total_window += chunk_window
+    if reading:
+        packed.sort(key=lambda excerpt: excerpt.index)
     return packed
+
+
+def _drop_farthest_window(packed: list[PackedExcerpt], target_weight: float) -> float:
+    """Drop whole reading-window excerpts, highest slot first, until about 'target_weight'
+    conservative tokens are gone or none is left; returns the weight still to remove."""
+    remaining = target_weight
+    while remaining > 0:
+        slotted = [(slot, n) for n, p in enumerate(packed) if (slot := window_slot(p.hit)) is not None]
+        if not slotted:
+            break
+        _, at = max(slotted)
+        remaining -= _excerpt_weight(packed.pop(at))
+    return remaining
 
 
 def _excerpt_weight(excerpt: PackedExcerpt) -> int:
@@ -1387,9 +1421,15 @@ def _excerpt_weight(excerpt: PackedExcerpt) -> int:
 
 
 def _trim_packed_by_weight(packed: list[PackedExcerpt], target_weight: float) -> None:
-    """Drop/trim trailing excerpts by about `target_weight` conservative tokens, units whole."""
+    """Drop/trim trailing excerpts by about `target_weight` conservative tokens, units whole.
+    Reading-window excerpts go first, whole, highest slot first."""
     remaining = max(0.0, target_weight)
     popped = 0
+    if any(window_slot(p.hit) is not None for p in packed):
+        left = _drop_farthest_window(packed, remaining)
+        if left <= 0:
+            return
+        popped, remaining = 1, left
     while packed:
         last = packed[-1]
         excerpt_w = _excerpt_weight(last)
@@ -1603,7 +1643,7 @@ def build_messages(
     search_query: str | None = None,
     coding: bool = False,
     spl: bool = False,
-    zos: ZosObservation | Sequence[ZosObservation | SplunkObservation] | None = None,
+    zos: ZosObservation | Sequence[SourceObservation] | None = None,
 ) -> PreparedPrompt:
     return _build_prompt(
         query,
@@ -1678,7 +1718,7 @@ def _build_prompt(
     coding: bool = False,
     spl: bool = False,
     images: TurnImages | None = None,
-    zos: ZosObservation | Sequence[ZosObservation | SplunkObservation] | None = None,
+    zos: ZosObservation | Sequence[SourceObservation] | None = None,
 ) -> PreparedPrompt:
     is_chat = history is not None
     # The latest turn is the mandatory antecedent; older turns rank below current evidence.
@@ -1750,6 +1790,8 @@ def _build_prompt(
             system_content += SYSTEM_PROMPT_ZOS_EXTENSION
         if any(observation.source == "splunk" for observation in zos_blocks):
             system_content += SYSTEM_PROMPT_SPLUNK_EXTENSION
+        if any(observation.source == "gitlab" for observation in zos_blocks):
+            system_content += SYSTEM_PROMPT_GITLAB_EXTENSION
         if settings is not None:
             room = (
                 settings.llm_max_model_len
@@ -1895,6 +1937,10 @@ def _build_prompt(
         budget_tokens = max(100, model_len - reserved - thinking_reserve - margin - fixed_tokens)
         window_tokens = max(100, int((model_len - margin) * 0.85) - fixed_tokens)
 
+        # Reading-window chunks by label, with their slots (docs/agent.md#reading-window).
+        reading = {
+            i: slot for i, hit in enumerate(hits, 1) if (slot := window_slot(hit)) is not None
+        }
         packed = _plan_packed_excerpts(
             hits,
             budget_tokens,
@@ -1904,6 +1950,7 @@ def _build_prompt(
             complexity,
             requested,
             window_tokens=window_tokens,
+            reading=reading or None,
         )
 
         # Older turns fill what evidence leaves, newest first; the recount is the exact check.
@@ -2811,7 +2858,7 @@ def build_chat_messages(
     coding: bool = False,
     spl: bool = False,
     images: TurnImages | None = None,
-    zos: ZosObservation | Sequence[ZosObservation | SplunkObservation] | None = None,
+    zos: ZosObservation | Sequence[SourceObservation] | None = None,
 ) -> PreparedPrompt:
     """Build multi-turn chat messages plus the supplied-evidence manifest. Older whole turns drop
     oldest-first before excerpts are trimmed; the last turn is never dropped

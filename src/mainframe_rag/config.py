@@ -57,7 +57,12 @@ ReasoningEffort = Literal["low", "medium", "high", "xhigh"]
 REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 # Every tool the tool-research stage can offer (ADR-0017 D3); mirrors the stage's source
 # table (pinned by test). A new name is a new decision record.
-TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = ("dataset_read", "manuals_search", "splunk_search")
+TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = (
+    "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
+# The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
+# be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
+TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
+    "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
 # strictly below the route timeout (chart route.timeoutSeconds; test-pinned).
 TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
@@ -332,6 +337,16 @@ class Settings(BaseSettings):
     answer_expand_enabled: bool = True
     answer_expand_budget: int = Field(default=16, ge=0, le=128)
     answer_expand_per_hit: int = Field(default=4, ge=1, le=16)
+    # Reading window (docs/agent.md#reading-window), inside neighbour expansion: a hit whose
+    # document stores reading_position on every point gets the chunks within
+    # answer_window_per_side positions either side instead of the page-limited walk, at most
+    # answer_window_budget per turn; packing drops the farthest first when the prompt is full.
+    answer_window_enabled: bool = False
+    answer_window_per_side: int = Field(default=8, ge=1, le=32)
+    answer_window_budget: int = Field(default=256, ge=0, le=1024)
+    # Only the first answer_window_hits hits, in the order packing labels them, get a window; the
+    # rest keep the walk. At or above the number of hits, every hit; 100 is answer_hit_limit's ceiling.
+    answer_window_hits: int = Field(default=8, ge=1, le=100)
     # A chat answer citing a document with a stored header ends with one code-written currency
     # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
     # Off: no header field is read and nothing changes.
@@ -369,6 +384,10 @@ class Settings(BaseSettings):
     # 4000 shows a whole chunk (3500 + <=500 prefix).
     research_plan_excerpt_chars: int = Field(default=2000, ge=100, le=4000)
     research_plan_max_tokens: int = Field(default=8192, ge=32, le=32768)
+    # A research turn keeps candidate selection (when answer_select_enabled is on) instead of
+    # bypassing it; the selection call then spends research_stage_budget_s (ADR-0013 D1, as
+    # amended). Off: research turns bypass selection as before.
+    research_select_enabled: bool = False
     # Chat streams that are not tool research (ADR-0017 D6): closed-vocabulary progress frames
     # as each step starts and ends; off, such a stream carries none. Every chat stream has the
     # keepalive comments whatever this says, and a tool-research stream states its steps by its
@@ -415,6 +434,13 @@ class Settings(BaseSettings):
     # (below 3600 s here; validate, deploy and the chart hold it below the route timeout), and
     # splunk_search also needs an operation deadline above 300 s (decided 2026-12-10).
     tool_research_splunk_paced_check: bool = False
+    # The GitLab tools read_file and read_job_log (ADR-0017 D3, D4): the agent is a second caller
+    # of the GitLab gateway, at this URL with its own secret (32+ of A-Za-z0-9_-, never Open
+    # WebUI's), and waits for one read at most this long. Required while either is listed.
+    tool_research_gitlab_url: str | None = None
+    tool_research_gitlab_secret: str | None = None
+    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=2)
+    tool_research_gitlab_timeout_s: float = Field(default=30.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
     # With the paced check recorded the lifted bound holds instead (_tool_research_deadline_ceiling).
@@ -654,6 +680,11 @@ class Settings(BaseSettings):
         names = self.tool_research_tool_names()
         if any(name not in TOOL_RESEARCH_TOOL_NAMES for name in names):
             raise ValueError("TOOL_RESEARCH_TOOLS names a tool this build does not offer")
+        if any(name not in TOOL_RESEARCH_QUALIFIED_TOOLS for name in names):
+            raise ValueError(
+                "TOOL_RESEARCH_TOOLS names a tool with no scenarios in the site qualification "
+                "command (ADR-0017 D8, D10): it cannot be listed"
+            )
         if names and not self.tool_research_enabled:
             raise ValueError("TOOL_RESEARCH_TOOLS requires TOOL_RESEARCH_ENABLED")
         if not self.tool_research_enabled:
@@ -667,6 +698,14 @@ class Settings(BaseSettings):
             raise ValueError(
                 "the splunk_search tool requires TOOL_RESEARCH_SPLUNK_URL and "
                 "TOOL_RESEARCH_SPLUNK_SECRET (32+ of A-Za-z0-9_-)"
+            )
+        if {"read_file", "read_job_log"} & set(names) and not (
+            (self.tool_research_gitlab_url or "").startswith(("http://", "https://"))
+            and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_gitlab_secret or "").strip())
+        ):
+            raise ValueError(
+                "the read_file and read_job_log tools require TOOL_RESEARCH_GITLAB_URL and "
+                "TOOL_RESEARCH_GITLAB_SECRET (32+ of A-Za-z0-9_-)"
             )
         operation_deadline = self.tool_research_deadline_s or self.request_deadline_s
         if "splunk_search" in names and not (

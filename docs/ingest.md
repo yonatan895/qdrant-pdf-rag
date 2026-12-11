@@ -179,10 +179,24 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
 - `sanitize_page_text` drops CSI sequences, C0 controls, bidi marks, and
   zero-width chars **in that order**, preserving `\t` and `\n`, then spells
   the typographic ligatures U+FB00–FB06 out as letters (`ﬁ` → `fi`) so
-  typed queries match; all other printable bytes (including JCL padding,
-  full-width forms and private-use glyphs) are byte-identical. Sanitizing
+  typed queries match, then drops the tag block U+E0000-E007F (invisible, and
+  able to spell text no reader sees); all other printable bytes (including JCL padding,
+  full-width forms and private-use glyphs) are byte-identical. Not covered,
+  and kept as written: the variation selectors (U+FE00-FE0F, U+E0100-E01EF),
+  the soft hyphen U+00AD, the direction marks U+200E, U+200F and U+061C, the
+  word joiner and invisible operators U+2060-2064, and every other character.
+  The tag rule applies to every caller: page text, the metadata title, bookmark
+  titles, page labels and text documents (where structure is read before the
+  tags go: Text documents, below). Sanitizing
   happens **before** chrome stripping — fractured control bytes would
-  otherwise break line matching.
+  otherwise break line matching. The parse worker counts the tag characters
+  dropped from a document's page text (a text document: from the whole file);
+  when the count is above zero, ingest logs one line
+  `{"doc_id", "action": "hidden_text_dropped", "tag_characters"}`, a count
+  only, never the text. The tags in a PDF's title, bookmarks and labels are
+  dropped but not counted. The rule is fixed, not a site key: a key that let a
+  site store hidden text would reopen what the rule closes, and changing the
+  rule changes the rules version anyway.
 - `sha256_file` reads in 1 MiB chunks. The parent hashes each PDF once for
   the inventory skip-check and passes the digest through
   `parse_pdf(sha256=...)` so workers never re-read the file.
@@ -205,7 +219,10 @@ in any script). The reader changes five things and nothing else:
    bidirectional embedding, override and isolate controls (U+202A-202E,
    U+2066-2069), zero-width characters (U+200B-200D) and every U+FEFF
    (a leading byte-order mark and the same character anywhere else in the
-   text) are removed; ligatures U+FB00-FB06 are spelled out. The direction marks
+   text) are removed; ligatures U+FB00-FB06 are spelled out. The tag block
+   U+E0000-E007F is removed from what is stored (page text, title, outline and
+   header values) but not before structure is read ("Characters removed before
+   structure is read", below). The direction marks
    U+200E, U+200F and U+061C are kept, as are combining marks, Hebrew points,
    no-break spaces and every other character.
 2. **Line ends**: CR LF, CR, NEL, LS and PS each become one LF.
@@ -315,7 +332,12 @@ end a line before structure is read, wherever they stand in a paragraph.
 Every other character stays and is read as written; a line that starts with
 one (the direction marks U+200E, U+200F and U+061C, U+00A0, a tab) is never a
 heading, a fence, a table row or an escape. A ligature U+FB00-FB06 is spelled
-out, which never makes or unmakes a mark.
+out, which never makes or unmakes a mark. The tag block U+E0000-E007F is read
+as written too and removed only from what is stored: a line that starts with a
+mark only once its tag characters are gone is text, stored with its mark, as a
+reader of the Word file and a Markdown renderer both see it. A comment in a
+Markdown file (`<!-- -->`, `[//]: # (note)`) is stored as text, like any
+other line: a converted Word paragraph can hold those marks as visible text.
 
 The tool does not escape heading, label or note lines. A heading's words are
 read as above; a label line (`#### ...`) is level-4 text, stored as written;
@@ -560,8 +582,9 @@ or evidence reference).
 
 ### Page text extraction and table rows
 
-`ibm_pdf._extract_page_texts` (re-exported to `run_ingest`) owns page text
-extraction. It lives in `ibm_pdf.py` deliberately: that module is hashed
+`ibm_pdf.extract_page_texts_counted` (re-exported to `run_ingest`, where the
+parse worker calls it; `_extract_page_texts` is the same without the
+tag-character count) owns page text extraction. It lives in `ibm_pdf.py` deliberately: that module is hashed
 into `extraction_rules_version`, so any payload-changing extraction rule
 here moves the version and forces a distinct-generation re-ingest. A rule
 left in `run_ingest.py` would not, and resumed ingests would keep stale
@@ -982,9 +1005,11 @@ encode documents; retrieval encodes queries only with `dense_query` and
   optional context, and body, joined by newlines with falsy parts dropped.
   The contextual prefix sits between heading and body so chunk terms keep
   the tail position.
-- **Asymmetry contract:** `embed_batch` feeds contexts to the **dense** leg
-  only; sparse embeds the raw header/title/heading/body — BM25 must match
-  the terms operators type, never LLM prose.
+- **Asymmetry contract:** the **dense** leg takes the context
+  (`embed_text.dense_embed_input`); sparse embeds the raw header/title/heading/body
+  (`embed_text.sparse_embed_input`) — BM25 must match the terms operators type, never
+  LLM prose. `embed_batch` sends exactly these strings, and the leg rule is under the
+  rules version (§9).
 - Hash leg (CI/dev): `[A-Za-z0-9]{2,}` tokens lowercased (1-char tokens
   dropped); `blake2b` buckets with `dense`/`spars` domain separators; dense
   `1.0+log(count)` L2-normalized, sparse raw counts with sorted indices and
@@ -1101,9 +1126,10 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   never to `m=0` (which drops existing HNSW). Default **off**, load-bearing
   on single-node: a measured 371-doc/246k-point bulk load ran 3× slower
   with unindexed segments. Do not enable for initial loads on small nodes.
-- Point payload (17 fields + optional `context`): `vendor, product, version,
+- Point payload (19 fields + optional `context`): `vendor, product, version,
   doc_id, source_rev, title, heading_path, page_label, page_start, page_end,
-  chunk_type, message_ids, members, system_codes, sha256, rules_v, text` (points written
+  chunk_type, message_ids, members, system_codes, sha256, rules_v, text,
+  dense_input_sha256, reading_position` (points written
   without `page_end` read as single-page); `context` only when present — never
   indexed, observability only. Structured chunks (code/table/SYSIN) add an
   optional `units` list of `[start, end, kind]` atomic/prose spans over the
@@ -1127,6 +1153,36 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   `{dense, bm25}`; upserts loop `batch_size` (default 128, bounds 16–256)
   with `wait=True`; idempotent by UUID5, no app-level retry — client
   timeouts bound the calls.
+- <a id="dense-input-digest"></a>`dense_input_sha256`: the SHA-256 (64 lower-case
+  hex) of the UTF-8 bytes of the string the dense leg embedded for that point
+  (`embed_text.dense_embed_input`: header, title, heading path, the contextual prefix
+  when one was used, body; §7). `embed_text` owns the string and the digest;
+  `embed_batch` sends the same string and `payload.point_payload` stores its digest,
+  for every point, in every embed mode. It is a record of what was embedded, nothing
+  more: never indexed, filtered, ranked on, embedded or logged, and no skip, carry,
+  completion marker, manifest, generation fingerprint or serving check reads it. A
+  carried point keeps the value its build wrote; the content seal covers it as part
+  of the payload. It binds only the string handed to the embedder: anything the
+  embedding server does after it (an instruction prefix, truncation, pooling, the
+  weights behind the model name) is not bound. A point written before the field has
+  none; such a generation is of an earlier rules version (§9), so ordinary ingest
+  refuses it and `--reingest` rebuilds it whole. Nothing reuses a stored vector by
+  this digest: a rules change still re-embeds every chunk.
+- <a id="reading-position"></a>`reading_position`: the chunk's index in its document's
+  `make_chunks` output (§4), 0 to n-1 per source revision with no gap or repeat: its place in
+  the document's reading order across sections and pages, a page where several sections
+  start included. It is not the per-section `ordinal` of the chunk key ([identity
+  contract](#identity-contract-and-proof-boundaries)), is never part of identity, and
+  changes no point id, vector, `chunk_type` or other field. `make_chunks` numbers every
+  chunk it returns (`Chunk.reading_position`); `payload.point_payload` stores it, and a
+  chunk built outside `make_chunks` has none. It takes an INTEGER payload index beside
+  `page_start` (`ensure_payload_indexes`). Only the answer path's [reading
+  window](agent.md#reading-window) reads it; no skip, carry, completion marker, manifest or
+  fingerprint does. A carried document keeps its points, positions included; a changed
+  document is a new source revision, chunked and numbered again from 0, so its positions
+  follow its own new chunk count. The field and `dense_input_sha256` are one rules-version
+  change, approved by the maintainer as one: an ordinary ingest of a generation built before
+  it is refused until `--reingest` rebuilds it, and a site re-embeds once for both.
 - Pair-length contract: `chunks` and `vectors` must align
   exactly — a mismatch raises instead of zip-truncating.
 - Bulk point copies (`clone_collection`: the staging data clone and the
@@ -1244,8 +1300,8 @@ thread pool.
   (source labels), `ingest/identity.py` (revision keys), `ingest/payload.py` (the
   stored field mapping), `ingest/text_doc.py` (the text-document reader) and
   `ingest/embed_text.py` (the string each chunk embeds: header, title, heading path,
-  optional context, body)). Which leg takes the contextual prefix (`embed.embed_batch`,
-  dense only) is outside the set. The set is
+  optional context, body; which leg takes the context; the stored digest of the
+  dense string)). The set is
   closed under package imports: `tests/test_rules_version.py` fails if a rule module
   imports one outside it, or if any field is stored other than through
   `payload.point_payload`. Any edit to these files, comments included, changes

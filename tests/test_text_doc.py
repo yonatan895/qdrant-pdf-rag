@@ -305,7 +305,9 @@ def test_structure_is_read_after_exactly_the_documented_characters_are_removed(t
     doc = (Path(__file__).resolve().parents[1] / "docs" / "ingest.md").read_text(encoding="utf-8")
     assert " ".join(REMOVED_BEFORE_STRUCTURE.split()) in " ".join(doc.split())
     listed = _code_points(REMOVED_BEFORE_STRUCTURE)
-    candidates = [chr(c) for c in range(0x10000) if not 0xD800 <= c <= 0xDFFF and chr(c) not in LINE_ENDS]
+    # The tag block is removed from what is stored only, never before structure is read.
+    candidates = [chr(c) for c in [*range(0x10000), *range(0xE0000, 0xE0080)]
+                  if not 0xD800 <= c <= 0xDFFF and chr(c) not in LINE_ENDS]
     lines = [f"{ch}## h{i}\n\n{ch}\\# e{i}" for i, ch in enumerate(candidates)]
     text = read_text_document(_write(tmp_path, "SITE-STRUCT-1.md", "# T\n\n" + "\n\n".join(lines) + "\n"))
     headed = {candidates[int(words[1:])] for _, words, _ in text.parsed.toc}
@@ -378,6 +380,7 @@ REMOVED = (
     {chr(c) for c in range(0x09)} | {"\x0b", "\x0c"} | {chr(c) for c in range(0x0E, 0x20)} | {"\x7f"}
     | {chr(c) for c in range(0x202A, 0x202F)} | {chr(c) for c in range(0x2066, 0x206A)}
     | {chr(c) for c in range(0x200B, 0x200E)} | {"\N{ZERO WIDTH NO-BREAK SPACE}"}
+    | {chr(c) for c in range(0xE0000, 0xE0080)}
 )
 SPELLED_OUT = dict(zip((chr(c) for c in range(0xFB00, 0xFB07)), ("ff", "fi", "fl", "ffi", "ffl", "st", "st"), strict=True))
 LINE_ENDS = {"\n", "\r", "\x85", "\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}"}
@@ -1602,7 +1605,8 @@ def test_a_running_line_with_or_without_its_blank_stores_the_same_payload(tmp_pa
     """Header: and Footer: lines are read with or without the blank after the colon, as the
     English lines are: across every tail the block can have, every mix of the two forms stores
     the same fields, and every other stored key is the same but the file's own digest and the
-    chunk text, which keeps each line as written (with the offsets of its units)."""
+    chunk text, which keeps each line as written (with the offsets of its units and the digest of
+    the embedded string that holds it)."""
     english_keys = dict(zip(HDR_BODY[:2], HDR_ENGLISH, strict=True))
     pairs = 0
     for english, kinds, values in _tails():
@@ -1618,7 +1622,8 @@ def test_a_running_line_with_or_without_its_blank_stores_the_same_payload(tmp_pa
             text = "\n".join([f"# {HDR_TITLE}", *_LINES, *english, *lines, "", "## Steps", "", "Body."]) + "\n"
             payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", text))
             assert payloads and all({k: p[k] for k in p if k.startswith("header_")} == expected for p in payloads)
-            shape = [({k: v for k, v in p.items() if k not in ("sha256", "source_rev", "text", "units")},
+            shape = [({k: v for k, v in p.items()
+                       if k not in ("sha256", "source_rev", "text", "units", "dense_input_sha256")},
                       _as_written_by_the_tool(p["text"]), [unit[2] for unit in p.get("units") or ()])
                      for p in payloads]
             if seen is None:
@@ -1907,3 +1912,83 @@ def test_the_heading_reader_reads_every_short_line_as_the_pattern_it_replaces():
                 + "".join(rng.choice((*alphabet, "b", "x y", "\\#")) for _ in range(rng.randint(0, 30))))
         assert _atx_heading(line) == _pattern_heading(line), repr(line)
     assert checked == sum(len(alphabet) ** n for n in range(8))
+
+
+# ---- tag characters and comment marks: stored as a reader of the Word file or the rendered file saw them
+TAGS = "".join(chr(c) for c in (0xE0001, 0xE0041, 0xE0062, 0xE007F))
+
+
+def test_tag_characters_never_decide_structure_and_are_never_stored(tmp_path, monkeypatch):
+    """Every structure rule reads a line as it did before the tag rule: a line that starts with a
+    mark only once its tags are gone is text and keeps its mark. What is stored loses the tags:
+    page text, title, outline, header values and a plain-text file; the site check agrees."""
+    from mainframe_rag.tools import text_check
+
+    source = "".join(f"{line}\n" for line in [
+        f"# Run{TAGS}book",
+        *_field_lines(owner=f"night{TAGS} shift"),
+        "",
+        f"{TAGS}# Restart the job",
+        f"#{TAGS} also text",
+        f"{TAGS}@@B@@B@@B not a fence",
+        f"{TAGS}\\# kept escape",
+        f"## Ste{TAGS}ps",
+        "Run it.",
+    ]).replace("@@B", chr(96))
+    text = read_text_document(_write(tmp_path, "SITE-TAG-1.md", source))
+    stored = "\n".join(text.page_texts).split("\n")
+    assert (text.parsed.title, text.parsed.toc) == ("Runbook", ((2, "Steps", 2),))
+    assert stored[5:9] == ["# Restart the job", "# also text", chr(96) * 3 + " not a fence", "\\# kept escape"]
+    assert stored[-2:] == ["Steps", "Run it."]
+    assert dict(text.parsed.header_fields)["header_owner"] == "night shift"
+    assert not any(ch in TAGS for page in text.page_texts for ch in page)
+    assert text.parsed.tag_characters_dropped == 7 * len(TAGS)
+    _worker_settings(monkeypatch)
+    path = tmp_path / "SITE-TAG-1.md"
+    receipt = text_check.check_stored(path.read_bytes(), path, _stored_points(path, tmp_path))
+    assert (receipt["result"], receipt["source_lines_not_stored"]) == ("pass", 0)
+    assert text_check.plan(path)["tag_characters_dropped"] == 7 * len(TAGS)
+    plain = read_text_document(_write(tmp_path, "SITE-TAG-2.txt", f"{TAGS}# a{TAGS}\nb\n"))
+    assert (plain.page_texts, plain.parsed.tag_characters_dropped) == (("# a\nb",), 2 * len(TAGS))
+
+
+def test_a_word_paragraph_with_comment_marks_or_a_tag_before_a_mark_is_stored_as_word_shows_it(tmp_path):
+    """Written by the Word migration tool and read as ingest reads it: a paragraph holding a whole
+    comment, one opening a comment it never closes with later paragraphs up to a prose arrow,
+    and one starting with tag characters and then a heading mark. Every paragraph is stored as
+    a reader of the Word file sees it (the tags are invisible there), and none is a heading."""
+    from xml.sax.saxutils import escape
+
+    from tests.helpers_docx_gen import package
+    from tests.helpers_docx_oracle import run_pipeline
+
+    seen = [
+        "Set <!-- keep --> in the PARM before the run.",
+        "<!-- TODO confirm the restart step",
+        "Stop the started task first.",
+        "Then start it again.",
+        "Restart order: STC1 --> STC2.",
+        "# Restart the job",
+        "## Not a heading either",
+    ]
+    word = [*seen[:5], TAGS + seen[5], TAGS[:2] + seen[6]]
+    body = "".join(f'<w:p><w:r><w:t xml:space="preserve">{escape(line)}</w:t></w:r></w:p>' for line in word)
+    run = run_pipeline(package(tmp_path / "in.docx", body, core_title="Runbook"), tmp_path / "out", "SITE-WORD-1")
+    assert run["codes"] == [0, 0, 0, 0]
+    text = read_text_document(tmp_path / "out" / "SITE-WORD-1.md")
+    stored = "\n".join(text.page_texts).split("\n")
+    assert [line for line in stored if line in seen] == seen
+    assert (text.parsed.title, text.parsed.toc) == ("Runbook", ())
+
+
+def test_comment_marks_in_hand_written_code_are_stored_as_written(tmp_path):
+    """A fence on a list-item line, a tilde fence in a block quote, and a fence-like line indented
+    inside a fence: each comment-looking code line is stored, as on every line of every file."""
+    fence = chr(96) * 3
+    source = "".join(f"{line}\n" for line in [
+        "# Code", "", f"- {fence}", "  <!-- in a list item -->", f"  {fence}", "",
+        "> ~~~", "> <!-- in a quote -->", "> ~~~", "",
+        fence, f"    {fence}", "<!-- inside the fence -->", fence,
+    ])
+    text = read_text_document(_write(tmp_path, "SITE-CODE-1.md", source))
+    assert "\n".join(text.page_texts) == source.replace("# Code", "Code", 1).rstrip("\n")

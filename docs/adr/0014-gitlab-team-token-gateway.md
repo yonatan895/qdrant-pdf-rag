@@ -161,6 +161,45 @@
 | The gateway's original requirement, "act as the end user, never as a shared write-capable account" | Per-user tokens | One shared **read-only** token (E4); write actions would still need per-user tokens |
 | ADR-0010 TD1–TD3, TD5, TD7, TD8; ADR-0011 D2–D4, G2–G6 | | Unchanged |
 
+## Amendment 2026-12-10: the agent as a second caller (accepted)
+
+*Made by the change that builds ADR-0017's GitLab reads (step 6, C22); accepted by the maintainer
+on 2026-12-10. The tools stay off by default, and E4 below is a condition each site confirms
+before it lists them.*
+
+- **D4, after guard (b).** A second caller service, the agent (`service:rag-agent`), presents
+  its own secret (`GITLAB_GATEWAY_AGENT_SECRET`, from its own Secret, never Open WebUI's),
+  checked before the caller mode in `oidc` and `bearer` alike and only while that Secret is
+  configured. It is served `read_file` and `read_job_log` and nothing else (no `tail_bytes`:
+  the gateway's default tail), under limits of its own inside the gateway-wide caps (4 calls in
+  flight, 120 a minute), and every call carries the user's audit tag, from which the decision
+  log's caller hash is derived. Guard (a) gains a second ingress rule admitting `app: rag-agent`
+  pods while the agent is a caller. Guard (b)'s second branch does not apply to the agent's
+  calls: the Docs path knows no group, so while the agent is a caller every sign-in and admin
+  role must be on `GITLAB_GATEWAY_APPROVED_ROLES`, in either mode.
+- **D5.** "an ingress NetworkPolicy from Open WebUI only" gains "and from agent pods while the
+  agent is a caller (D4 as amended 2026-12-10)".
+- **Shared credentials, B2.** GitLab gateway agent secret | Service-to-service caller credential
+  | Calls `read_file` and `read_job_log` as `service:rag-agent`. Held only by the agent. Safe
+  only with ADR-0017 D4's guards.
+- **E4, the premise for the Docs audience, a condition a site confirms before listing the
+  tools.** While the agent is a caller of this gateway (ADR-0017 D4), the premise covers the Docs
+  chat's audience: every person who can sign in to Open WebUI, under any sign-in or admin role,
+  can already read with their own GitLab account every file at every ref, and every CI job log,
+  of every allowlisted project. Job logs are named because GitLab can give a role the repository
+  without its job logs. A role goes on `GITLAB_GATEWAY_APPROVED_ROLES` only after this is
+  confirmed for every holder; if it does not hold, the tools are not listed (per-user tokens need
+  a new decision first). Open site check 2 covers this premise while the tools are listed.
+- **ADR-0011 policy matrix, GitLab, agent class.** "unchanged (no access through this gateway)"
+  becomes: `read_file` and `read_job_log` through this gateway as `service:rag-agent` while
+  the tools are listed (ADR-0017 D4).
+- **Unchanged, and kept true by the deployment.** D1's "If a project some team member cannot
+  read joins the allowlist, or a wider group can reach the tools, this needs a new decision
+  first" and G3's "Only team members reach the tools": validate, deploy and the chart refuse
+  either tool unless every sign-in and admin role is on `GITLAB_GATEWAY_APPROVED_ROLES` (E4's
+  list), so the group that reaches the reads through the agent is no wider than the one E4 is
+  confirmed for; ADR-0017 D4 is the new decision D1 asks for.
+
 ## Open site checks (before go-live)
 
 Items 1 and 5 and the GitLab version are answered by the read-only site
