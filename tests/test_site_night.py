@@ -2707,7 +2707,8 @@ class ArmRequestAgents(RequestAgents):
     started with (serving, or serving plus the arm): an answer: selection when on (two
     requests with LLM_STREAM), a prompt count, the answer and its recovery; a research turn:
     per planning round a prompt count and the planning call (two with LLM_STREAM), then the
-    answer's prompt count, the answer and its recovery; at start, one prompt count."""
+    answer's prompt count, the answer and its recovery (selection first, as on an answer, when
+    RESEARCH_SELECT_ENABLED keeps it); at start, one prompt count."""
 
     def __init__(self, world: World, model: RequestModel, env: dict[str, str]) -> None:
         super().__init__(world, model, tokenize=False, call_s=0.5, rounds=1, recovery=True)
@@ -2722,8 +2723,9 @@ class ArmRequestAgents(RequestAgents):
         self.request("count", 0.1)
         launcher, stream = self, 2 if s.llm_stream else 1
         research = route == "research" and s.research_mode_enabled
-        kinds = ((["count"] + ["plan"] * stream) * s.research_max_rounds if research
-                 else ["select"] * stream if s.answer_select_enabled else [])
+        selects = s.answer_select_enabled and (not research or s.research_select_enabled)
+        kinds = ["select"] * stream if selects else []
+        kinds += (["count"] + ["plan"] * stream) * s.research_max_rounds if research else []
         kinds += ["count", "answer", "recovery"]
         self.per_answer[run] = len(kinds)
 
@@ -2748,7 +2750,9 @@ class ArmRequestAgents(RequestAgents):
     ({}, (("ANSWER_SELECT_ENABLED", "false"),), (5, 3)),               # no selection requests
     ({}, (("RESEARCH_MODE_ENABLED", "true"),), (5, 9)),                # 2 rounds x (count + plan x 2)
     ({"RESEARCH_MODE_ENABLED": "true"}, (("RESEARCH_MAX_ROUNDS", "1"),), (9, 6)),
-], ids=["packed", "selection off", "research on", "fewer rounds"])
+    ({"RESEARCH_MODE_ENABLED": "true", "RESEARCH_SELECT_ENABLED": "true"},
+     (("RESEARCH_MAX_ROUNDS", "1"),), (11, 8)),                        # selection x 2 kept
+], ids=["packed", "selection off", "research on", "fewer rounds", "research keeps selection"])
 def test_each_runs_answers_are_charged_what_its_process_can_send(
         tmp_path: Path, site: dict[str, str], arm: tuple[tuple[str, str], ...],
         per_answer: tuple[int, int]) -> None:

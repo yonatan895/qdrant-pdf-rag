@@ -1125,6 +1125,64 @@ def test_chat_research_mode_end_to_end_and_a_failed_followup_search_fails_the_tu
         assert "secret upstream backend failure" not in err_resp.text
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_research_turn_keeps_selection_with_research_select_enabled(chat_client, monkeypatch, stream):
+    """RESEARCH_SELECT_ENABLED through the chat route: the wide retrieval, one selection call,
+    the planner reading the selected order, and the response hits in that order with the
+    follow-up hit after them."""
+    searches: list[tuple[str, int]] = []
+
+    def pool(_q, _e, _c, query, product=None, version=None, limit=8, *args, **kwargs):
+        searches.append((query, limit))
+        stem = "f" if query == "followup search" else "c"
+        return ([agent_hit(chunk_id=f"{stem}{n}", text=f"Text {stem}{n}.", page_label=str(n),
+                           cite=f"SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. {stem}{n}")
+                 for n in range(1, limit + 1)], "nl", {"embed_ms": 1, "qdrant_ms": 1})
+
+    class Model:
+        def __init__(self):
+            self.calls = []
+
+        def _reply(self, messages):
+            self.calls.append(messages)
+            system = messages[0].content
+            if system.startswith("You choose which manual excerpts"):
+                return "[3, 1]"
+            if system.startswith("You decide whether one additional search"):
+                return ('{"done": true}' if "Already searched" in messages[1].content
+                        else '{"query": "followup search"}')
+            return "Answer [1].\n\nCitations:\n- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. c3\n"
+
+        def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            return ChatResult(content=self._reply(messages), finish_reason="stop", usage=TokenUsage())
+
+        async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+            yield {"type": "token", "delta": self._reply(messages), "ttft_ms": 1}
+            yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage(), "ttft_ms": 1}
+
+    model = Model()
+    s = app_mod.settings
+    for name, value in (("research_mode_enabled", True), ("request_deadline_s", 270.0),
+                        ("answer_select_enabled", True), ("answer_select_candidates", 6),
+                        ("answer_hit_limit", 3), ("research_max_packed_excerpts", 4),
+                        ("answer_expand_enabled", False), ("research_select_enabled", True)):
+        monkeypatch.setattr(s, name, value)
+    monkeypatch.setattr(app_mod, "retrieve_search", pool)
+    monkeypatch.setattr(app_mod, "llm", model)
+    resp = chat_client.post("/v1/chat", json={
+        "messages": [{"role": "user", "content": "Explain paging behaviour"}],
+        "stream": stream, "research_mode": True})
+    assert resp.status_code == 200
+    assert searches == [("Explain paging behaviour", 6), ("followup search", 3)]
+    kinds = [m[0].content[:20] for m in model.calls]
+    assert kinds[:2] == ["You choose which man", "You decide whether o"]
+    planned = model.calls[1][1].content
+    assert planned.index("Text c3.") < planned.index("Text c1.") < planned.index("Text c2.")
+    final = answer_frames(resp.text)[-1]["choices"][0] if stream else resp.json()
+    assert [h["chunk_id"] for h in final["hits"]] == ["c3", "c1", "c2", "f1"]
+    assert final["research_searches"] == 2
+
+
 def _research_count(resp, stream: bool) -> object:
     """The response's `research_searches` value, or the string "absent" without the key."""
     final = answer_frames(resp.text)[-1]["choices"][0] if stream else resp.json()

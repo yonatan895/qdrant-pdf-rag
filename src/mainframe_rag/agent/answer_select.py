@@ -6,6 +6,7 @@ packed; it can only reorder and cut, never rewrite or retrieve. Pinned hits are 
 never offered. `answer_core.retrieve_for_answer` owns when it runs."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Sequence
@@ -32,7 +33,7 @@ log = logging.getLogger(__name__)
 type SelectMode = Literal["selected", "bypass", "fallback"]
 type SelectReason = Literal[
     "identifier", "trap", "few_candidates", "model_error", "invalid_output", "research_mode",
-    "tool_research",
+    "tool_research", "stage_budget",
 ]
 
 # Per-candidate text prefix; bounds the prompt near 40 x 1,000 characters at the widest list.
@@ -176,10 +177,12 @@ def order_selection(
 async def select_candidates(
     llm: AnswerModel, settings: Settings, query: str, anchor: str | None,
     candidates: list[SearchHit], pinned: Sequence[SearchHit] = (),
+    budget_s: float | None = None,
 ) -> tuple[list[SearchHit], SelectOutcome]:
     """Pack `answer_hit_limit` hits: `pinned` first, then the model's choice among the rest. No
     call when no slot or choice is left. Any failure of the call packs the pinned hits plus the
-    retrieval order of the rest; cancellation propagates."""
+    retrieval order of the rest; cancellation propagates. `budget_s` (a research turn's stage
+    budget) cuts the call when it runs out: the same fallback order, reason `stage_budget`."""
     limit = settings.answer_hit_limit
     count = len(candidates)
     held = {hit.chunk_id for hit in pinned}
@@ -189,14 +192,19 @@ async def select_candidates(
     if free <= 0 or len(offered) <= free:
         return unselected, SelectOutcome(
             "bypass", count, reason="few_candidates", pinned=len(pinned))
+    window = asyncio.timeout(budget_s)
     try:
-        result = await llm.chat(
-            build_select_messages(query, anchor, offered, free),
-            reasoning_effort=settings.reasoning_depth_effort("quick"),
-            temperature=0.0,
-        )
+        async with window:
+            result = await llm.chat(
+                build_select_messages(query, anchor, offered, free),
+                reasoning_effort=settings.reasoning_depth_effort("quick"),
+                temperature=0.0,
+            )
         content = result.content
     except Exception as exc:  # noqa: BLE001 — an optional stage must not fail the answer
+        if isinstance(exc, TimeoutError) and window.expired():
+            return unselected, SelectOutcome(
+                "fallback", count, reason="stage_budget", pinned=len(pinned))
         log.warning("candidate selection failed (%s); packing the retrieval order", error_type(exc))
         return unselected, SelectOutcome(
             "fallback", count, reason="model_error", pinned=len(pinned))

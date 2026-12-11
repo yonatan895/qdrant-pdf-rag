@@ -1782,13 +1782,16 @@ def call_bounds(settings: Any, research: bool = False) -> tuple[int, int]:
     model requests when prompts fit.
 
     research: the answer is a research turn (a research arm's run whose process has the mode
-    on): selection does not run, and each planning round (RESEARCH_MAX_ROUNDS of them, at
-    most) makes one prompt count when the agent counts through a completion and one planning
-    call (one more request with LLM_STREAM); follow-up searches are not model calls."""
+    on): selection runs only with RESEARCH_SELECT_ENABLED (counted as above), and each planning
+    round (RESEARCH_MAX_ROUNDS of them, at most) makes one prompt count when the agent counts
+    through a completion and one planning call (one more request with LLM_STREAM); follow-up
+    searches are not model calls."""
     stream = 2 if settings.llm_stream else 1
     count = 1 if _counts_through_completions(settings) else 0
     if research:
         unit = 2 + count + int(settings.research_max_rounds) * (count + stream)
+        if settings.answer_select_enabled and getattr(settings, "research_select_enabled", False):
+            unit += stream
     else:
         unit = 2 + count + (stream if settings.answer_select_enabled else 0)
     return unit, 2 * stream

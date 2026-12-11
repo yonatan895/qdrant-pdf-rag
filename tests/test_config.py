@@ -367,6 +367,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "research_plan_max_excerpts": 16,
     "research_plan_excerpt_chars": 2000,
     "research_plan_max_tokens": 8192,
+    "research_select_enabled": False,
     "chat_stream_progress_enabled": False,
     "tool_research_enabled": False,
     "tool_research_tools": "",
