@@ -186,6 +186,17 @@
       key: agent-secret
       name: {{ .Values.toolResearch.splunk.secretName }}
 {{- end }}
+{{- if include "mainframe-rag.toolResearchGitlab" . }}
+# read_file and read_job_log (ADR-0017 D4): the agent is the GitLab gateway's
+# second caller, with a bearer of its own, never Open WebUI's.
+- name: TOOL_RESEARCH_GITLAB_URL
+  value: "http://rag-gitlab-gateway:8080"
+- name: TOOL_RESEARCH_GITLAB_SECRET
+  valueFrom:
+    secretKeyRef:
+      key: agent-secret
+      name: {{ .Values.toolResearch.gitlab.secretName }}
+{{- end }}
 {{- end }}
 {{- if include "mainframe-rag.toolResearchPaced" . }}
 # ADR-0017 D6: the operator's record of the paced check. splunk_search needs it, and it

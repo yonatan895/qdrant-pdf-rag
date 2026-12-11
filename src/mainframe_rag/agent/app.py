@@ -114,6 +114,9 @@ from mainframe_rag.agent.evidence import (
     SharedCorpusAccess,
     TrustedCaller,
 )
+from mainframe_rag.agent.gitlab_gateway import GitLabGateway, GitLabToolError
+from mainframe_rag.agent.gitlab_gateway import read as gitlab_read
+from mainframe_rag.agent.gitlab_tool import GITLAB_OBSERVATION_MARKER, GitLabObservation
 from mainframe_rag.agent.images import (
     IMAGE_ONLY_QUESTION,
     IMAGE_READ_FAILED_MESSAGE,
@@ -128,6 +131,7 @@ from mainframe_rag.agent.images import (
 from mainframe_rag.agent.live_state import (
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
+    audit_gitlab_read,
     audit_manuals_search,
     audit_splunk_search,
     cut_short_read,
@@ -240,6 +244,10 @@ tool_catalogue: tuple[str, ...] = ()
 # listed.
 splunk_gateway: SplunkGateway | None = None
 splunk_offers: tuple[SmfOffer, ...] = ()
+# The GitLab tools (ADR-0017 D3, D4): the agent's client of the GitLab gateway and the input
+# schemas the gateway lists for it, fixed in lifespan; None while no GitLab tool is listed.
+gitlab_gateway: GitLabGateway | None = None
+gitlab_schemas: dict | None = None
 # Built in lifespan only when FEEDBACK_ENABLED; None means no record on any path.
 feedback: FeedbackClient | None = None
 # Built in lifespan from Settings unless a test injected one first.
@@ -883,11 +891,13 @@ def _output_log_fields(
 
 
 def _start_tool_catalogue(
-    bridge: ZoweMCP | None, offers: tuple[SmfOffer, ...] | None = None
+    bridge: ZoweMCP | None, offers: tuple[SmfOffer, ...] | None = None,
+    schemas: dict | None = None,
 ) -> tuple[str, ...]:
     """The tool-research catalogue for this process (ADR-0017 D3): the operator's list checked
     against the bridge's own tools/list and, for the Splunk tool, the templates the gateway
-    lists (`offers`, None when they could not be read). A list that cannot be read or does
+    lists (`offers`, None when they could not be read) and, for a GitLab tool, the schemas the
+    GitLab gateway lists for the agent (`schemas`, None likewise). A list that cannot be read or does
     not register a listed tool leaves the mode refused until restart; the agent still starts."""
     if not settings.tool_research_enabled:
         return ()
@@ -898,7 +908,7 @@ def _start_tool_catalogue(
             registered = list(list_tools())
         except Exception as exc:  # noqa: BLE001 — fail closed, never block startup
             log.warning(json_log("lifespan", "tool_research_catalogue", error=error_type(exc)))
-    catalogue = start_catalogue(settings, registered, offers)
+    catalogue = start_catalogue(settings, registered, offers, schemas)
     log.info(json_log("lifespan", "tool_research_catalogue", tools=len(catalogue),
                       listed=len(settings.tool_research_tool_names())))
     return catalogue
@@ -924,8 +934,25 @@ def _mark_observation_history(request: Request, messages: Sequence[ChatMessage])
     if _messages_carry_zos_observation(messages):
         request.state.feedback_suppressed = True
         request.state.zos_history = True
-    elif carries_splunk_observation(messages):
+    elif carries_splunk_observation(messages) or any(
+        GITLAB_OBSERVATION_MARKER in (msg.content or "") for msg in messages
+    ):
         request.state.feedback_suppressed = True
+
+
+def build_gitlab_gateway(url: str, secret: str) -> GitLabGateway:
+    """The agent's GitLab gateway client (a seam: the qualification command binds its fixture)."""
+    return GitLabGateway(url, secret)
+
+
+async def _start_gitlab_schemas(gateway: GitLabGateway) -> dict | None:
+    """The GitLab tools the gateway lists for the agent, name to input schema; None when they
+    could not be read (the catalogue then fails closed until restart; the agent still starts)."""
+    try:
+        return dict(await gateway.list_tools())
+    except GitLabToolError as exc:
+        log.warning(json_log("lifespan", "tool_research_gitlab", error=exc.code))
+        return None
 
 
 async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SmfOffer, ...] | None:
@@ -1039,10 +1066,12 @@ async def _attach_tool_research(
     catalogue = _mode_catalogue()
 
     async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
-        if tool not in catalogue or tool not in ("dataset_read", "splunk_search"):
+        if tool not in catalogue or SOURCE_TOOLS.get(tool) not in ("zos", "splunk", "gitlab"):
             raise RuntimeError("tool is not offered")
         if tool == "splunk_search":
             return await _splunk_search(request, target, step, timeout_s, tag)
+        if SOURCE_TOOLS[tool] == "gitlab":
+            return await _gitlab_read(request, tool, target, step, timeout_s, tag)
         with use_span(owner.span, end_on_exit=False):
             return await asyncio.to_thread(
                 partial(read_named_dataset, step=step, timeout_s=timeout_s),
@@ -1082,6 +1111,7 @@ async def _attach_tool_research(
         deadline_left=owner.remaining,
         on_step=on_step,
         splunk_offers=splunk_offers,
+        gitlab_schemas=gitlab_schemas,
     )
     core_input.tool_ledger = ledger
     core_input.zos = None
@@ -1110,6 +1140,27 @@ async def _splunk_search(
         # A search the stage stopped waiting for is audited as the timeout it is stated as.
         audit_splunk_search(
             request.state.request_id, tag, step=step, template=target.partition(" ")[0],
+            byte_count=0 if observation is None else observation.byte_count,
+            degraded="timeout" if observation is None
+            else None if observation.has_content else observation.code,
+        )
+
+
+async def _gitlab_read(
+    request: Request, tool: str, target: str, step: int, timeout_s: float, tag: str
+) -> GitLabObservation:
+    """One GitLab read of a tool-research turn (ADR-0017 D4): the canonical target's arguments
+    through the gateway as the agent's own caller, with the turn's audit tag. The audit line
+    names the tool and outcome only; the text is never logged or kept."""
+    observation: GitLabObservation | None = None
+    try:
+        observation = await gitlab_read(gitlab_gateway, gitlab_schemas or {}, tool, target, tag,
+                                        timeout_s)
+        return observation
+    finally:
+        # A read the stage stopped waiting for is audited as the timeout it is stated as.
+        audit_gitlab_read(
+            request.state.request_id, tag, step=step, tool=tool,
             byte_count=0 if observation is None else observation.byte_count,
             degraded="timeout" if observation is None
             else None if observation.has_content else observation.code,
@@ -1163,7 +1214,7 @@ def _record_feedback(
         return
     if getattr(request.state, "feedback_suppressed", False) or ZOS_OBSERVATION_MARKER in output.answer:
         return
-    if SPLUNK_OBSERVATION_MARKER in output.answer:
+    if SPLUNK_OBSERVATION_MARKER in output.answer or GITLAB_OBSERVATION_MARKER in output.answer:
         return
     request_id = request.state.request_id
     try:
@@ -1247,7 +1298,7 @@ async def _close_client(client: object) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
-    global tool_catalogue, splunk_gateway, splunk_offers
+    global tool_catalogue, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas
     global rerank_health
     global serving_gate, admission, body_budget, feedback
     settings = load_settings()
@@ -1315,7 +1366,19 @@ async def lifespan(_app: FastAPI):
             )
             offers = await _start_splunk_offers(splunk_gateway)
             splunk_offers = offers or ()
-        tool_catalogue = await asyncio.to_thread(_start_tool_catalogue, zowe_mcp, offers)
+        # The GitLab tools (ADR-0017 D4), only when the operator lists one: the agent's own
+        # gateway client and the schemas the gateway lists for it, read once.
+        gitlab_gateway, gitlab_schemas = None, None
+        if settings.tool_research_enabled and any(
+            SOURCE_TOOLS.get(name) == "gitlab" for name in settings.tool_research_tool_names()
+        ):
+            gitlab_gateway = build_gitlab_gateway(
+                settings.tool_research_gitlab_url or "", settings.tool_research_gitlab_secret or ""
+            )
+            gitlab_schemas = await _start_gitlab_schemas(gitlab_gateway)
+        tool_catalogue = await asyncio.to_thread(
+            _start_tool_catalogue, zowe_mcp, offers, gitlab_schemas
+        )
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
         # later replaced a published name.
         llm_client = HttpxLLMClient(settings)

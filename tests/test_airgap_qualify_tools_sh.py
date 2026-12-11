@@ -52,8 +52,15 @@ def test_it_execs_the_module_in_the_agent_pod_once_and_keeps_its_receipt_and_exi
                              "dataset_read", "--repeats", "5", "--calibration"]]
 
 
-@pytest.mark.parametrize("args", [["--tools", "dataset_read;id"], ["--tools", "splunk_search,splunk_search"],
-                                  ["--repeats", "0"], ["--rows"]])
+def test_it_passes_every_qualified_tool_through_once(tree):
+    tools = "read_job_log,dataset_read,splunk_search,read_file,manuals_search"
+    assert _run(tree, "--tools", tools).returncode == 0
+    assert _calls(tree)[0][-2:] == ["--tools", tools]
+
+
+@pytest.mark.parametrize("args", [["--tools", "dataset_read;id"], ["--tools", "read_file,read_file"],
+                                  ["--tools", "splunk_search,splunk_search"], ["--tools", "read_file,"],
+                                  ["--tools", "zos_read"], ["--repeats", "0"], ["--rows"]])
 def test_an_argument_outside_its_grammar_is_refused_before_any_cluster_call(tree, args):
     result = _run(tree, *args)
     assert result.returncode == 2 and result.stderr.startswith("FAIL: ")

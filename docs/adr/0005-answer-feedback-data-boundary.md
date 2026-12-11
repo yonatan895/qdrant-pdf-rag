@@ -37,6 +37,9 @@
   append-only files for feedback content is unchanged. That claim holds no
   answer and no excerpt text, and the evaluation's records are text-free.
   Feedback content stays out of evaluation.)*
+  *(Amendment, [ADR-0017](0017-tool-directed-research.md) C9: Docs-model chats
+  may also hold Splunk and GitLab observations; answer records are suppressed
+  for them.)*
 - **Consequences / rules:**
   - No observability backend choice (the SigNoz/ClickHouse or OpenObserve
     qualification) may ingest question, answer, excerpt or

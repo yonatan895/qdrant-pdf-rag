@@ -249,7 +249,7 @@ AUDIT_UNAVAILABLE = ("Rosetta cannot answer in this deployment: its z/OS audit s
 # counting the observations of each source, in the order the agent's `observations` first
 # names them; its single `zos_observation` counts as one z/OS read when the list holds none.
 # The one z/OS read text is unchanged from before; the rest is proposed wording. A source missing from the label table shows under the generic label.
-OBSERVATION_LABELS: dict[str, str] = {"zos": "z/OS", "splunk": "Splunk"}
+OBSERVATION_LABELS: dict[str, str] = {"zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"}
 OBSERVATION_GENERIC_LABEL = "live"
 OBSERVATION_ONE = "a {label} observation"
 OBSERVATION_MANY = "{count} {label} observations"

@@ -1089,7 +1089,8 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
-        "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search, splunk_search (ADR-0017 D10).",
+        "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search, splunk_search, read_file, "
+        "read_job_log (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
     ),
     OperatorKey(
@@ -1143,6 +1144,14 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "deadline above 300 s: set ROUTE_TIMEOUT_S to 302 or more and TOOL_RESEARCH_DEADLINE_S above 300 and "
         "below it (docs/agent.md, paced lift).",
         _EX_MAP, helm_path="toolResearch.splunk.pacedCheck",
+    ),
+    # read_file and read_job_log (ADR-0017 D4): the agent as the GitLab gateway's second caller.
+    OperatorKey(
+        "TOOL_RESEARCH_GITLAB_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
+        "Operator-created Secret name holding the agent's own bearer for the GitLab gateway (key agent-secret, at "
+        "least 32 characters; required with read_file or read_job_log listed), read by the agent and the gateway; "
+        "never GITLAB_GATEWAY_SECRET.",
+        _EX_MAP, helm_path="toolResearch.gitlab.secretName",
     ),
 
     # --- Scheduled site evaluation (default OFF) ---

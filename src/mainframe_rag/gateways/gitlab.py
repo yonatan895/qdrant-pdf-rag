@@ -73,6 +73,11 @@ NEUTRALIZED_MARKER: Final = "[neutralized-gateway-marker]"
 # Bearer mode (ADR-0014 D4): every Open WebUI user is the one caller
 # `service:openwebui`, so per-caller limits are instance-wide.
 BEARER_LIMIT_DEFAULTS: Final = {"max_concurrent_per_user": 4, "rate_per_minute": 120}
+# The agent as a second caller (ADR-0017 D4): its own secret, two of the tools with exact
+# arguments only, and for itself the bearer-mode sizing; the gateway-wide caps count both callers.
+AGENT_SECRET_ENV: Final = "GITLAB_GATEWAY_AGENT_SECRET"
+AGENT_LIMITS: Final = {"max_concurrent_per_user": 4, "rate_per_minute": 120}
+AGENT_TOOLS: Final = ("read_file", "read_job_log")
 
 # Descriptions and note bodies are long documents (runbooks): 32768 characters per
 # string, and a 128 KiB result cap that holds a full field of up to three-byte characters.
@@ -1079,6 +1084,20 @@ class Gateway:
     token: str
     mode: str
     limits: Limits
+    # True while the agent is a caller (ADR-0017 D4).
+    agent: bool = False
+
+
+def agent_tools(tools: Sequence[Tool]) -> list[Tool]:
+    """The agent's tools: read_file as listed, and read_job_log without `tail_bytes` (the
+    gateway's default tail), so the listed schema is the agent's exact-argument contract."""
+    chosen = []
+    for tool in tools:
+        if tool.name in AGENT_TOOLS:
+            props = {k: v for k, v in tool.input_schema["properties"].items() if k != "tail_bytes"}
+            chosen.append(Tool(tool.name, tool.description, _schema(props, tool.input_schema["required"]),
+                               tool.handler))
+    return chosen
 
 
 def auth_mode(environ: Mapping[str, str]) -> str:
@@ -1112,18 +1131,24 @@ def build_gateway(
     provider = StaticGroupTokenProvider(token)
     client = GitLabClient(backend, provider, transport=transport)
     tools = GitLabTools(client).tools()
+    agent_secret = env.get(AGENT_SECRET_ENV, "")
+    agent: dict[str, Any] = {} if not agent_secret else {
+        "agent_secret": agent_secret, "agent_tools": agent_tools(tools),
+        "agent_limits": dataclasses.replace(config.limits, **AGENT_LIMITS),
+    }
     if mode == "bearer":
         secret = env.get(BEARER_SECRET_ENV, "")
         if not secret:
             raise GatewayConfigError(f"{BEARER_SECRET_ENV} is required in bearer mode")
-        app = create_gateway_app(config, tools, bearer_secret=secret)
+        app = create_gateway_app(config, tools, bearer_secret=secret, **agent)
     else:
         if config.auth is None:  # load_config requires it in this mode
             raise GatewayConfigError("auth is required in oidc mode")
         # ADR-0010 TD6: exactly this gateway's audience, fixed here.
         fixed = dataclasses.replace(config.auth, require_single_audience=True)
-        app = create_gateway_app(dataclasses.replace(config, auth=fixed), tools, jwks=jwks)
-    return Gateway(app=app, client=client, token=token, mode=mode, limits=config.limits)
+        app = create_gateway_app(dataclasses.replace(config, auth=fixed), tools, jwks=jwks, **agent)
+    return Gateway(app=app, client=client, token=token, mode=mode, limits=config.limits,
+                   agent=bool(agent))
 
 
 async def _checked_scopes(gateway: Gateway) -> list[str]:
@@ -1199,6 +1224,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "decision": "ok",
                 "mode": gateway.mode,
                 "scopes": scopes,
+                **({"agent_tools": len(AGENT_TOOLS)} if gateway.agent else {}),
             }
         )
     )

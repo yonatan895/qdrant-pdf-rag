@@ -15,7 +15,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -30,6 +30,10 @@ from mainframe_rag.agent.answer_research import (
     packed_room,
     screen_followup_query,
 )
+from mainframe_rag.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
+from mainframe_rag.agent.gitlab_tool import GitLabObservation
+from mainframe_rag.agent.gitlab_tool import cut_short as gitlab_cut_short
+from mainframe_rag.agent.gitlab_tool import validated_target as gitlab_target
 from mainframe_rag.agent.live_state import ZosObservation, cut_short_read, exact_dataset_name
 from mainframe_rag.agent.prompt_frames import (
     DELIMITER_TEXT,
@@ -59,20 +63,23 @@ log = logging.getLogger(__name__)
 
 # Ceilings (ADR-0017 D2 as amended 2026-12-09); the Settings default below each. A refused or
 # failed call counts; step 0 is a z/OS call and not a planning call. The ordinary read path
-# keeps its own 2 (live_state.MAX_TOOL_CALLS). Per source: z/OS reads at most 6 and Splunk searches at most 2, together at most 6 source calls per request, step 0 included, so the Splunk tool widens no approved total.
+# keeps its own 2 (live_state.MAX_TOOL_CALLS). Per source: z/OS reads at most 6, Splunk searches
+# at most 2 and GitLab reads at most 2, together at most 6 source calls per request, step 0
+# included, so neither tool widens an approved total.
 MAX_PLANNING_CALLS: Final = 12
 MAX_SOURCE_CALLS: Final = 6
-SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "splunk": 2})
+SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "splunk": 2, "gitlab": 2})
 # Model-written manuals searches, counted apart from source calls. The hits they add are
 # bounded by research mode's own packed cap, the Setting `research_max_packed_excerpts`
 # (ADR-0013 D4).
 MAX_MANUALS_SEARCHES: Final = 4
 # The closed table of tools and the source each belongs to (ADR-0017 D3).
 SOURCE_TOOLS: Final[Mapping[str, str]] = MappingProxyType(
-    {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk"}
+    {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
+     "read_file": "gitlab", "read_job_log": "gitlab"}
 )
-# A site-source read of one request: a z/OS read or a Splunk search.
-type Observation = ZosObservation | SplunkObservation
+# A site-source read of one request: a z/OS read, a Splunk search or a GitLab read.
+type Observation = ZosObservation | SplunkObservation | GitLabObservation
 
 # Fixed lengths of what a planning prompt shows (ADR-0017 D2).
 PLAN_MAX_EXCERPTS: Final = 8
@@ -94,6 +101,7 @@ type ToolStopReason = Literal[
     "malformed_reply",
     "unknown_tool",
     "invalid_arguments",
+    "path_with_space",
     "repeated_action",
     "search_limit",
     "packed_cap",
@@ -121,6 +129,7 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "malformed_reply": "the model's next step was not a valid action",
     "unknown_tool": "the model asked for a tool that is not offered",
     "invalid_arguments": "the model asked for a read with arguments that are not permitted",
+    "path_with_space": "the model asked for a GitLab file whose path holds a space, which is not read",
     "repeated_action": "the model asked for a read it had already made",
     "search_limit": "the limit on follow-up searches of the manuals was reached",
     "packed_cap": (
@@ -308,9 +317,8 @@ def read_bound(
 ) -> float:
     """How long one source read may be awaited: its source's own timeout, or less when the
     answer reserve comes first (never negative)."""
-    own = float(
-        settings.tool_research_splunk_timeout_s if source == "splunk" else settings.zowe_mcp_timeout_s
-    )
+    own = float({"splunk": settings.tool_research_splunk_timeout_s,
+                 "gitlab": settings.tool_research_gitlab_timeout_s}.get(source, settings.zowe_mcp_timeout_s))
     before_reserve = time_before_reserve(settings, deadline_left)
     return own if before_reserve is None else max(0.0, min(own, before_reserve))
 
@@ -345,8 +353,9 @@ def parse_action(content: str) -> Action:
 
 
 def validated_target(
-    action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SmfOffer] = ()
-) -> tuple[str, str] | Literal["unknown_tool", "invalid_arguments"]:
+    action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SmfOffer] = (),
+    gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[str, str] | Literal["unknown_tool", "invalid_arguments", "path_with_space"]:
     """(tool, its one argument) of a tool action that may be called, else the fixed refusal.
     The tool must be in this request's catalogue and in the source table; the arguments must
     be exactly the tool's own one string, unchanged: a dataset name inside the ADR-0012
@@ -360,6 +369,14 @@ def validated_target(
         # canonical form the reader and the repeated-action check use (splunk_tool).
         canonical = splunk_target(args, splunk_offers)
         return "invalid_arguments" if canonical is None else (tool, canonical)
+    if SOURCE_TOOLS[tool] == "gitlab":
+        # Exact arguments by the gateway's listed schema and the agent's grammar (gitlab_tool).
+        # A path with a space is refused by its own fixed sentence: a user will meet that limit.
+        canonical = gitlab_target(tool, args, gitlab_schemas or {})
+        if canonical is not None:
+            return tool, canonical
+        path = args.get("file_path")
+        return "path_with_space" if isinstance(path, str) and " " in path else "invalid_arguments"
     search = SOURCE_TOOLS[tool] == "manuals"
     if set(args.keys()) != {"query" if search else "dataset"}:
         return "invalid_arguments"
@@ -373,11 +390,13 @@ def start_catalogue(
     settings: Settings,
     registered: Sequence[str] | None,
     splunk_offers: Sequence[SmfOffer] | None = None,
+    gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[str, ...]:
     """The mode's catalogue, fixed until restart (ADR-0017 D3): the operator's list when every
     name on it is in the source table, every z/OS tool on it is registered by the bridge and,
     for the Splunk tool, the gateway lists at least one template for the agent; else empty
-    (fail closed). `registered` is the bridge's own tools/list and `splunk_offers` the templates
+    (fail closed; a GitLab tool also needs the gateway to list it for the agent, `gitlab_schemas`).
+    `registered` is the bridge's own tools/list and `splunk_offers` the templates
     the gateway lists, each None when it could not be read. The manuals search is the agent's
     own retrieval: it needs the operator's listing and no registration, and a server that
     registers its name does not offer it."""
@@ -390,6 +409,9 @@ def start_catalogue(
     if bridged and (registered is None or any(name not in registered for name in bridged)):
         return ()
     if "splunk_search" in listed and not splunk_offers:
+        return ()
+    gitlab = [name for name in listed if SOURCE_TOOLS[name] == "gitlab"]
+    if gitlab and (gitlab_schemas is None or any(name not in gitlab_schemas for name in gitlab)):
         return ()
     return listed
 
@@ -424,12 +446,15 @@ def build_plan_messages(
     frame included whether or not the tool is offered."""
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     sections.append("Tools:\n" + "\n".join(
-        tool_line(splunk_offers) if name == "splunk_search" else _TOOL_LINES[name]
+        tool_line(splunk_offers) if name == "splunk_search"
+        else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
         for name in catalogue
     ))
     if observations or searches:
+        # A GitLab read is named here by fixed words; what the model wrote for it is the first
+        # line inside its frame below.
         made = "\n".join(
-            f"{index}. {_neutralize(call.ledger_line())}"
+            f"{index}. {_neutralize(call.ledger_line(shown=False) if isinstance(call, GitLabObservation) else call.ledger_line())}"
             for index, call in enumerate(_in_call_order(observations, searches), start=1)
         )
         sections.append(f"Reads already made (do not repeat one):\n{made}")
@@ -450,7 +475,7 @@ def build_plan_messages(
     sections.extend(
         obs.head_block(PLAN_OBSERVATION_CHARS, _neutralize)
         for obs in observations
-        if obs.has_content
+        if obs.has_content or isinstance(obs, GitLabObservation)
     )
     sections.append("Reply with JSON only:")
     return [
@@ -474,6 +499,7 @@ async def run_tool_research(
     span_tracer: trace.Tracer | None = None,
     on_step: Callable[[str, str], None] | None = None,
     splunk_offers: Sequence[SmfOffer] = (),
+    gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -494,7 +520,8 @@ async def run_tool_research(
     Cancelling the stage cancels the call in flight and starts no further step.
     `on_step(kind, state)` is told each planning call, read and search as it starts and, when
     it ended and the stage goes on or stops, as it ends: closed kinds and states only, never a
-    name, a query, an argument or an outcome. `splunk_offers` are the SMF templates the
+    name, a query, an argument or an outcome. `gitlab_schemas` are the input schemas the GitLab
+    gateway lists for the agent; a GitLab action is validated against them. `splunk_offers` are the SMF templates the
     gateway lists for the agent; a Splunk action is validated against them."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
@@ -529,6 +556,7 @@ async def run_tool_research(
         **SOURCE_CALL_CEILINGS,
         "zos": min(SOURCE_CALL_CEILINGS["zos"], settings.tool_research_max_zos_calls),
         "splunk": min(SOURCE_CALL_CEILINGS.get("splunk", 0), settings.tool_research_max_splunk_calls),
+        "gitlab": min(SOURCE_CALL_CEILINGS.get("gitlab", 0), settings.tool_research_max_gitlab_calls),
     }
     max_searches = min(MAX_MANUALS_SEARCHES, settings.tool_research_max_searches)
     # Research mode's packed cap (ADR-0013 D4; the rule is `answer_research.packed_room`, on
@@ -642,7 +670,7 @@ async def run_tool_research(
                 return _finish("malformed_reply")
             if action.kind == "done":
                 return _finish("model_done")
-            checked = validated_target(action, catalogue, splunk_offers)
+            checked = validated_target(action, catalogue, splunk_offers, gitlab_schemas)
             if isinstance(checked, str):
                 step_span.set_attribute("rag.tool_step_action", "refused")
                 return _finish(checked)
@@ -722,8 +750,14 @@ async def run_tool_research(
                 async with asyncio.timeout(bound):
                     observation = await read(tool, target, step, bound)
             except TimeoutError:
-                observation = splunk_cut_short(target) if source == "splunk" else cut_short_read(target)
+                observation = (
+                    splunk_cut_short(target) if source == "splunk"
+                    else gitlab_cut_short(tool, target) if source == "gitlab"
+                    else cut_short_read(target)
+                )
             notes.ended()
+            if isinstance(observation, GitLabObservation):
+                observation = replace(observation, ordinal=calls[source])
             observations.append(observation)
             step_span.set_attributes(
                 {"rag.tool_step_source": source, "rag.tool_step_outcome": observation.outcome}
