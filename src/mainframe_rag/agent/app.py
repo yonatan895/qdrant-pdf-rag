@@ -89,6 +89,7 @@ from mainframe_rag.agent.answer_core import (
 from mainframe_rag.agent.answer_tools import (
     SOURCE_TOOLS,
     Observation,
+    carries_source_observation,
     read_bound,
     run_tool_research,
     start_catalogue,
@@ -157,7 +158,6 @@ from mainframe_rag.agent.splunk_tool import (
     SPLUNK_OBSERVATION_MARKER,
     SmfOffer,
     SplunkObservation,
-    carries_splunk_observation,
     offers_from_registered,
 )
 from mainframe_rag.agent.sse import (
@@ -934,9 +934,7 @@ def _mark_observation_history(request: Request, messages: Sequence[ChatMessage])
     if _messages_carry_zos_observation(messages):
         request.state.feedback_suppressed = True
         request.state.zos_history = True
-    elif carries_splunk_observation(messages) or any(
-        GITLAB_OBSERVATION_MARKER in (msg.content or "") for msg in messages
-    ):
+    elif carries_source_observation(messages):
         request.state.feedback_suppressed = True
 
 

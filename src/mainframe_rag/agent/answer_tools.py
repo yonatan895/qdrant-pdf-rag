@@ -14,7 +14,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -30,20 +30,29 @@ from mainframe_rag.agent.answer_research import (
     packed_room,
     screen_followup_query,
 )
+from mainframe_rag.agent.gitlab_tool import GITLAB_OBSERVATION_MARKER, GitLabObservation
 from mainframe_rag.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
-from mainframe_rag.agent.gitlab_tool import GitLabObservation
 from mainframe_rag.agent.gitlab_tool import cut_short as gitlab_cut_short
 from mainframe_rag.agent.gitlab_tool import validated_target as gitlab_target
 from mainframe_rag.agent.live_state import ZosObservation, cut_short_read, exact_dataset_name
 from mainframe_rag.agent.prompt_frames import (
     DELIMITER_TEXT,
     EXCERPTS_DATA,
+    GITLAB,
+    OBSERVATION_FRAMES,
+    SPLUNK,
+    ZOS,
     data_close,
     data_open,
     neutralize_frames,
     neutralized_cut,
 )
-from mainframe_rag.agent.splunk_tool import SmfOffer, SplunkObservation, tool_line
+from mainframe_rag.agent.splunk_tool import (
+    SPLUNK_OBSERVATION_MARKER,
+    SmfOffer,
+    SplunkObservation,
+    tool_line,
+)
 from mainframe_rag.agent.splunk_tool import cut_short as splunk_cut_short
 from mainframe_rag.agent.splunk_tool import validated_target as splunk_target
 from mainframe_rag.config import Settings
@@ -142,6 +151,19 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "duplicate_query": "the model asked for a manuals search that had already been made",
 })
 LEDGER_HEADER: Final = "Live reads for this answer:"
+# Each observation frame's marker, as its source writes it before a read's line. Every listed frame
+# but z/OS's, whose marker has rules of its own on the request path and in the state of play, is
+# a source whose reads have no strip line; a frame listed without a marker here fails at import.
+_OBSERVATION_MARKERS: Final[Mapping[str, str]] = MappingProxyType({
+    SPLUNK: SPLUNK_OBSERVATION_MARKER, GITLAB: GITLAB_OBSERVATION_MARKER})
+_UNSTRIPPED_MARKERS: Final = tuple(_OBSERVATION_MARKERS[frame] for frame in OBSERVATION_FRAMES if frame != ZOS)
+
+
+def carries_source_observation(messages: Iterable[ChatMessage]) -> bool:
+    """Whether any message, in any role, holds the Splunk or the GitLab observation marker: the
+    one test the request path (feedback suppression) and the state of play share."""
+    return any(marker in (message.content or "") for message in messages
+               for marker in _UNSTRIPPED_MARKERS)
 
 _TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
     "dataset_read": (
