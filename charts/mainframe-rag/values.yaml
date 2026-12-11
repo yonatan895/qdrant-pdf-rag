@@ -353,7 +353,8 @@ zosRead:
   # read of any one named member, never the bare library, a listing or a wildcard.
   libraryAllowlist: []
   # Subset of dataset_read, job_status, jes_spool_read; JES tools need prefixes
-  # and the site's JESSPOOL/JESJOBS verification.
+  # and the site's verified spool rules and submission blocks (RACF example:
+  # JESSPOOL, JESJOBS).
   enabledTools: [dataset_read]
   jesJobnamePrefixes: []
   jesOwnerPrefixes: []

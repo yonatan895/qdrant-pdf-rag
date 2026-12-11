@@ -4387,7 +4387,7 @@ it is not in effect until the maintainer accepts it.
 
 | | A: dedicated egress address (recommended) | B: worker-node addresses |
 |---|---|---|
-| Source address | The one `EgressIP` scoped to `app: rag-mcp-ftp` | The address of the node the pod runs on (OVN-Kubernetes translates pod traffic to it); on a node with several interfaces, the address of the interface that routes to the LPAR |
+| Source address | The one `EgressIP` scoped to `app: rag-mcp-ftp` | Normally the address of the node the pod runs on (OVN-Kubernetes translates pod traffic to it); on a node with several interfaces it may differ from `status.hostIP`, so the site confirms it at the first logon |
 | Platform prerequisite | Cluster-admin creates the `EgressIP` | None |
 | What the site permits | That one address | The address of every worker the bridge may run on: every schedulable worker, or only the nodes in `ZOS_BRIDGE_NODES` |
 | Where a captured password can be used from | Only the bridge's one address | Any workload, in any namespace, on a permitted worker node |

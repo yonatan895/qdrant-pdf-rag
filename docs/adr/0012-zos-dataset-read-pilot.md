@@ -55,7 +55,8 @@
   it. *Wording only, 2026-12-11, no decision changed:* where this record
   describes what the site does, it names the site's security product
   generically (RACF, ACF2 or Top Secret); RACF names (`JESSPOOL`, `JESJOBS`,
-  terminal aliases) stay only as examples marked as such.
+  terminal aliases) stay only as examples marked as such. The dated "Decided
+  open points" table keeps the 2026-11-21 decisions as they were worded.
 - **Context:**
   - The maintainer ranks read-only access to the site's z/OS as the most
     useful next capability (2026-11-18), starting with **dataset reads** of
@@ -392,11 +393,10 @@
    - (b) **Site prerequisites and written approvals:** before any live read,
      the source owner approves the read capability, the allowlist(s) and the
      transport in writing; platform/cluster-admin allocates the single
-     `EgressIP` scoped to `app: rag-mcp-ftp`, the site binds the dedicated
-     READ-only ID to that address in its security product (RACF example:
-     registering the Rosetta terminal alias and binding the ID to it), and
-     opens the firewall to the LPAR IP on TCP 21 and `FTP.DATA`
-     `PASSIVEPORTRANGE`;
+     `EgressIP` scoped to `app: rag-mcp-ftp`, registers that address in the
+     site's security product and binds the dedicated READ-only ID to it (RACF
+     example: its Rosetta terminal alias), and opens the firewall to the LPAR
+     IP on TCP 21 and `FTP.DATA` `PASSIVEPORTRANGE`;
    - (c) **Phased validation:** first the logon-free transport probe
      (`--probe`), then the read-only site probe (below) in the bridge pod,
      then a `dry_run` plan without FTP calls, then one live `dataset_read` of
@@ -575,18 +575,21 @@ above with no open point remaining. The maintainer accepted this record on
 
 - **Status:** PROPOSED. Not accepted; the maintainer accepts or rejects it.
   D4, D5, D8(b), E3, G2 and G5 stand as written until he does. What is built
-  with it changes nothing for a site that has a dedicated egress address: the
-  node pin key is empty by default (no node affinity renders), and the probes'
-  node-address line is printed only to the operator's terminal.
+  with it is off by default: the node pin key is empty (no node affinity
+  renders), and the probes' node-address line goes only to the operator's
+  terminal. The one change every deployment with reads on gets is the bridge
+  container's `MCP_NODE_IP` variable (a downward-API field reference), which
+  rolls the bridge pod once on upgrade.
 - **Context:** D4 makes one cluster-scoped `EgressIP`, scoped to
   `app: rag-mcp-ftp`, a prerequisite, and the site binds the read-only ID to
   that address. Some platform teams cannot allocate one. Nothing in the chart,
   the scripts or the bridge checks for it, so a deployment without one works,
   but this record does not allow it and the operator gets no help. Without an
-  `EgressIP`, OVN-Kubernetes translates a pod's traffic to a host outside the
-  cluster to the address of the node the pod runs on; on a node with several
-  interfaces it is the address of the interface that routes to the LPAR,
-  which can differ from the node's primary address.
+  `EgressIP`, OVN-Kubernetes normally translates a pod's traffic to a host
+  outside the cluster to the address of the node the pod runs on. On a node
+  with several interfaces the address the LPAR sees may differ from the
+  node's address in `status.hostIP`; the site confirms it at the first
+  logon.
 - **Rule change (would read, on acceptance):** D4 accepts two source-address
   topologies; the platform and security owners pick one and record it at the
   site before the first live read (D8(b)).
@@ -648,7 +651,8 @@ above with no open point remaining. The maintainer accepted this record on
   8 and ADR-0011's shared-credentials z/OS row in "Amendments and unchanged
   clauses".
 - **Alternatives considered:** a namespace-wide egress address (rejected in
-  D4: it is wider than B's pinned nodes and needs the same platform team); a
+  D4, and it needs the same platform allocation that a site choosing B cannot
+  get); a
   bridge outside the cluster (rejected as Option A's alternative); a
   host-network pod with a fixed node address (a privilege change, refused).
 - **Owners:** `templates/zos-bridge.yaml` (affinity, `MCP_NODE_IP`),
