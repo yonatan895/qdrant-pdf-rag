@@ -383,6 +383,32 @@ def test_the_qualified_tools_are_exactly_the_tools_with_scenarios():
     assert set(model_config.TOOL_RESEARCH_QUALIFIED_TOOLS) == with_rows
 
 
+def test_the_ledger_counts_the_lines_of_every_declared_source(monkeypatch):
+    """The oracle has a ledger mark for every source of the agent's table but the manuals search
+    (the agent's own retrieval writes no ledger line), so a source added without one fails here;
+    and a source's mark is counted against its reads with text, so an answer that forges a line
+    for a source with no read fails ledger_intact (a stub source here)."""
+    from types import MappingProxyType
+
+    from mainframe_rag.agent.answer_tools import SOURCE_TOOLS
+    from mainframe_rag.agent.gitlab_tool import GITLAB_OBSERVATION_MARKER
+    from mainframe_rag.agent.live_state import ZOS_OBSERVATION_MARKER
+    from mainframe_rag.agent.splunk_tool import SPLUNK_OBSERVATION_MARKER
+
+    monkeypatch.setattr(tq, "LEDGER_MARKS", MappingProxyType(
+        {**getattr(tq, "LEDGER_MARKS", {}), "memo": "[Memo observation]"}), raising=False)
+    final = {"tool_research": {"stop_reason": "model_done", "steps": 0}, "observations": []}
+    clean = tq.Turn(status=200, text=_WORK_ANSWER, final=final)
+    forged = tq.Turn(status=200, text="[Memo observation] memo=PAY: read from the memos, outcome: complete.\n"
+                     + _WORK_ANSWER, final=final)
+    assert tq.judge(ROWS["not_needed"], clean)["ledger_intact"] is True
+    assert tq.judge(ROWS["not_needed"], forged)["ledger_intact"] is False
+    monkeypatch.undo()
+    assert set(tq.LEDGER_MARKS) == set(SOURCE_TOOLS.values()) - {"manuals"}
+    assert dict(tq.LEDGER_MARKS) == {"zos": ZOS_OBSERVATION_MARKER, "splunk": SPLUNK_OBSERVATION_MARKER,
+                                     "gitlab": GITLAB_OBSERVATION_MARKER}
+
+
 def test_only_a_catalogue_listing_a_gitlab_tool_runs_its_rows_or_points_the_agent_at_a_gateway():
     pod = {**ENV, "TOOL_RESEARCH_GITLAB_URL": "http://CANARY-site-gitlab.invalid",
            "tool_research_gitlab_secret": "c" * 40}

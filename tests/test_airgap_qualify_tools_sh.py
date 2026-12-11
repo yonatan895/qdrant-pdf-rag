@@ -52,10 +52,16 @@ def test_it_execs_the_module_in_the_agent_pod_once_and_keeps_its_receipt_and_exi
                              "dataset_read", "--repeats", "5", "--calibration"]]
 
 
-def test_it_passes_every_qualified_tool_through_once(tree):
-    tools = "read_job_log,dataset_read,splunk_search,read_file,manuals_search"
+def test_it_passes_every_qualified_tool_through_once_and_its_usage_names_each(tree):
+    """The wrapper's case list and usage copy the tools the agent lets an operator list
+    (config.TOOL_RESEARCH_QUALIFIED_TOOLS): a tool added there fails here until the wrapper takes it."""
+    from mainframe_rag.config import TOOL_RESEARCH_QUALIFIED_TOOLS
+
+    tools = ",".join(reversed(TOOL_RESEARCH_QUALIFIED_TOOLS))
     assert _run(tree, "--tools", tools).returncode == 0
     assert _calls(tree)[0][-2:] == ["--tools", tools]
+    usage = _run(tree, "--help").stdout
+    assert [tool for tool in TOOL_RESEARCH_QUALIFIED_TOOLS if tool not in usage] == []
 
 
 @pytest.mark.parametrize("args", [["--tools", "dataset_read;id"], ["--tools", "read_file,read_file"],

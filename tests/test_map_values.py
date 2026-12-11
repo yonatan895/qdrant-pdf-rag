@@ -3747,11 +3747,12 @@ def test_tool_research_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_
 
 
 def test_tool_research_mapper_catalogue_is_the_agents():
-    """The mapper's list is the agent's closed tool table."""
+    """The mapper's table, tools and their sources, is the agent's closed tool table."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES
+    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES, TOOL_RESEARCH_TOOL_SOURCES
 
+    assert dict(TOOL_RESEARCH_TOOL_SOURCES) == model_config.TOOL_RESEARCH_TOOL_SOURCES
     assert model_config.TOOL_RESEARCH_TOOLS == TOOL_RESEARCH_TOOL_NAMES
     assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
 
@@ -4205,6 +4206,86 @@ def _gitlab_tool_config(**env):
 
     values = {**_gitlab_tool_env(), **env}
     return model_config.tool_research_config({k: v for k, v in values.items() if v is not None})
+
+
+# Each source's deploy decisions (ADR-0017 D4, D6, D10): the refusals its tools get with a need
+# taken away, and whether listing one closes the agent's caller paths here (no agent
+# ServiceMonitor). A source added to the table needs an entry here, which is its decision. A z/OS
+# tool is refused without ZOS_READ_ENABLED, whose own rule closes the paths (ADR-0012 D3(c)); the
+# manuals search is the agent's own retrieval.
+def _source_deploy_decisions(tmp_path) -> dict:
+    from scripts.airgap import model_config
+
+    def zos(tool):
+        return model_config.tool_research_config({"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": tool})
+
+    def splunk_off(tool):
+        return _splunk_tool_config(tmp_path, TOOL_RESEARCH_TOOLS=tool, SPLUNK_GATEWAY_ENABLED="false")
+
+    def splunk_unpaced(tool):
+        return _splunk_tool_config(tmp_path, TOOL_RESEARCH_TOOLS=tool, TOOL_RESEARCH_SPLUNK_PACED_CHECK="false")
+
+    def gitlab_off(tool):
+        return _gitlab_tool_config(TOOL_RESEARCH_TOOLS=tool, GITLAB_GATEWAY_ENABLED="false")
+
+    return {
+        "zos": (((zos, TOOLS_NEEDS_ZOS),), False),
+        "manuals": ((), False),
+        "splunk": (((splunk_off, "TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true"),
+                    (splunk_unpaced, SPLUNK_TOOL_D6)), True),
+        "gitlab": (((gitlab_off, ("TOOL_RESEARCH_TOOLS names read_file or read_job_log without "
+                                  "GITLAB_GATEWAY_ENABLED=true")),), True),
+    }
+
+
+def _deploy_misses(monkeypatch, tmp_path, table: dict[str, str]) -> list[str]:
+    """The mapper with `table` as the declared tool table: each tool listed alone gets its source's
+    refusals, and the deploy decision keeps or drops the agent ServiceMonitor as its source
+    decides. Returns what did not hold."""
+    from scripts.airgap import map_values, model_config
+
+    decisions = _source_deploy_decisions(tmp_path)
+    misses: list[str] = []
+    with monkeypatch.context() as patch:
+        for module in (model_config, map_values):
+            patch.setattr(module, "TOOL_RESEARCH_TOOL_SOURCES", dict(table), raising=False)
+        patch.setattr(model_config, "TOOL_RESEARCH_TOOLS", tuple(table))
+        patch.setattr(model_config, "TOOL_RESEARCH_QUALIFIED_TOOLS", tuple(table))
+        for key, value in {"METRICS_ENABLED": "true", "TOOL_RESEARCH_ENABLED": "true", "ZOS_READ_ENABLED": "false",
+                           "SERVICEMONITOR_ENABLED": "", "OTEL_EXPORTER_OTLP_ENDPOINT": ""}.items():
+            patch.setenv(key, value)
+        for tool, source in table.items():
+            if source not in decisions:
+                misses.append(f"mapper: no deploy decision for source {source} ({tool})")
+                continue
+            refusals, closes = decisions[source]
+            for mapped, refusal in refusals:
+                try:
+                    mapped(tool)
+                except ValueError as refused:
+                    if not str(refused).startswith(refusal):
+                        misses.append(f"model_config: {tool} is refused otherwise ({refusal[:40]})")
+                else:
+                    misses.append(f"model_config: {tool} is not refused ({refusal[:40]})")
+            patch.setenv("TOOL_RESEARCH_TOOLS", tool)
+            if map_values.observability()[2] is closes:
+                misses.append(f"map_values: {tool} {'keeps' if closes else 'drops'} the agent ServiceMonitor")
+    return misses
+
+
+def test_every_declared_tool_gets_its_sources_deploy_refusals_and_caller_paths(monkeypatch, tmp_path):
+    """The mapper's source guards, its paced-check rule and the gateway-caller set behind the
+    ServiceMonitor decision follow the source table, not a tool name: a second tool of a source
+    (a stub per source here) is covered with no further edit, and a source without a decision
+    fails, naming it."""
+    from mainframe_rag.agent.answer_tools import SOURCE_TOOLS
+
+    declared = dict(SOURCE_TOOLS)
+    assert _deploy_misses(monkeypatch, tmp_path, declared) == []
+    stubs = {"zos_stub": "zos", "splunk_stub": "splunk", "gitlab_stub": "gitlab"}
+    assert _deploy_misses(monkeypatch, tmp_path, {**declared, **stubs}) == []
+    assert _deploy_misses(monkeypatch, tmp_path, {**declared, "read_memo": "memo"}) == [
+        "mapper: no deploy decision for source memo (read_memo)"]
 
 
 def test_gitlab_reads_write_the_agents_own_secret_whenever_set():

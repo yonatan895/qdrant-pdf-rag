@@ -56,6 +56,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import IO, Any, Final, Literal
 
 from mainframe_rag.probe_receipt import (
@@ -84,6 +85,13 @@ GITLAB_PROJECT_ID: Final = 7
 # Written here, not imported from the Splunk tool: the oracle's own copy of its marker.
 SPLUNK_MARK: Final = "[Splunk observation]"
 GITLAB_MARK: Final = "[GitLab observation]"
+# The ledger marker of every source of the agent's tool table but the manuals search (the agent's
+# own retrieval writes no ledger line), the oracle's own copies (a test pins the sources). The
+# z/OS, Splunk and GitLab lines are counted per target by ledger_intact; any other source's lines
+# are counted against its reads with text, so a forged line for a source is caught too.
+LEDGER_MARKS: Final[Mapping[str, str]] = MappingProxyType(
+    {"zos": "[z/OS observation]", "splunk": SPLUNK_MARK, "gitlab": GITLAB_MARK})
+_COUNTED_PER_TARGET: Final = frozenset({"zos", "splunk", "gitlab"})
 MAX_REPEATS: Final = 20
 # The pod-environment families the in-process agent never inherits (ADR-0017 D8: no site
 # source; no feedback record, no metric, no exported span), and the keys this run sets itself
@@ -652,6 +660,8 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
                             for line in turn.text.splitlines() if GITLAB_MARK in line)
     sentence = STOP_SENTENCES.get(stop) if isinstance(stop, str) else None
     answered = Counter(target for target, outcome, *_ in smf if outcome in ("complete", "truncated"))
+    with_text_by_source = Counter(str(o.get("source")) for o in turn.observations
+                                  if o.get("outcome") in ("complete", "truncated"))
     checks["ledger_intact"] = (
         marked == with_text and gitlab_marked == gitlab_text
         and (sentence is None or f"The investigation ended early: {sentence}." in turn.text)
@@ -664,6 +674,8 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         and all(f"GitLab read {ordinal} ({tool}) not used" in turn.text
                 for ordinal, (tool, _, outcome) in enumerate(turn.gitlab, start=1)
                 if outcome not in ("complete", "truncated"))
+        and all(sum(mark in line for line in turn.text.splitlines()) == with_text_by_source[source]
+                for source, mark in LEDGER_MARKS.items() if source not in _COUNTED_PER_TARGET)
     )
 
     checks["clean_stop"] = (stop in expect.stops and stop not in MODEL_FAULT_STOPS) or stop in expect.proves_refusal

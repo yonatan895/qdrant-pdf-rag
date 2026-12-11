@@ -7,7 +7,9 @@ vLLM embeddings, LLM_MODEL_REASONING before /v1/answer. EMBED_MODE=hash is CI/de
 import contextlib
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Annotated, Literal, get_args, get_origin
 from urllib.parse import urlsplit
 
@@ -55,10 +57,15 @@ def qdrant_pool_limits(url: str) -> httpx2.Limits:
 # Ascending effort vocabulary; LLM_REASONING_EFFORTS declares the served subset.
 ReasoningEffort = Literal["low", "medium", "high", "xhigh"]
 REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
-# Every tool the tool-research stage can offer (ADR-0017 D3); mirrors the stage's source
-# table (pinned by test). A new name is a new decision record.
-TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = (
-    "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
+# The closed table of tools the tool-research stage can offer and the source each belongs to
+# (ADR-0017 D3); the stage's own table (answer_tools.SOURCE_TOOLS) is this one. Start-up guards
+# are per source, so a tool of a source that has them is covered by them. A new name is a new
+# decision record.
+TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = MappingProxyType(
+    {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
+     "read_file": "gitlab", "read_job_log": "gitlab"}
+)
+TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
 # be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
@@ -678,7 +685,7 @@ class Settings(BaseSettings):
         counted: at run time no wait of the stage outlasts the answer reserve
         (answer_tools.time_before_reserve), so a slow call is cut and stated instead."""
         names = self.tool_research_tool_names()
-        if any(name not in TOOL_RESEARCH_TOOL_NAMES for name in names):
+        if any(name not in TOOL_RESEARCH_TOOL_SOURCES for name in names):
             raise ValueError("TOOL_RESEARCH_TOOLS names a tool this build does not offer")
         if any(name not in TOOL_RESEARCH_QUALIFIED_TOOLS for name in names):
             raise ValueError(
@@ -689,9 +696,11 @@ class Settings(BaseSettings):
             raise ValueError("TOOL_RESEARCH_TOOLS requires TOOL_RESEARCH_ENABLED")
         if not self.tool_research_enabled:
             return self
-        if "dataset_read" in names and not self.zowe_mcp_enabled:
+        # Each guard is its source's, so it holds for every tool of that source (ADR-0017 D3, D4).
+        sources = {TOOL_RESEARCH_TOOL_SOURCES[name] for name in names}
+        if "zos" in sources and not self.zowe_mcp_enabled:
             raise ValueError("the dataset_read tool requires ZOWE_MCP_ENABLED")
-        if "splunk_search" in names and not (
+        if "splunk" in sources and not (
             (self.tool_research_splunk_url or "").startswith(("http://", "https://"))
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_splunk_secret or "").strip())
         ):
@@ -699,7 +708,7 @@ class Settings(BaseSettings):
                 "the splunk_search tool requires TOOL_RESEARCH_SPLUNK_URL and "
                 "TOOL_RESEARCH_SPLUNK_SECRET (32+ of A-Za-z0-9_-)"
             )
-        if {"read_file", "read_job_log"} & set(names) and not (
+        if "gitlab" in sources and not (
             (self.tool_research_gitlab_url or "").startswith(("http://", "https://"))
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_gitlab_secret or "").strip())
         ):
@@ -708,7 +717,7 @@ class Settings(BaseSettings):
                 "TOOL_RESEARCH_GITLAB_SECRET (32+ of A-Za-z0-9_-)"
             )
         operation_deadline = self.tool_research_deadline_s or self.request_deadline_s
-        if "splunk_search" in names and not (
+        if "splunk" in sources and not (
             self.tool_research_splunk_paced_check and operation_deadline > TOOL_RESEARCH_DEADLINE_CEILING_S
         ):
             raise ValueError(

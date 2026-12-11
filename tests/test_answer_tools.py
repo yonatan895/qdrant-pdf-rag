@@ -1146,6 +1146,61 @@ def test_the_splunk_search_starts_only_after_the_paced_check_and_a_deadline_abov
         _settings(**settings)
 
 
+# Each source's start-up refusals (ADR-0017 D4, D6, D10): the needs taken away one at a time, and a
+# fragment of the refusal each must give. A source added to the table needs an entry here, which is
+# its decision; the manuals search is the agent's own retrieval and needs nothing.
+_SOURCE_START_UP_REFUSALS: dict[str, tuple[tuple[dict[str, object], str], ...]] = {
+    "zos": (({"zowe_mcp_enabled": False}, "tool requires ZOWE_MCP_ENABLED"),),
+    "manuals": (),
+    "splunk": (({"tool_research_splunk_url": None}, "tool requires TOOL_RESEARCH_SPLUNK_URL and"),
+               ({"tool_research_splunk_paced_check": False}, "PACED_CHECK=true and an operation deadline")),
+    "gitlab": (({"tool_research_gitlab_url": None}, "require TOOL_RESEARCH_GITLAB_URL and TOOL_RESEARCH_GITLAB_SECRET"),),
+}
+# Every source's needs met: the bridge, both gateways and the paced check with a deadline above 300 s.
+_EVERY_SOURCE_MET: dict[str, object] = {
+    "zowe_mcp_enabled": True, "tool_research_splunk_url": "http://gw:8080", "tool_research_splunk_secret": "k" * 32,
+    "tool_research_gitlab_url": "http://gl:8080", "tool_research_gitlab_secret": "g" * 32,
+    "tool_research_splunk_paced_check": True, "request_deadline_s": 400.0}
+
+
+def _start_up_misses(monkeypatch: pytest.MonkeyPatch, table: dict[str, str]) -> list[str]:
+    """Settings with `table` as the declared tool table: each tool listed alone starts with its
+    source's needs met and is refused with each need taken away. Returns what did not hold."""
+    misses: list[str] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(config, "TOOL_RESEARCH_TOOL_SOURCES", MappingProxyType(dict(table)), raising=False)
+        patch.setattr(config, "TOOL_RESEARCH_TOOL_NAMES", tuple(table))
+        patch.setattr(config, "TOOL_RESEARCH_QUALIFIED_TOOLS", tuple(table))
+        for tool, source in table.items():
+            if source not in _SOURCE_START_UP_REFUSALS:
+                misses.append(f"Settings: no start-up decision for source {source} ({tool})")
+                continue
+            met = {**_EVERY_SOURCE_MET, "tool_research_tools": tool}
+            if _settings(**met).tool_research_tool_names() != (tool,):
+                misses.append(f"Settings: {tool} is not offered with every need met")
+            for unmet, refusal in _SOURCE_START_UP_REFUSALS[source]:
+                try:
+                    _settings(**{**met, **unmet})
+                except ValidationError as refused:
+                    if refusal not in str(refused):
+                        misses.append(f"Settings: {tool} without {sorted(unmet)} refused otherwise")
+                else:
+                    misses.append(f"Settings: {tool} starts without {sorted(unmet)}")
+    return misses
+
+
+def test_every_declared_tool_gets_its_sources_start_up_refusals(monkeypatch: pytest.MonkeyPatch):
+    """The start-up guards follow the source table, not a tool name: a second tool of a source
+    with guards (a stub per source here) is refused like the first with no further edit, and a
+    source without a decision fails, naming it."""
+    declared = dict(answer_tools.SOURCE_TOOLS)
+    assert _start_up_misses(monkeypatch, declared) == []
+    stubs = {"zos_stub": "zos", "splunk_stub": "splunk", "gitlab_stub": "gitlab"}
+    assert _start_up_misses(monkeypatch, {**declared, **stubs}) == []
+    assert _start_up_misses(monkeypatch, {**declared, "read_memo": "memo"}) == [
+        "Settings: no start-up decision for source memo (read_memo)"]
+
+
 def test_a_tool_needs_the_mode_its_source_and_room_inside_the_request_deadline():
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_ENABLED"):
         Settings(_env_file=None, tool_research_tools="dataset_read", zowe_mcp_enabled=True)

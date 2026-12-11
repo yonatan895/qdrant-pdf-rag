@@ -1070,15 +1070,23 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     }
 
 
-# Tool-directed research (ADR-0017 D10). The closed list is the agent's
-# config.TOOL_RESEARCH_TOOL_NAMES and the chart helper's catalogue. These scripts run on the
-# bastion without the agent package and the chart cannot read Python, so each keeps a copy;
-# tests fail when the three differ.
-TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
+# Tool-directed research (ADR-0017 D10). The closed table of tools and their sources is the
+# agent's config.TOOL_RESEARCH_TOOL_SOURCES, and its names the chart helper's catalogue. These
+# scripts run on the bastion without the agent package and the chart cannot read Python, so each
+# keeps a copy; tests fail when they differ. The guards below are per source, so a tool of a
+# source that has them is covered by them.
+TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
+                              "read_file": "gitlab", "read_job_log": "gitlab"}
+TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
 TOOL_RESEARCH_QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
-TOOL_RESEARCH_GITLAB_TOOLS = ("read_file", "read_job_log")
+# Whether listing a tool of each source closes the agent's caller paths in the deploy decision
+# (map_values.observability: no agent ServiceMonitor; ADR-0017 D4). The Splunk and GitLab tools
+# read through a gateway as its second caller. A z/OS tool needs ZOS_READ_ENABLED=true, whose own
+# rule closes them (ADR-0012 D3(c)); the manuals search is the agent's own retrieval. A source
+# missing here closes them.
+TOOL_RESEARCH_SOURCE_CLOSES_CALLERS = {"zos": False, "manuals": False, "splunk": True, "gitlab": True}
 
 # splunk_search's site names (ADR-0017 D3): one operator key per SMF source of the gateway's
 # fixed templates, each comma-separated name=value pairs with exactly that source's names. No
@@ -1356,13 +1364,15 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
         if site_names is not None:
             smf[source] = site_names
     tools = list(dict.fromkeys(_zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))))
-    if any(tool not in TOOL_RESEARCH_TOOLS for tool in tools):
+    if any(tool not in TOOL_RESEARCH_TOOL_SOURCES for tool in tools):
         raise ValueError(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOLS)} "
                          "(ADR-0017 D3); tool names are not shown")
     if tools and not enabled:
         raise ValueError("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the "
                          "mode switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
-    if "dataset_read" in tools and not parse_strict_bool(
+    # Each guard is its source's, so it holds for every tool of that source.
+    sources = {TOOL_RESEARCH_TOOL_SOURCES[tool] for tool in tools}
+    if "zos" in sources and not parse_strict_bool(
             "ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
         raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render "
                          "guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, "
@@ -1401,9 +1411,9 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
                              "ZOS_READ_ENABLED=false: the docs Pipe tags every tool-research call with a keyed "
                              "audit tag (ADR-0017 D4) and makes no such call without its key. Create the Secret "
                              "and set it, or clear TOOL_RESEARCH_TOOLS")
-    if "splunk_search" in tools:
+    if "splunk" in sources:
         _tool_research_splunk(values, splunk_secret, smf)
-    if any(tool in TOOL_RESEARCH_GITLAB_TOOLS for tool in tools):
+    if "gitlab" in sources:
         _tool_research_gitlab(values, gitlab_secret)
     splunk = {**({"secretName": splunk_secret} if splunk_secret else {}), **({"smf": smf} if smf else {}),
               **({"pacedCheck": True} if paced_check else {})}
@@ -1460,7 +1470,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     # operation deadline above 300 s. The recorded check lifts the interim bound above, so the
     # deadline then lies between 300 s and the route timeout (ROUTE_TIMEOUT_S of 302 or more).
     operation_deadline = rule["tool_research_deadline_s"] or deadline
-    if "splunk_search" in tools and not (paced_check and operation_deadline > OPERATION_DEADLINE_INTERIM_S):
+    if "splunk" in sources and not (paced_check and operation_deadline > OPERATION_DEADLINE_INTERIM_S):
         raise ValueError(TOOL_RESEARCH_SPLUNK_D6_REFUSAL)
     if any(tool not in TOOL_RESEARCH_QUALIFIED_TOOLS for tool in tools):
         raise ValueError("TOOL_RESEARCH_TOOLS names a tool with no scenarios in the site qualification command "

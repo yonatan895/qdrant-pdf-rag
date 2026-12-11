@@ -55,7 +55,7 @@ from mainframe_rag.agent.splunk_tool import (
 )
 from mainframe_rag.agent.splunk_tool import cut_short as splunk_cut_short
 from mainframe_rag.agent.splunk_tool import validated_target as splunk_target
-from mainframe_rag.config import Settings
+from mainframe_rag.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
 from mainframe_rag.logs import error_type
 from mainframe_rag.ports import ChatMessage
 from mainframe_rag.retrieve.query import NeighbourHit, SearchHit
@@ -82,11 +82,9 @@ SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "sp
 # bounded by research mode's own packed cap, the Setting `research_max_packed_excerpts`
 # (ADR-0013 D4).
 MAX_MANUALS_SEARCHES: Final = 4
-# The closed table of tools and the source each belongs to (ADR-0017 D3).
-SOURCE_TOOLS: Final[Mapping[str, str]] = MappingProxyType(
-    {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-     "read_file": "gitlab", "read_job_log": "gitlab"}
-)
+# The closed table of tools and the source each belongs to (ADR-0017 D3): Settings' own
+# (config.TOOL_RESEARCH_TOOL_SOURCES), so the start-up guards read the table the stage runs on.
+SOURCE_TOOLS: Final[Mapping[str, str]] = TOOL_RESEARCH_TOOL_SOURCES
 # A site-source read of one request: a z/OS read, a Splunk search or a GitLab read.
 type Observation = ZosObservation | SplunkObservation | GitLabObservation
 

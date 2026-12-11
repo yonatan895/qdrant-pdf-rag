@@ -1158,3 +1158,25 @@ def test_config_check_matches_map_values_for_metrics_enabled_spelling(tmp_path):
     assert r_good.returncode == 0, r_good.stdout + r_good.stderr
 
 
+def _copies_not_naming(names: tuple[str, ...]) -> list[str]:
+    """The operator-facing copies of the agent's tool table that do not name exactly `names`, in order."""
+    from scripts.airgap import operator_keys
+
+    listed = ", ".join(names)
+    missing = []
+    if f"a subset of {listed} (ADR-0017 D10)" not in operator_keys.OPERATOR_KEYS_BY_NAME["TOOL_RESEARCH_TOOLS"].description:
+        missing.append("operator_keys: TOOL_RESEARCH_TOOLS help")
+    example = (REPO / "airgap.env.example").read_text(encoding="utf-8").splitlines()
+    if f"(catalogue: {listed})" not in " ".join(line.removeprefix("#").strip() for line in example if line.startswith("#")):
+        missing.append("airgap.env.example: the tool-research catalogue comment")
+    return missing
+
+
+def test_the_tool_list_help_and_the_example_catalogue_name_every_declared_tool():
+    """TOOL_RESEARCH_TOOLS's help and the example file's catalogue comment copy the agent's tool
+    table for the operator: a tool added to the table (a stub here) fails here, naming each copy."""
+    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES
+
+    assert _copies_not_naming(TOOL_RESEARCH_TOOL_NAMES) == []
+    assert _copies_not_naming((*TOOL_RESEARCH_TOOL_NAMES, "splunk_stub")) == [
+        "operator_keys: TOOL_RESEARCH_TOOLS help", "airgap.env.example: the tool-research catalogue comment"]
