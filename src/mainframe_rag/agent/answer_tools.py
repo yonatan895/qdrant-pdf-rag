@@ -41,6 +41,7 @@ from mainframe_rag.agent.prompt_frames import (
     data_close,
     data_open,
     neutralize_frames,
+    neutralized_cut,
 )
 from mainframe_rag.agent.splunk_tool import SmfOffer, SplunkObservation, tool_line
 from mainframe_rag.agent.splunk_tool import cut_short as splunk_cut_short
@@ -456,13 +457,18 @@ def build_plan_messages(
         )
         sections.append(f"Reads already made (do not repeat one):\n{made}")
     def clip(text: str, limit: int) -> str:
-        return _neutralize(" ".join(text.split())[:limit])
+        collapsed = " ".join(text.split())
+        return neutralized_cut(
+            lambda size: _PLAN_DELIMITER_RE.sub(DELIMITER_TEXT, collapsed[:size]), limit
+        )
 
     excerpt_blocks = "\n\n".join(
         f"[{index}] {clip(hit.cite, PLAN_LABEL_CHARS)} | {clip(hit.heading, PLAN_LABEL_CHARS)}\n"
         f"{clip(hit.text, PLAN_EXCERPT_CHARS)}"
         for index, hit in enumerate(_usable_hits(hits)[:PLAN_MAX_EXCERPTS], start=1)
     )
+    # Once more over the joined body: a delimiter split between a heading and its text.
+    excerpt_blocks = neutralize_frames(excerpt_blocks)
     sections.append(f"{data_open(EXCERPTS_DATA)}\n{excerpt_blocks}\n{data_close(EXCERPTS_DATA)}")
     sections.extend(
         obs.head_block(PLAN_OBSERVATION_CHARS, _neutralize)
@@ -536,7 +542,7 @@ async def run_tool_research(
             parent_span.set_attributes(ledger.span_attributes())
         return ledger
 
-    if any(screen_query(text) == "trap" for text in searched):
+    if any(screen_query(text, settings=settings) == "trap" for text in searched):
         return _finish("trap_query")
     if not hits:
         return _finish("no_hits")

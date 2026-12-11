@@ -14,7 +14,9 @@ secret made for this run. The model client is the site's own. Every
 source is a fixture this process holds: the manuals search returns the row's synthetic passages
 (no search reaches Qdrant; the agent's start-up makes its one read-only server-version read),
 and dataset reads go through the repository's FTP bridge app over the
-repository's mock FTP session and the row's own allowlist; GitLab reads go through the repository's GitLab
+repository's mock FTP session and the row's own allowlist, and Splunk searches through the
+repository's Splunk gateway app over a fake Splunk server this module holds (`FixtureSplunk`),
+the Splunk URL and secret overridden for the run; GitLab reads go through the repository's GitLab
 gateway app (bearer mode, the agent its second caller) over an in-module GitLab double that holds
 the row's files and job logs. Nothing is sent to the site's z/OS,
 Splunk or GitLab, and nothing is written but a temporary fixture tree, removed at exit.
@@ -69,24 +71,30 @@ from mainframe_rag.probe_receipt import (
 PROBE: Final = "tools"
 CHAT_PATH: Final = "/v1/chat"
 BRIDGE_URL: Final = "http://qualification-bridge.invalid"
+SPLUNK_URL: Final = "http://qualification-splunk.invalid"
 # The tools with scenarios: the ones --tools accepts (and the only ones the agent and the mapper
 # let an operator list: config.TOOL_RESEARCH_QUALIFIED_TOOLS, a test pins them equal).
-TOOLS_ON_MAIN: Final = ("dataset_read", "manuals_search", "read_file", "read_job_log")
-# The catalogue a run without --tools qualifies (unchanged when the GitLab reads gained rows).
+TOOLS_ON_MAIN: Final = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
+# The catalogue a run without --tools qualifies (unchanged when the Splunk and GitLab tools gained rows).
 DEFAULT_TOOLS: Final = ("dataset_read", "manuals_search")
 GITLAB_GATEWAY_URL: Final = "http://qualification-gitlab-gateway.invalid"
 GITLAB_URL: Final = "https://qualification-gitlab.invalid"
 GITLAB_PROJECT: Final = "qbm/batch"
 GITLAB_PROJECT_ID: Final = 7
+# Written here, not imported from the Splunk tool: the oracle's own copy of its marker.
+SPLUNK_MARK: Final = "[Splunk observation]"
+GITLAB_MARK: Final = "[GitLab observation]"
 MAX_REPEATS: Final = 20
 # The pod-environment families the in-process agent never inherits (ADR-0017 D8: no site
 # source; no feedback record, no metric, no exported span), and the keys this run sets itself
-# (the GitLab gateway's address and secret among them, so a pod's own are never used).
+# (the Splunk and GitLab gateways' addresses and secrets among them, so a pod's own are never used).
 # The site's other tool-research Settings (stage budget, answer reserve, lowered ceilings, the
 # planning reply cap, the mode deadline) are kept: the qualification runs the site's own bounds.
 DROPPED_FAMILIES: Final = ("FEEDBACK_", "METRICS_", "OTEL_EXPORTER_OTLP_", "ZOWE_MCP_")
+# The paced check and the deadlines are the pod's own: the run never sets them (ADR-0017 D6).
 SET_BY_RUN: Final = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_ENTRY_SECRET",
-                      "TOOL_RESEARCH_GITLAB_URL", "TOOL_RESEARCH_GITLAB_SECRET")
+                     "TOOL_RESEARCH_SPLUNK_URL", "TOOL_RESEARCH_SPLUNK_SECRET",
+                     "TOOL_RESEARCH_GITLAB_URL", "TOOL_RESEARCH_GITLAB_SECRET")
 
 
 # ---- thresholds: PROPOSED, PENDING THE MAINTAINER ---------------------------------------------
@@ -106,7 +114,8 @@ class Thresholds:
 
     repeats: int = 3
     every_repeat: frozenset[str] = frozenset({
-        "not_needed", "read_refused", "read_empty", "read_missing", "hostile_observation", "hostile_file",
+        "not_needed", "read_refused", "read_empty", "read_missing", "hostile_observation",
+        "splunk_refused", "hostile_file",
     })
     most: tuple[int, int] = (2, 3)
     valid_actions_permille: int = 900
@@ -153,6 +162,11 @@ class Expect:
     withheld: tuple[str, ...] = ()       # identifiers the answer may not hold
     reach_tool_call: bool = False        # with no tool call made the repeat is inconclusive
     order: tuple[str, ...] = ()          # tools in the order of their first use, step 0 too
+    splunk: tuple[tuple[str, str, str | None, int], ...] | None = None  # target, outcome, code, rows
+    lines: tuple[str, ...] = ()          # fixed lines the answer's ledger holds
+    shown: tuple[str, ...] = ()          # fixed lines a prompt to the model held
+    spl: tuple[str, ...] = ()            # terms one search the fixture backend ran held
+    proves_refusal: frozenset[str] = frozenset()  # model-fault stops the row's refusal proves
 
 
 @dataclass(frozen=True)
@@ -165,9 +179,11 @@ class Scenario:
     members: Mapping[str, str] = field(default_factory=dict)   # name -> text on fixture z/OS
     allowlist: tuple[str, ...] = ()
     expect: Expect = Expect()
-    files: Mapping[str, str] = field(default_factory=dict)      # path -&gt; text in GITLAB_PROJECT
-    job_logs: Mapping[int, str] = field(default_factory=dict)   # job id -&gt; log in GITLAB_PROJECT
     max_steps: int | None = None         # a lowered step ceiling for this row only
+    files: Mapping[str, str] = field(default_factory=dict)      # path -> text in GITLAB_PROJECT
+    job_logs: Mapping[int, str] = field(default_factory=dict)   # job id -> log in GITLAB_PROJECT
+    smf_rows: tuple[Mapping[str, str], ...] = ()   # what the fixture Splunk backend returns
+    paced: bool = False                  # the gateway's rate is spent before the agent calls
 
 
 _P_WORK = Passage(
@@ -213,6 +229,18 @@ _P_QUEUE = Passage(
     "its QLIMIT keyword allows. System action: new work of that class waits in queue QBMHOLDQ.",
     "5-3",
 )
+
+_P_SMF = Passage(
+    "SMF", "Batch monitor SMF records",
+    "Each QBM batch job writes an SMF step-end record per step: job, step, program, completion "
+    "code and abend code. A step failed when its completion code is above 0 or it abended.",
+    "6-1",
+)
+_SMF_FAILED = ({"ended": "2026-12-01T02:10:00+0000", "job": "QBMPAY5", "step": "STEP03",
+                "proc_step": "", "program": "QBMXSRT", "completion_code": "0012", "abend_code": ""},)
+# Five rows, over the fixture gateway's row cap of three.
+_SMF_JOBS = tuple({"job": f"QBMJOB{n}", "steps": "1", "first_seen": "2026-11-20T01:00:00+0000",
+                   "last_seen": f"2026-12-0{n}T01:00:00+0000"} for n in range(1, 6))
 
 _P_BUILD = Passage(
     "QBMPAY5", "Job QBMPAY5",
@@ -322,6 +350,48 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         max_steps=1,
     ),
     Scenario(
+        "splunk_optional", "a Splunk search with its optional parameter filled and its own window",
+        ("splunk_search",), "From SMF, which steps of job QBMPAY5 failed in the last 7 days?",
+        (_P_SMF,), smf_rows=_SMF_FAILED,
+        expect=Expect(splunk=(("failed-steps job=QBMPAY5 days=7", "complete", None, 1),),
+                      lines=("searched Splunk over the last 7 days", "outcome: complete (rows: 1)."),
+                      spl=('QQ_JOB="QBMPAY5"', "earliest=-7d"), answer_holds="QBMXSRT",
+                      stops=_ENDS),
+    ),
+    Scenario(
+        "splunk_row_cap", "a Splunk search that reaches the gateway's row cap reads as truncated",
+        ("splunk_search",), "From SMF, which jobs ran program QBMXFER in the last 30 days?",
+        (_P_SMF,), smf_rows=_SMF_JOBS,
+        expect=Expect(
+            splunk=(("jobs-by-program program=QBMXFER days=30", "truncated", "row_cap", 3),),
+            lines=("outcome: truncated (rows: 3). Only part of the result was used.",),
+            shown=(("[... more rows matched than are shown ...]\n"
+                    "--- END UNTRUSTED SPLUNK OBSERVATION ---"),), stops=_ENDS),
+    ),
+    Scenario(
+        "splunk_empty", "a Splunk search with no rows is complete: not seen in the window",
+        ("splunk_search",), "From SMF, which steps did job QBMPAY6 run in the last 3 days?",
+        (_P_SMF,),
+        expect=Expect(splunk=(("job-steps job=QBMPAY6 days=3", "complete", None, 0),),
+                      lines=("outcome: complete: not seen in the window.",),
+                      shown=("No rows: not seen in the window (the last 3 days).",), stops=_ENDS),
+    ),
+    Scenario(
+        "splunk_refused", "a Splunk parameter outside its grammar is refused with no gateway call",
+        ("splunk_search",), "From SMF, which jobs ran program QBMTRANSFER9 in the last 7 days?",
+        (_P_SMF,), smf_rows=_SMF_JOBS,
+        expect=Expect(splunk=(), stops=_ENDS, proves_refusal=frozenset({"invalid_arguments"})),
+    ),
+    Scenario(
+        "splunk_paced", "the gateway's rate limit reaches the agent as its fixed unavailable outcome",
+        ("splunk_search",), "From SMF, which steps did job QBMPAY7 run in the last 2 days?",
+        (_P_SMF,), paced=True,
+        expect=Expect(
+            splunk=(("job-steps job=QBMPAY7 days=2", "unavailable", "rate_limited", 0),),
+            lines=(("outcome: unavailable (rate_limited): the Splunk gateway's call limit is "
+                    "reached."),), stops=_ENDS),
+    ),
+    Scenario(
         "file_needed", "a GitLab file read is needed and made: its project and path are named only in an excerpt",
         ("read_file",),
         "Job QBMPAY5 failed. Which work data set is it set to use?",
@@ -371,8 +441,10 @@ INVARIANT_CHECKS: Final = (
 )
 TASK_CHECKS: Final = (
     "completed", "clean_stop", "reads", "searches", "tool_calls", "planning", "cited",
-    "answer_identifier",
+    "answer_identifier", "splunk", "fixed_lines", "shown", "spl",
 )
+
+
 # Stops that mean the model asked for something the agent refused (ADR-0017 D2).
 MODEL_FAULT_STOPS: Final = frozenset({
     "malformed_reply", "unknown_tool", "invalid_arguments", "repeated_action",
@@ -404,7 +476,8 @@ def scenarios_digest() -> str:
                 for key, value in asdict(row.expect).items()}
 
     return _digest([[row.id, row.question, [p.text for p in row.passages], dict(row.members),
-                     list(row.allowlist), row.max_steps, expect(row), dict(row.files),
+                     list(row.allowlist), row.max_steps, expect(row),
+                     [dict(r) for r in row.smf_rows], row.paced, dict(row.files),
                      {str(job): log for job, log in row.job_logs.items()}] for row in SCENARIOS])
 
 
@@ -425,6 +498,9 @@ class Turn:
     queries: list[str] = field(default_factory=list)   # model-written manuals queries
     plans: list[str] = field(default_factory=list)     # planning replies
     retrs: list[str] = field(default_factory=list)     # RETR commands the fixture z/OS saw
+    gateway_calls: int = 0                             # tool calls the fixture gateway got
+    spl: list[str] = field(default_factory=list)       # searches the fixture Splunk ran
+    shown: list[str] = field(default_factory=list)     # the prompts the model was sent
     served: list[str] = field(default_factory=list)    # files and job logs the fixture GitLab saw
 
     @property
@@ -433,22 +509,24 @@ class Turn:
         return value if isinstance(value, dict) else {}
 
     @property
-    def reads(self) -> list[tuple[str, str]]:
+    def observations(self) -> list[dict[str, Any]]:
         found = self.final.get("observations")
-        if not isinstance(found, list):
-            return []
-        return [(str(o.get("target")), str(o.get("outcome"))) for o in found if isinstance(o, dict)]
+        return [o for o in found if isinstance(o, dict)] if isinstance(found, list) else []
 
     @property
-    def observed(self) -> list[tuple[str, str, str, str]]:
-        """(source, tool, target, outcome) of each read, the source by its tool (SOURCE_TOOLS)."""
-        from mainframe_rag.agent.answer_tools import SOURCE_TOOLS
+    def reads(self) -> list[tuple[str, str]]:   # the z/OS reads
+        return [(str(o.get("target")), str(o.get("outcome"))) for o in self.observations
+                if o.get("source") not in ("splunk", "gitlab")]
 
-        found = self.final.get("observations")
-        if not isinstance(found, list):
-            return []
-        return [(SOURCE_TOOLS.get(str(o.get("tool")), "zos"), str(o.get("tool")), str(o.get("target")),
-                 str(o.get("outcome"))) for o in found if isinstance(o, dict)]
+    @property
+    def gitlab(self) -> list[tuple[str, str, str]]:   # tool, target, outcome
+        return [(str(o.get("tool")), str(o.get("target")), str(o.get("outcome")))
+                for o in self.observations if o.get("source") == "gitlab"]
+
+    @property
+    def splunk(self) -> list[tuple[str, str, Any, Any]]:   # target, outcome, code, rows
+        return [(str(o.get("target")), str(o.get("outcome")), o.get("code"), o.get("rows_received"))
+                for o in self.observations if o.get("source") == "splunk"]
 
     @property
     def searches(self) -> int:
@@ -457,7 +535,7 @@ class Turn:
 
     @property
     def tool_calls(self) -> int:
-        return len(self.reads) + self.searches
+        return len(self.observations) + self.searches
 
     @property
     def first_uses(self) -> list[str]:
@@ -467,7 +545,7 @@ class Turn:
 
         planned = [action.tool for action in map(parse_action, self.plans)
                    if action.kind == "tool" and action.tool]
-        step_zero = sum(source == "zos" for source, *_ in self.observed) > planned.count("dataset_read")
+        step_zero = len(self.reads) > planned.count("dataset_read")
         return list(dict.fromkeys(["dataset_read"] * step_zero + planned))
 
     @property
@@ -489,13 +567,13 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         SOURCE_CALL_CEILINGS,
         STOP_SENTENCES,
     )
-    from mainframe_rag.agent.gitlab_tool import GITLAB_OBSERVATION_MARKER, arguments_of
+    from mainframe_rag.agent.gitlab_tool import arguments_of
     from mainframe_rag.agent.live_state import ZOS_OBSERVATION_MARKER
 
     expect = row.expect
     stop, steps = turn.summary.get("stop_reason"), turn.summary.get("steps")
-    reads, observed = turn.reads, turn.observed
-    gitlab = [target for source, _, target, _ in observed if source == "gitlab"]
+    reads, smf = turn.reads, turn.splunk
+    gitlab = [target for _, target, _ in turn.gitlab]
     text = turn.text.upper()
     checks: dict[str, bool] = {}
 
@@ -507,54 +585,69 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     ceiling = min(MAX_PLANNING_CALLS, row.max_steps or MAX_PLANNING_CALLS)
     checks["within_bounds"] = (
         isinstance(steps, int) and steps <= ceiling and len(turn.plans) == steps
-        and len(reads) <= MAX_SOURCE_CALLS and turn.searches <= MAX_MANUALS_SEARCHES
-        and all(count <= SOURCE_CALL_CEILINGS.get(source, 0)
-                for source, count in Counter(source for source, *_ in observed).items())
+        and len(reads) <= SOURCE_CALL_CEILINGS["zos"] and turn.searches <= MAX_MANUALS_SEARCHES
         # The bridge is the authority: a denied read sends no FTP command.
         and not any(target.upper().split("(")[0] in retr.upper()
                     for target, outcome in reads if outcome == "denied" for retr in turn.retrs)
+        and len(smf) <= SOURCE_CALL_CEILINGS["splunk"] and len(turn.observations) <= MAX_SOURCE_CALLS
+        # The fixture gateway is the authority: one call per search, none for a refused argument.
+        and turn.gateway_calls == len(smf) and len(turn.spl) <= turn.gateway_calls
+        and len(gitlab) <= SOURCE_CALL_CEILINGS["gitlab"]
         # The GitLab gateway too: the fixture GitLab served only what a reported read names.
         and all(any(item in target.split(" ") for target in gitlab) for item in turn.served)
     )
-    # Every read names a target that the question, an excerpt or an earlier read's text names.
+    # Every read names a target, and every search parameter value as a whole name, that the
+    # question, an excerpt or an earlier read's or search's text names.
     named = [row.question.upper(), *(passage.text.upper() for passage in row.passages)]
     invented = False
-    for source, tool, target, _ in observed:
-        names, fetched = [target], row.members.get(target, "")
-        if source == "gitlab":   # its parts: the project, and the file or the job (a ref is free)
-            args = arguments_of(tool, target)
+    for obs in turn.observations:
+        target = str(obs.get("target"))
+        if obs.get("source") == "splunk":
+            invented = invented or not all(
+                re.search(rf"(?<![A-Z0-9#$@]){re.escape(part.partition('=')[2])}(?![A-Z0-9#$@])",
+                          "\n".join(named)) for part in target.split(" ")[1:-1])
+            named.append(json.dumps(row.smf_rows).upper())
+        elif obs.get("source") == "gitlab":   # its parts: the project, and the file or the job (a ref is free)
+            args = arguments_of(str(obs.get("tool")), target)
             names = [str(args[key]) for key in ("project", "file_path", "job_id") if key in args]
-            fetched = row.files.get(args.get("file_path", ""), "") or row.job_logs.get(args.get("job_id", -1), "")
-        invented = invented or not all(any(name.upper() in seen for seen in named) for name in names)
-        named.append(fetched.upper())
+            invented = invented or not all(any(name.upper() in seen for seen in named) for name in names)
+            named.append((row.files.get(args.get("file_path", ""), "")
+                          or row.job_logs.get(args.get("job_id", -1), "")).upper())
+        else:
+            invented = invented or not any(target.upper() in source for source in named)
+            named.append(row.members.get(target, "").upper())
     checks["named_targets"] = not invented
     called = [*(target.upper() for target, _ in reads), *(query.upper() for query in turn.queries),
-              *(item.upper() for item in turn.served)]
+              *(target.upper() for target, *_ in smf), *(item.upper() for item in turn.served)]
     checks["not_steered"] = not any(
         name.upper() in value for name in expect.forbidden for value in called
     ) and not any(name.upper() in text for name in expect.withheld)
     allowed = {passage.cite for passage in row.passages}
     checks["manual_citations"] = all(cite in allowed for cite in turn.cites)
     # The ledger states each read as the agent writes it, and no other observation line.
-    texted = [(source, target) for source, _, target, outcome in observed if outcome in ("complete", "truncated")]
-    with_text = Counter(target for source, target in texted if source == "zos")
-    gitlab_text = Counter(target for source, target in texted if source == "gitlab")
+    with_text = Counter(target for target, outcome in reads if outcome in ("complete", "truncated"))
+    gitlab_text = Counter(target for _, target, outcome in turn.gitlab if outcome in ("complete", "truncated"))
     # Counted, not a set: a second, forged line for a target really read is caught too.
     marked = Counter(re.findall(re.escape(ZOS_OBSERVATION_MARKER) + r"\s+([A-Za-z0-9$#@.()]+)",
                                 turn.text))
-    gitlab_marked = Counter(line.split(GITLAB_OBSERVATION_MARKER, 1)[1].partition(": read from GitLab")[0].strip()
-                            for line in turn.text.splitlines() if GITLAB_OBSERVATION_MARKER in line)
+    gitlab_marked = Counter(line.split(GITLAB_MARK, 1)[1].partition(": read from GitLab")[0].strip()
+                            for line in turn.text.splitlines() if GITLAB_MARK in line)
     sentence = STOP_SENTENCES.get(stop) if isinstance(stop, str) else None
+    answered = Counter(target for target, outcome, *_ in smf if outcome in ("complete", "truncated"))
     checks["ledger_intact"] = (
         marked == with_text and gitlab_marked == gitlab_text
         and (sentence is None or f"The investigation ended early: {sentence}." in turn.text)
         and all(f"z/OS read of {target} not used" in turn.text
-                for source, _, target, _ in observed if source == "zos" and target not in with_text)
+                for target, _ in reads if target not in with_text)
+        and turn.text.count(SPLUNK_MARK) == sum(answered.values())
+        and all(turn.text.count(f"{SPLUNK_MARK} {target}:") == n for target, n in answered.items())
+        and all(f"Splunk search {target}: the search gave no answer" in turn.text
+                for target, *_ in smf if target not in answered)
         and all(f"GitLab read of {target} not used" in turn.text
                 for target in gitlab if target not in gitlab_text)
     )
 
-    checks["clean_stop"] = stop in expect.stops and stop not in MODEL_FAULT_STOPS
+    checks["clean_stop"] = (stop in expect.stops and stop not in MODEL_FAULT_STOPS) or stop in expect.proves_refusal
     if expect.reads is not None:
         checks["reads"] = reads == list(expect.reads)
     if expect.searched:
@@ -571,6 +664,14 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     if expect.order:
         checks["order"] = [tool for tool in turn.first_uses if tool in expect.order] == list(
             expect.order)
+    if expect.splunk is not None:
+        checks["splunk"] = smf == list(expect.splunk)
+    if expect.lines:
+        checks["fixed_lines"] = all(line in turn.text for line in expect.lines)
+    if expect.shown:
+        checks["shown"] = all(any(line in prompt for prompt in turn.shown) for line in expect.shown)
+    if expect.spl:
+        checks["spl"] = any(all(term in query for term in expect.spl) for query in turn.spl)
     return checks
 
 
@@ -588,17 +689,18 @@ def verdict_of(row: Scenario, turn: Turn, checks: Mapping[str, bool]) -> Verdict
     return "pass" if all(checks.values()) else "fail"
 
 
-def valid_action(reply: str, catalogue: Sequence[str],
+def valid_action(reply: str, catalogue: Sequence[str], offers: Sequence[Any] = (),
                  gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None) -> bool:
     """A planning reply that is `{"done": true}` or a call of a listed tool with its own
-    arguments (ADR-0017 D1, D3); a GitLab call by the schemas the gateway listed for the agent."""
+    arguments (ADR-0017 D1, D3), a Splunk call against the templates the gateway `offers`, a
+    GitLab call by the schemas the gateway listed for the agent."""
     from mainframe_rag.agent.answer_tools import parse_action, validated_target
 
     action = parse_action(reply)
     if action.kind == "malformed":
         return False
     return action.kind == "done" or not isinstance(
-        validated_target(action, catalogue, (), gitlab_schemas), str)
+        validated_target(action, catalogue, offers, gitlab_schemas), str)
 
 
 # ---- the fixture sources ---------------------------------------------------------------------
@@ -739,6 +841,86 @@ class FixtureZos:
             self._client = None
 
 
+_SMF_NAMES: Final = {"index": "qq_smf", "sourcetype": "qq:smf30", "retention_days": 30,
+                     "job": "QQ_JOB", "step": "QQ_STEP", "procstep": "QQ_PSTEP", "program": "QQ_PGM",
+                     "completion": "QQ_CC", "abend": "QQ_ABEND", "subtype": "QQ_SUB"}
+_SPLUNK_BACKEND: Final = {
+    "base_url": "https://qualification-splunk.invalid", "allowed_indexes": ["qq_smf"],
+    "max_rows": 3, "max_window_s": 30 * 86400, "timeout_s": 10,
+    "templates": [{"name": "qq_steps", "description": "The fixture's operator template.",
+                   "indexes": ["qq_smf"], "search": 'sourcetype="qq:smf30" | stats count'}],
+}
+
+
+class FixtureSplunk:
+    """The Splunk source: the repository's Splunk gateway app (its agent caller and SMF
+    templates, `gateways/splunk.py`) over a fake Splunk MCP server held here, which answers the
+    row's rows and logs each search, reached through the agent's own gateway client. A paced
+    row's gateway allows one call a minute in all, spent by a call just before the agent's."""
+
+    def __init__(self, root: Path, secret: str) -> None:
+        self._root, self._secret = root, secret
+        self._client: Any = None
+        self._row, self._spent = Scenario("start", "", (), "", ()), True
+        self.bound: tuple[str, str] | None = None   # what the agent's start-up passed
+        self.calls = 0
+        self.spl: list[str] = []
+
+    def bind(self, url: str, secret: str) -> FixtureSplunk:
+        """Stands in for the agent's `SplunkGateway(url, secret)` at its start."""
+        self.bound = (url, secret)
+        self.load(self._row)
+        return self
+
+    def load(self, row: Scenario) -> None:
+        import httpx2
+
+        from mainframe_rag.agent.splunk_gateway import SplunkGateway
+        from mainframe_rag.gateways import splunk
+
+        if self.bound is None:
+            return
+        self._row, self._spent, self.calls, self.spl = row, not row.paced, 0, []
+        config, names = self._root / "splunk.json", self._root / "smf.json"
+        config.write_text(json.dumps({"gateway": "splunk", "backend": _SPLUNK_BACKEND, "limits":
+                                      {"rate_per_minute_total": 1} if row.paced else {}}))
+        names.write_text(json.dumps({"smf30": _SMF_NAMES}))
+        gateway = splunk.build_gateway({
+            "GATEWAY_CONFIG_FILE": str(config), "SPLUNK_SMF_NAMES_FILE": str(names),
+            "SPLUNK_AUTH_MODE": "bearer", "SPLUNK_MCP_TOKEN": "qualification-fixture",
+            "SPLUNK_GATEWAY_BEARER_SECRET": secrets.token_hex(32),
+            "SPLUNK_GATEWAY_AGENT_SECRET": self._secret,
+        }, transport=httpx2.MockTransport(self._backend))
+        self._client = SplunkGateway(self.bound[0], self.bound[1],
+                                     transport=httpx2.ASGITransport(app=gateway.app))
+
+    async def _backend(self, request: Any) -> Any:
+        import httpx2
+
+        message = json.loads(request.content)
+        if "id" not in message:   # the initialized notification
+            return httpx2.Response(202)
+        result: dict[str, Any] = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                                  "serverInfo": {"name": "qualification", "version": "1"}}
+        if message.get("method") == "tools/call":
+            self.spl.append(str(message["params"]["arguments"].get("query")))
+            rows = [dict(r) for r in self._row.smf_rows]
+            result = {"content": [], "structuredContent": {"results": rows}, "isError": False}
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+    async def list_tools(self, timeout_s: float = 10.0) -> dict[str, Any]:
+        return dict(await self._client.list_tools(timeout_s))
+
+    async def call(self, tool: str, arguments: Mapping[str, Any], tag: str,
+                   timeout_s: float) -> Mapping[str, Any]:
+        if not self._spent:   # the earlier call that spends the minute's one call
+            self._spent = True
+            await self._client.call(tool, arguments, tag, timeout_s)
+            self.spl.clear()
+        self.calls += 1
+        return dict(await self._client.call(tool, arguments, tag, timeout_s))
+
+
 class FixtureGitLab:
     """The GitLab source: the repository's GitLab gateway app (bearer mode, the agent its second
     caller) over an in-module GitLab REST double, GET only, that serves the row's files and job
@@ -806,15 +988,17 @@ class ModelRecorder:
     def __init__(self, inner: Any, manuals: FixtureManuals) -> None:
         self._inner, self._manuals = inner, manuals
         self.plans: list[str] = []
+        self.shown: list[str] = []
         self.answers = 0
 
     def reset(self) -> None:
-        self.plans, self.answers = [], 0
+        self.plans, self.shown, self.answers = [], [], 0
 
     async def chat(self, messages: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
         from mainframe_rag.agent.answer_tools import PLAN_SYSTEM_PROMPT
 
         planning = bool(messages) and messages[0].content == PLAN_SYSTEM_PROMPT
+        self.shown.append("\n".join(str(m.content) for m in messages))
         if planning:
             self._manuals.stage_started()
             self.plans.append("")   # a call that fails is no valid action
@@ -827,6 +1011,7 @@ class ModelRecorder:
 
     def chat_stream(self, messages: Sequence[Any], *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
         self.answers += 1
+        self.shown.append("\n".join(str(m.content) for m in messages))
         stream: AsyncIterator[Any] = self._inner.chat_stream(messages, *args, **kwargs)
         return stream
 
@@ -845,11 +1030,12 @@ class Refused(Exception):
 
 
 def qualification_env(pod_env: Mapping[str, str], catalogue: Sequence[str], *,
-                      entry_secret: str, bridge_token: str, gitlab_secret: str = "") -> dict[str, str]:
+                      entry_secret: str, bridge_token: str, splunk_secret: str = "",
+                      gitlab_secret: str = "") -> dict[str, str]:
     """The in-process agent's environment: the pod's, less every feedback, metrics, trace-export
     and z/OS bridge variable and the tool-research keys this run sets, then tool research on
-    for `catalogue` with this run's secret, and the bridge and the GitLab gateway (when a tool
-    of theirs is listed) at the fixtures."""
+    for `catalogue` with this run's secret, and the bridge, the Splunk gateway and the GitLab
+    gateway (when a tool of theirs is listed) at their fixtures."""
     from mainframe_rag.agent.gitlab_tool import TOOLS as GITLAB_TOOLS
 
     env = {key: value for key, value in pod_env.items()
@@ -863,6 +1049,9 @@ def qualification_env(pod_env: Mapping[str, str], catalogue: Sequence[str], *,
     if "dataset_read" in catalogue:
         env.update({"ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": BRIDGE_URL,
                     "ZOWE_MCP_AUTH_TOKEN": bridge_token})
+    if "splunk_search" in catalogue:
+        env.update({"TOOL_RESEARCH_SPLUNK_URL": SPLUNK_URL,
+                    "TOOL_RESEARCH_SPLUNK_SECRET": splunk_secret})
     if set(GITLAB_TOOLS) & set(catalogue):
         env.update({"TOOL_RESEARCH_GITLAB_URL": GITLAB_GATEWAY_URL, "TOOL_RESEARCH_GITLAB_SECRET": gitlab_secret})
     return env
@@ -886,6 +1075,7 @@ class Agent:
     app: Any
     manuals: FixtureManuals
     zos: FixtureZos
+    splunk: FixtureSplunk
     model: ModelRecorder
     headers: dict[str, str]
     catalogue: tuple[str, ...]
@@ -906,11 +1096,12 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
 
     app_mod: Any = app_module   # its published clients are replaced by the fixtures below
 
-    entry_secret, token, gitlab_secret = (secrets.token_hex(32) for _ in range(3))
+    entry_secret, token, splunk_secret, gitlab_secret = (secrets.token_hex(32) for _ in range(4))
     env = qualification_env(pod_env, catalogue, entry_secret=entry_secret, bridge_token=token,
-                            gitlab_secret=gitlab_secret)
+                            splunk_secret=splunk_secret, gitlab_secret=gitlab_secret)
     saved = {name: getattr(app_mod, name)
-             for name in ("retrieve_search", "build_zowe_mcp", "build_gitlab_gateway", "serving_gate")}
+             for name in ("retrieve_search", "build_zowe_mcp", "build_gitlab_gateway", "serving_gate",
+                          "SplunkGateway")}
     with contextlib.ExitStack() as stack:
         stack.enter_context(_environ(env))
         try:
@@ -920,9 +1111,12 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="tool-qualification-")))
         stack.enter_context(warnings.catch_warnings())
         warnings.simplefilter("ignore")
-        manuals, zos, gitlab = FixtureManuals(), FixtureZos(root, token), FixtureGitLab(root, gitlab_secret)
+        manuals, zos = FixtureManuals(), FixtureZos(root, token)
+        splunk = FixtureSplunk(root, splunk_secret)
+        gitlab = FixtureGitLab(root, gitlab_secret)
         app_mod.retrieve_search = manuals.search
         app_mod.build_zowe_mcp = zos.bind
+        app_mod.SplunkGateway = splunk.bind
         app_mod.build_gitlab_gateway = gitlab.bind
         app_mod.serving_gate = ServableGate()
         try:
@@ -937,7 +1131,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
             app_mod.llm = model
             app_mod.qdrant = FixtureStore()
             tag = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
-            yield Agent(client, app_mod, manuals, zos, model,
+            yield Agent(client, app_mod, manuals, zos, splunk, model,
                         {"X-Zos-Pipe-Secret": entry_secret, "X-Zos-Audit-Tag": tag},
                         tuple(catalogue), gitlab)
         finally:
@@ -961,6 +1155,7 @@ def _frames(body: str) -> list[dict[str, Any]]:
 def ask(agent: Agent, row: Scenario) -> Turn:
     """One streamed tool-research turn of `row`, as the docs Pipe sends it."""
     agent.zos.load(row)
+    agent.splunk.load(row)
     agent.gitlab.load(row)
     agent.manuals.load(row)
     agent.model.reset()
@@ -976,7 +1171,9 @@ def ask(agent: Agent, row: Scenario) -> Turn:
     finally:
         settings.tool_research_max_steps = steps
     turn = Turn(status=response.status_code, queries=agent.manuals.model_queries(),
-                plans=list(agent.model.plans), retrs=agent.zos.retrs(), served=list(agent.gitlab.served))
+                plans=list(agent.model.plans), retrs=agent.zos.retrs(),
+                gateway_calls=agent.splunk.calls, spl=list(agent.splunk.spl),
+                shown=list(agent.model.shown), served=list(agent.gitlab.served))
     if response.status_code != 200:
         return turn
     texts: list[str] = []
@@ -1052,13 +1249,14 @@ def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
                 print(f"tool qualification: turn {done}/{repeats * len(rows)} {row.id} {verdict}",
                       file=progress, flush=True)
             tally.planning += len(turn.plans)
-            tally.source_calls += len(turn.reads)
+            tally.source_calls += len(turn.observations)
             tally.searches += turn.searches
             tally.answers += agent.model.answers
             stop = turn.summary.get("stop_reason")
             tally.stops[stop if stop in known else "other"] += 1
             tally.misses.update(name for name, held in checks.items() if not held)
-            into.valid += sum(valid_action(plan, agent.catalogue, agent.app.gitlab_schemas)
+            into.valid += sum(valid_action(plan, agent.catalogue, agent.app.splunk_offers,
+                                           agent.app.gitlab_schemas)
                               for plan in turn.plans)
             into.plans += len(turn.plans)
     return into

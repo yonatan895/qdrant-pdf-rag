@@ -185,8 +185,6 @@
     secretKeyRef:
       key: agent-secret
       name: {{ .Values.toolResearch.splunk.secretName }}
-- name: TOOL_RESEARCH_SPLUNK_PACED_CHECK
-  value: "true"
 {{- end }}
 {{- if include "mainframe-rag.toolResearchGitlab" . }}
 # read_file and read_job_log (ADR-0017 D4): the agent is the GitLab gateway's
@@ -199,6 +197,12 @@
       key: agent-secret
       name: {{ .Values.toolResearch.gitlab.secretName }}
 {{- end }}
+{{- end }}
+{{- if include "mainframe-rag.toolResearchPaced" . }}
+# ADR-0017 D6: the operator's record of the paced check. splunk_search needs it, and it
+# lifts the mode deadline's interim 300 s bound to the route timeout's (decided 2026-12-10).
+- name: TOOL_RESEARCH_SPLUNK_PACED_CHECK
+  value: "true"
 {{- end }}
 {{- if .Values.gateway.caConfigMapName }}
 - name: SSL_CERT_FILE

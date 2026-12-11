@@ -245,7 +245,9 @@ def test_one_parsing_rule_takes_the_plain_spelling_and_refuses_every_other_with_
     family = {"int": f"an integer from {low} to {high}", "bool": "true/false",
               "enum": "one of " + ", ".join(entry.choices), "str": entry.shape,
               "float": f"a number from {tunables.shown(low)} to {tunables.shown(high)}"}
-    assert entry.message() == f"{entry.name} must be {family[entry.kind]}"
+    # The one dependent range names the key that lifts it (ADR-0017 D6).
+    lifted = {"TOOL_RESEARCH_DEADLINE_S": " without TOOL_RESEARCH_SPLUNK_PACED_CHECK=true (1 to 3599 with it)"}
+    assert entry.message() == f"{entry.name} must be {family[entry.kind]}{lifted.get(entry.name, '')}"
     assert SUPPLIED not in entry.message()
 
 
@@ -381,6 +383,30 @@ def test_the_chart_refuses_what_the_mapper_would_never_write(entry, tmp_path):
         done = helm_template(out, "--set-json", item)
         assert done.returncode != 0 and "tunables" in done.stderr, item
     assert helm_template(out, "--set-json", f"tunables.{pod}.{entry.name}={good}").returncode == 0
+
+
+def test_a_lifted_range_holds_only_while_its_key_is_true():
+    """ADR-0017 D6 as decided 2026-12-10: the paced-check record lifts the mode deadline's range
+    to the second below the route timeout's ceiling, at validate, in the mapper and in
+    airgap:config check; without it the range and its message are the entry's own."""
+    entry = tunables.BY_NAME["TOOL_RESEARCH_DEADLINE_S"]
+    assert (entry.lifted_by, entry.lifted_maximum) == ("TOOL_RESEARCH_SPLUNK_PACED_CHECK", 3599)
+    paced = {"TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true", "ROUTE_TIMEOUT_S": "3600"}
+    assert tunables.effective({**paced, entry.name: "3599"})["tool_research_deadline_s"] == 3599
+    lifted = f"{entry.name} must be a number from 1 to 3599 with TOOL_RESEARCH_SPLUNK_PACED_CHECK=true"
+    unlifted = (f"{entry.name} must be a number from 1 to 299 without TOOL_RESEARCH_SPLUNK_PACED_CHECK=true "
+                "(1 to 3599 with it)")
+    assert entry.message() == unlifted
+    for values, message in [({entry.name: "300"}, unlifted),
+                            ({**paced, "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "TRUE", entry.name: "3600"}, lifted),
+                            ({**paced, entry.name: "3599.5"}, lifted)]:
+        with pytest.raises(ValueError) as caught:
+            tunables.effective(values)
+        assert str(caught.value) == message, values
+        errors, _ = config_tool.check_config({**BASE, **values})
+        assert message in errors, values
+    errors, _ = config_tool.check_config({**BASE, **paced, entry.name: "3599"})
+    assert not [error for error in errors if entry.name in error]
 
 
 def test_airgap_config_lists_and_bounds_every_tunable_from_the_registry(tmp_path):

@@ -46,6 +46,12 @@ def test_syntax_table_and_narrative():
     assert classify("The lookaside facility stores invented entries for tests.") == "narrative"
 
 
+def test_a_bar_row_is_a_table_line_only_with_a_bar_at_each_end():
+    assert classify("| Step | Owner |\n| 1 | שלב ראשון |\n| 2 | shift lead |") == "table"
+    # The stored form of a paragraph the Word tool escaped because it opens with a bar.
+    assert classify("| a note that opens with a bar \\| and ends in words") == "narrative"
+
+
 def test_bare_angle_bracket_parameter_alone_classifies_as_syntax():
     sample = "Issue the command with the <volume> operand to select the target."
     assert "::=" not in sample

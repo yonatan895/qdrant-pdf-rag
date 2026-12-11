@@ -24,6 +24,7 @@ from typing import Any, ClassVar, Final
 from mainframe_rag.agent.prompt_frames import (
     SPLUNK,
     neutralize_frames,
+    neutralized_cut,
     observation_begin,
     observation_end,
 )
@@ -226,8 +227,8 @@ class SplunkObservation:
     def final_outcome(self, omitted_chars: int = 0) -> str:
         return "truncated" if self.has_content and omitted_chars > 0 else self.outcome
 
-    def _framed(self, text: str, escape: Callable[[str], str]) -> str:
-        safe = neutralize_frames(escape(text))
+    def _framed(self, safe: str) -> str:
+        """The closed frame around `safe`: text its caller neutralised (`prompt_frames`)."""
         template = self.target.partition(" ")[0]
         return (
             f"{OBS_BEGIN_PREFIX} (tool={TOOL} template={template}) ---\n"
@@ -240,12 +241,13 @@ class SplunkObservation:
         """The delimited untrusted block and the characters cut to fit `budget_tokens`."""
         kept, omitted = self.body, 0
         budget = max(1, budget_tokens)
-        tokens = conservative_tokens(kept)
+        # Priced as the prompt carries it (neutralised), cut in the rows' own characters.
+        tokens = conservative_tokens(neutralize_frames(escape(kept)))
         while tokens > budget and kept:
             keep = min(len(kept) - 1, max(1, int(len(kept) * budget / tokens * 0.95)))
             newline = kept.rfind("\n", 0, keep)
             kept = kept[: newline if newline > 0 else keep]
-            tokens = conservative_tokens(kept)
+            tokens = conservative_tokens(neutralize_frames(escape(kept)))
         if len(kept) < len(self.body):
             omitted = len(self.body) - len(kept)
             kept = kept.rstrip("\n") + "\n" + PROMPT_CUT_MARKER
@@ -254,14 +256,17 @@ class SplunkObservation:
             f"records; search: {self.target}; window: {window_text(self.days)}; "
             f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
         )
-        return f"{header}\n{self._framed(kept, escape)}", omitted
+        return f"{header}\n{self._framed(neutralize_frames(escape(kept)))}", omitted
 
     def head_block(self, max_chars: int, escape: Callable[[str], str] = lambda text: text) -> str:
-        head = self.body[: max(0, max_chars)]
-        if len(head) < len(self.body):
-            newline = head.rfind("\n")
-            head = (head[:newline] if newline > 0 else head).rstrip("\n") + "\n" + PROMPT_CUT_MARKER
-        return self._framed(head, escape)
+        def cut(limit: int) -> str:
+            head = self.body[: max(0, limit)]
+            if len(head) < len(self.body):
+                newline = head.rfind("\n")
+                head = (head[:newline] if newline > 0 else head).rstrip("\n") + "\n" + PROMPT_CUT_MARKER
+            return escape(head)
+
+        return self._framed(neutralized_cut(cut, max_chars))
 
     def shown_rows(self, omitted_chars: int = 0) -> int:
         """The rows the model is shown: the block's rows less those the prompt cut."""

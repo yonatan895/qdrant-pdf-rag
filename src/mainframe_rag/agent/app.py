@@ -1018,7 +1018,10 @@ async def _attach_zos_observation(
     if getattr(request.state, "zos_history", False):
         core_input.answer_notice = ZOS_HISTORY_NOTICE
     if core_input.hits and (timeout_s is None or timeout_s > 0):
-        say = on_step if docs_question_target(question) is not None else None
+        # The target runs the trap screen over the whole message (seconds at the body limit with
+        # the Hebrew shapes on): once per read, in a worker thread like the read itself.
+        target = await asyncio.to_thread(docs_question_target, question, settings=settings)
+        say = on_step if target is not None else None
         if say is not None:
             say("read", "started")
         with use_span(owner.span, end_on_exit=False):
@@ -1031,7 +1034,6 @@ async def _attach_zos_observation(
             if timeout_s is None:
                 observation = await reading
             else:
-                target = docs_question_target(question)
                 try:
                     async with asyncio.timeout(timeout_s):
                         observation = await reading

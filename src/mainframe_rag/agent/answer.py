@@ -35,8 +35,12 @@ from mainframe_rag.agent.live_state import (
     ZOS_WINDOW_SHARE,
     ZosObservation,
 )
-from mainframe_rag.agent.prompt_frames import EXCERPT_CLOSE, EXCERPT_OPEN, neutralize_frames
-from mainframe_rag.agent.prompt_frames import escape_excerpt_tags as _escape_excerpt
+from mainframe_rag.agent.prompt_frames import (
+    EXCERPT_CLOSE,
+    EXCERPT_OPEN,
+    neutralize_before,
+    neutralize_frames,
+)
 from mainframe_rag.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION, SplunkObservation
 from mainframe_rag.agent.tokenizer import PromptWindowExceededError, estimate_tokens
 from mainframe_rag.agent.user_message import (
@@ -66,6 +70,15 @@ from mainframe_rag.ports import (
 )
 from mainframe_rag.regexes import find_message_ids, find_system_codes
 from mainframe_rag.retrieve.filters import parse_query
+from mainframe_rag.retrieve.hebrew import (
+    COMPARE_WORDS,
+    DIFFERENCE_WORDS,
+    FACING_WORDS,
+    VERSUS_WORDS,
+    attached_re,
+    has_hebrew,
+    marker_prefixes,
+)
 from mainframe_rag.retrieve.query import SearchHit
 
 # A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
@@ -410,14 +423,57 @@ def verification_state_for(
     return "accepted"
 
 
-def classify_query_complexity(query: str) -> str:
+# Hebrew counterparts of the words below (QUERY_HEBREW_MARKERS_ENABLED; docs/agent.md#query-complexity):
+# whole words read with the site's attached prefixes (retrieve/hebrew.py), never substrings, and
+# read only for a question holding a Hebrew letter while the key is on.
+_HE_COMPLEX_ROOTS = (
+    r"אבח(?:ון|ן|נה|נות)", r"שחזו?ר\w*", r"מ?התאושש\w*", r"אבנד\w*",  # diagnos, recover, abend
+    *COMPARE_WORDS,  # compar (one definition with the split: retrieve/hebrew.py)
+    r"כי?וונו?ן", "לכוונן", r"אופטימיז\w*", "ייעול", "לייעל", "מיטוב", "למטב",  # tuning, optimi
+    r"טרייד[-־\s]?אוף", r"יתרונות\s+וחסרונות",  # tradeoff
+)
+_HE_PROCEDURE = (  # how to configure / set up / create, step by step, steps to, the procedure
+    r"(?:איך|כיצד)\s+(?:להגדיר|מגדירים|להקים|מקימים|ליצור|יוצרים|להתקין|מתקינים)",
+    r"(?:שלב|צעד)\s+אחר\s+(?:שלב|צעד)", r"(?:שלבים|צעדים)\s+ל\S+", r"(?:נוהל|תהליך)\s+(?:ה)?הגדרה",
+)
+_HE_VERSUS = VERSUS_WORDS + DIFFERENCE_WORDS  # versus, difference between
+_HE_HOW = ("איך", "כיצד", "נוהל", "תהליך", "פרוצדורה")
+_HE_CONFIG_NOUNS = (
+    r"כלל(?:ים)?", r"חוק(?:ים)?", r"מרווח(?:ים)?", "אינטרוול", r"פרמטר(?:ים)?", "מדיניות", "סף",
+    "ספים", r"ג['׳]?ורנל",
+)
+# "X מול Y" is a comparison only between two entity-shaped (Latin) words, as in the split.
+_HE_FACING_RE = re.compile(r"[A-Za-z0-9]\S*\s+(?:" + "|".join(FACING_WORDS) + r")\s+[A-Za-z0-9]")
+_HOW_NOUNS = ("rule", "interval", "parameter", "parmlib", "jcl", "policy", "threshold", "journal")
+
+
+def _hebrew_complex_root(query: str, prefixes: tuple[str, ...]) -> bool:
+    return attached_re(_HE_COMPLEX_ROOTS, prefixes).search(query) is not None
+
+
+def _hebrew_complex_shape(query: str, q_lower: str, prefixes: tuple[str, ...]) -> bool:
+    if attached_re(_HE_PROCEDURE, prefixes).search(query) or attached_re(_HE_VERSUS, prefixes).search(query):
+        return True
+    if _HE_FACING_RE.search(query):
+        return True
+    return attached_re(_HE_HOW, prefixes).search(query) is not None and (
+        attached_re(_HE_CONFIG_NOUNS, prefixes).search(query) is not None
+        or any(w in q_lower for w in _HOW_NOUNS)
+    )
+
+
+def classify_query_complexity(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> str:
     """Classifies query as 'simple' (factoid, message id, or single parameter lookup)
-    or 'complex' (diagnostic, procedural, comparative, tuning, or multi-step inquiry)."""
+    or 'complex' (diagnostic, procedural, comparative, tuning, or multi-step inquiry).
+    `hebrew_prefixes` (empty unless QUERY_HEBREW_MARKERS_ENABLED) also reads the Hebrew words."""
     q_lower = query.lower().strip()
+    hebrew = bool(hebrew_prefixes) and has_hebrew(query)
 
     # A message-ID query stays simple unless a complex root is present.
     msg_ids = find_message_ids(query)
-    has_complex_root = any(r in q_lower for r in COMPLEX_ROOTS)
+    has_complex_root = any(r in q_lower for r in COMPLEX_ROOTS) or (
+        hebrew and _hebrew_complex_root(query, hebrew_prefixes)
+    )
     if msg_ids and not has_complex_root:
         return "simple"
 
@@ -431,8 +487,11 @@ def classify_query_complexity(query: str) -> str:
         return "complex"
 
     if any(k in q_lower for k in ("how to", "how do", "how can", "explain how", "procedure")) and any(
-        w in q_lower for w in ("rule", "interval", "parameter", "parmlib", "jcl", "policy", "threshold", "journal")
+        w in q_lower for w in _HOW_NOUNS
     ):
+        return "complex"
+
+    if hebrew and _hebrew_complex_shape(query, q_lower, hebrew_prefixes):
         return "complex"
 
     return "simple"
@@ -704,6 +763,15 @@ SYSTEM_PROMPT_COMPLEX_EXTENSION = (
     "   - You MUST end your reply with the 'Citations:' section explicitly listing each excerpt citation used.\n"
 )
 
+# The decline line in English for a Hebrew question (QUERY_HEBREW_MARKERS_ENABLED; the
+# maintainer's approved sentence, docs/agent.md decline): decline recognition reads the English
+# line only. Appended after the complexity, coding or SPL extension (before the image and
+# live-read ones) only while the key is on and the question holds a Hebrew letter, so every
+# other prompt keeps its bytes.
+SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION = (
+    "\nWrite the decline line in English, exactly as given, even when the question is in Hebrew.\n"
+)
+
 # Appended after the complex extension on coding turns only, so other prompts keep their bytes
 # and the shared prefix stays cacheable. States its precedence over rules 1, 2, 4, 5 and avoids
 # REFUSAL_MARKERS phrasing so an echoed VERIFY note never reads as a refusal.
@@ -835,15 +903,24 @@ def _excerpt_header(index: int, hit: SearchHit) -> str:
 
 
 def _priced_header(index: int, hit: SearchHit) -> str:
-    """Header plus frame delimiters, for pricing: `f"{priced}\\n{body}"` has the framed
-    block's exact length."""
-    return f"{EXCERPT_OPEN}\n{_excerpt_header(index, hit)}\n{EXCERPT_CLOSE}"
+    """Header (neutralised, as the prompt carries it) plus frame delimiters, for pricing:
+    `f"{priced}\\n{body}"` has the framed block's exact length."""
+    return f"{EXCERPT_OPEN}\n{neutralize_frames(_excerpt_header(index, hit))}\n{EXCERPT_CLOSE}"
+
+
+def _shipped_excerpt(index: int, hit: SearchHit, body: str) -> str:
+    """The framed excerpt as the prompt carries it (`order_prompt_blocks`): header and body
+    joined, then neutralised (`prompt_frames`). Every price, cut and packing decision is made
+    on it, so a rewrite never grows an excerpt past its cut; for text holding no delimiter it is
+    `f"{_priced_header(index, hit)}\\n{body}"`."""
+    joined = neutralize_frames(f"{_excerpt_header(index, hit)}\n{body}")
+    return f"{EXCERPT_OPEN}\n{joined}\n{EXCERPT_CLOSE}"
 
 
 def priced_excerpt_tokens(hit: SearchHit) -> int:
     """The packer's estimate (`_plan_packed_excerpts`) of one whole excerpt: its framed
     header and its whole stripped text, at a one-digit label."""
-    return estimate_tokens(f"{_priced_header(1, hit)}\n{hit.text.strip()}")
+    return estimate_tokens(_shipped_excerpt(1, hit, hit.text.strip()))
 
 
 def _compose_body(source: str, start: int, end: int) -> str:
@@ -886,7 +963,7 @@ class PackedExcerpt:
             truncated=self.truncated,
             included_chars=end,
             source_chars=len(source),
-            est_tokens=estimate_tokens(f"{_priced_header(self.index, self.hit)}\n{self.body}"),
+            est_tokens=estimate_tokens(_shipped_excerpt(self.index, self.hit, self.body)),
             units_total=len(spans),
             units_retained=sum(1 for sp in spans if start <= sp.start and sp.end <= end),
             start_char=start,
@@ -1177,6 +1254,34 @@ def _select_range(
     return prefix
 
 
+def _fitted_range(
+    source: str,
+    spans: tuple[UnitSpan, ...],
+    max_chars: int,
+    requested: re.Pattern[str] | None,
+    index: int,
+    hit: SearchHit,
+) -> tuple[int, int, int] | None:
+    """`_select_range`, narrowed until the body as the prompt carries it (neutralised) is
+    no longer than `max_chars` or the first selection, whichever is longer: neutralising never
+    grows an excerpt past the cut. The first selection itself when its body holds no delimiter
+    (and when a body that does still fits once neutralised)."""
+    selected = _select_range(source, spans, max_chars, requested)
+    if selected is None:
+        return None
+    target = max(max_chars, len(_compose_body(source, selected[0], selected[1])))
+    while selected is not None:
+        start, end = selected[0], selected[1]
+        shipped = len(neutralize_frames(_compose_body(source, start, end)))
+        if shipped <= target:
+            return selected
+        keep = min(end - start - 1, (end - start) * target // shipped)
+        if keep <= 0:
+            return None
+        selected = _select_range(source, spans, keep, requested)
+    return None
+
+
 def _packed_excerpt(
     index: int, hit: SearchHit, source: str, start: int, end: int, required_end: int
 ) -> PackedExcerpt:
@@ -1240,13 +1345,13 @@ def _plan_packed_excerpts(
             cap = max_chunk_chars
         start, end, required_end = 0, len(text), 0
         if cap is not None:
-            selected = _select_range(text, spans, cap, requested)
+            selected = _fitted_range(text, spans, cap, requested, i, hit)
             if selected is None:
                 continue
             start, end, required_end = selected
         excerpt = _packed_excerpt(i, hit, text, start, end, required_end)
         header = _priced_header(i, hit)
-        combined = f"{header}\n{excerpt.body}"
+        combined = _shipped_excerpt(i, hit, excerpt.body)
         chunk_tokens = estimate_tokens(combined)
         chunk_window = _dense_window_tokens(combined) if window_tokens is not None else chunk_tokens
         if total_tokens + chunk_tokens > budget_tokens and packed:
@@ -1254,11 +1359,13 @@ def _plan_packed_excerpts(
             # Leave room for the header, or the packed sum exceeds the budget by its size.
             body_rem_tokens = rem_tokens - estimate_tokens(header)
             if body_rem_tokens > 60:
-                reselected = _select_range(
+                reselected = _fitted_range(
                     text,
                     spans,
                     min(int(body_rem_tokens * _APPROX_CHARS_PER_TOKEN), end - start),
                     requested,
+                    i,
+                    hit,
                 )
                 if reselected is not None:
                     packed.append(_packed_excerpt(i, hit, text, *reselected))
@@ -1266,9 +1373,9 @@ def _plan_packed_excerpts(
         if window_tokens is not None and total_window + chunk_window > window_tokens and packed:
             rem_window = window_tokens - total_window - _dense_window_tokens(header)
             if rem_window > 60:
-                body_window = max(1, _dense_window_tokens(excerpt.body))
+                body_window = max(1, _dense_window_tokens(neutralize_frames(excerpt.body)))
                 keep_chars = min(int((end - start) * rem_window / body_window), end - start)
-                reselected = _select_range(text, spans, keep_chars, requested)
+                reselected = _fitted_range(text, spans, keep_chars, requested, i, hit)
                 if reselected is not None:
                     packed.append(_packed_excerpt(i, hit, text, *reselected))
             break
@@ -1280,8 +1387,7 @@ def _plan_packed_excerpts(
 
 def _excerpt_weight(excerpt: PackedExcerpt) -> int:
     """Conservative-token weight of one packed excerpt (header + body)."""
-    header = _priced_header(excerpt.index, excerpt.hit)
-    return max(1, conservative_tokens(f"{header}\n{excerpt.body}"))
+    return max(1, conservative_tokens(_shipped_excerpt(excerpt.index, excerpt.hit, excerpt.body)))
 
 
 def _trim_packed_by_weight(packed: list[PackedExcerpt], target_weight: float) -> None:
@@ -1310,7 +1416,7 @@ def _trim_packed_by_weight(packed: list[PackedExcerpt], target_weight: float) ->
             packed.pop()
             return
         body_len = end - start
-        body_w = max(1, conservative_tokens(last.body))
+        body_w = max(1, conservative_tokens(neutralize_frames(last.body)))
         cut = int(body_len * remaining / body_w) + _TRIM_OVERCUT_CHARS
         spans = _hit_spans(last.hit, source)
         new_end = _snap_window(source, spans, start, max(0, body_len - cut))
@@ -1593,10 +1699,11 @@ def _build_prompt(
         # SPL and coding turns are always complex: a caller cannot pair them with simple.
         complexity = "complex"
     elif complexity is None:
-        complexity = classify_query_complexity(search_text)
+        complexity = classify_query_complexity(search_text, marker_prefixes(settings))
 
     parts: list[str] = []
     context_entries: list[str] = []
+    splunk_entry: str | None = None
     context_bits = []
     if product:
         context_bits.append(f"product: {product}")
@@ -1605,11 +1712,14 @@ def _build_prompt(
     if context_bits:
         context_entries.append(f"{SYSPLEX_LABEL} " + ", ".join(context_bits))
     if splunk_context:
-        splunk_text = splunk_context.strip()
+        # Third-party text (the caller's telemetry), neutralised before the cap; only the join
+        # pass after the observation blocks below can lengthen it, by at most one marker.
+        splunk_text = neutralize_frames(splunk_context.strip())
         # Cap caller telemetry like chunk text so one huge Splunk dump cannot starve excerpts.
         if len(splunk_text) > splunk_context_max_chars:
             splunk_text = splunk_text[:splunk_context_max_chars].rstrip() + _TRUNCATED_SUFFIX
-        context_entries.append(f"{SPLUNK_HEADER}\n" + splunk_text)
+        splunk_entry = f"{SPLUNK_HEADER}\n" + splunk_text
+        context_entries.append(splunk_entry)
     if spl:
         system_content = SYSTEM_PROMPT + SYSTEM_PROMPT_COMPLEX_EXTENSION + SYSTEM_PROMPT_SPL_EXTENSION
     elif coding:
@@ -1618,11 +1728,14 @@ def _build_prompt(
         system_content = SYSTEM_PROMPT + SYSTEM_PROMPT_COMPLEX_EXTENSION
     else:
         system_content = SYSTEM_PROMPT
+    if settings is not None and settings.query_hebrew_markers_enabled and has_hebrew(query):
+        system_content += SYSTEM_PROMPT_HEBREW_DECLINE_EXTENSION
     # Image turn: the image extension closes the system prompt, the transcription joins the
     # question as an escaped user-supplied block, and each image rides the final user message
     # priced at LLM_IMAGE_TOKEN_RESERVE, since every count is text-only.
     image_urls = tuple(image.url for image in images.images) if images is not None else ()
-    transcript = _escape_excerpt(images.transcript_block()) if images is not None else ""
+    # Third-party text: what an image shows is not what the user typed.
+    transcript = neutralize_frames(images.transcript_block()) if images is not None else ""
     if images is not None:
         system_content += SYSTEM_PROMPT_IMAGE_EXTENSION
     image_tokens = (
@@ -1671,6 +1784,11 @@ def _build_prompt(
             context_entries.append(zos_block)
             zos_omitted_each.append(omitted)
         zos_omitted = zos_omitted_each[0]
+        if splunk_entry is not None:
+            # Once more joined to the observation block after it, whose header is code-written:
+            # the context's end must not complete a delimiter with that header's words.
+            at = context_entries.index(splunk_entry)
+            context_entries[at] = neutralize_before(splunk_entry, "\n\n" + context_entries[at + 1])
     message_text = query
     # Estimator under-pricing of the fitted message (0 within `query_max_chars`).
     message_drift = 0
@@ -1893,19 +2011,20 @@ def _build_prompt(
                 if hit.chunk_type in ("syntax", "message", "table")
                 else min(max_chunk_chars, narrative_cap)
             )
-            selected = _select_range(text, spans, chunk_cap, requested)
+            selected = _fitted_range(text, spans, chunk_cap, requested, i, hit)
             if selected is None:
                 continue
             start, end, required_end = selected
             excerpt = _packed_excerpt(i, hit, text, start, end, required_end)
             header = _priced_header(i, hit)
-            chunk_len = len(header) + len(excerpt.body) + (2 if is_chat else 1)
+            # The framed block less its newline before the body, plus the separator.
+            chunk_len = len(_shipped_excerpt(i, hit, excerpt.body)) - 1 + (2 if is_chat else 1)
             if total_chars + chunk_len > max_context_chars and (is_chat or packed):
                 # Leave room for the header (label + source metadata) and the separator.
                 remaining = max_context_chars - total_chars - len(header) - (2 if is_chat else 1)
                 if remaining > 200:
-                    reselected = _select_range(
-                        text, spans, min(remaining, end - start), requested
+                    reselected = _fitted_range(
+                        text, spans, min(remaining, end - start), requested, i, hit
                     )
                     if reselected is not None:
                         packed.append(_packed_excerpt(i, hit, text, *reselected))

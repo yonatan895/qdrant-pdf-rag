@@ -8,16 +8,25 @@ import contextlib
 import os
 import re
 from pathlib import Path
-from typing import Literal, get_args, get_origin
+from typing import Annotated, Literal, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx2
 from opentelemetry import propagate
-from pydantic import Field, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    Field,
+    TypeAdapter,
+    ValidationInfo,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from mainframe_rag.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
+from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES as HEBREW_DEFAULT_PREFIXES
 from mainframe_rag.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PATTERN
+from mainframe_rag.retrieve.screen import HEBREW_TRAPS_DEFAULT
 
 # Fixed hash-embedder dimension so CI never depends on the site's DENSE_DIM.
 HASH_EMBED_DIM = 256
@@ -57,6 +66,14 @@ TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
 # strictly below the route timeout (chart route.timeoutSeconds; test-pinned).
 TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
+# With the paced check recorded the interim rule is lifted (decided 2026-12-10) and the bound
+# is the route timeout's; the agent never sees the route, so it holds the route's own ceiling
+# (chart route.timeoutSeconds, ROUTE_TIMEOUT_S: at most 3600). Validate, deploy and the chart
+# hold the deadline below the route itself.
+TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S: float = 3600.0
+_TOOL_RESEARCH_DEADLINE_LIFTED: TypeAdapter[float] = TypeAdapter(
+    Annotated[float, Field(ge=0.0, lt=TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S, allow_inf_nan=False)]
+)
 CHAT_IMAGE_TYPES: tuple[str, ...] = ("png", "jpeg", "webp", "gif")
 # Symbolic depth resolved per deployment, so a client never hard-codes an effort.
 ReasoningDepth = Literal["quick", "standard", "thorough"]
@@ -213,6 +230,9 @@ class Settings(BaseSettings):
     # gateway's 95 s cut while 16 took ~5 s. An oversize input goes alone, never truncated.
     embed_request_max_chars: int = Field(default=48_000, ge=1_000, le=1_000_000)
     embed_request_max_inputs: int = Field(default=16, ge=1, le=256)
+    # Dense embed requests one call keeps in flight; 1 sends them one at a time. An ingest
+    # worker's endpoint load is this many requests (docs/ingest.md "Request bound").
+    embed_request_streams: int = Field(default=1, ge=1, le=16)
     # Operator-attested immutable model revision (the gateway shows only aliases); empty is
     # unattested and refused by vllm-mode ingest and serving. Never logged.
     embed_model_revision: str = ""
@@ -260,10 +280,17 @@ class Settings(BaseSettings):
     # section 7b): off by default; the list is the measured one, the ceiling bounds added terms.
     query_hebrew_prefix_variants_enabled: bool = False
     query_hebrew_prefixes: str = Field(
-        default="ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
+        default=",".join(HEBREW_DEFAULT_PREFIXES),
         pattern=HEBREW_PREFIX_LIST_PATTERN,
     )
     query_hebrew_variant_max_terms: int = Field(default=1024, ge=1, le=4096)
+    # Hebrew comparison and complexity words (retrieve/split.py, agent/answer.py; docs/retrieval.md
+    # section 3b, docs/agent.md#query-complexity), read with the prefix list above, and the
+    # English-decline line for a Hebrew question (agent/answer.py): off by default.
+    query_hebrew_markers_enabled: bool = False
+    # Hebrew trap shapes in the injection screen (retrieve/screen.py, docs/retrieval.md section 5):
+    # read from the settings each caller of the screen holds (every caller passes its request's).
+    query_hebrew_trap_screen_enabled: bool = HEBREW_TRAPS_DEFAULT
     # Dotted data set names as a phrase on stored text (retrieve/name_phrase.py, docs/retrieval.md
     # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).
     retrieve_name_phrase_enabled: bool = False
@@ -389,8 +416,9 @@ class Settings(BaseSettings):
     # ADR-0017 D6: "no Splunk tool is offered before that check" (the paced slow-model check: a
     # paced stream with keepalives outlives the site router's idle limit, recorded with the
     # qualification receipt, D8). The record names no machine-readable receipt, so the operator
-    # acknowledges the check here; splunk_search also needs an operation deadline above the
-    # route timeout (D6's interim rule), which no deadline below it can meet.
+    # acknowledges the check here. The record lifts D6's interim bound on tool_research_deadline_s
+    # (below 3600 s here; validate, deploy and the chart hold it below the route timeout), and
+    # splunk_search also needs an operation deadline above 300 s (decided 2026-12-10).
     tool_research_splunk_paced_check: bool = False
     # The GitLab tools read_file and read_job_log (ADR-0017 D3, D4): the agent is a second caller
     # of the GitLab gateway, at this URL with its own secret (32+ of A-Za-z0-9_-, never Open
@@ -401,6 +429,7 @@ class Settings(BaseSettings):
     tool_research_gitlab_timeout_s: float = Field(default=30.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
+    # With the paced check recorded the lifted bound holds instead (_tool_research_deadline_ceiling).
     tool_research_deadline_s: float = Field(
         default=0.0, ge=0.0, lt=TOOL_RESEARCH_DEADLINE_CEILING_S, allow_inf_nan=False
     )
@@ -610,6 +639,18 @@ class Settings(BaseSettings):
             )
         return self
 
+    @field_validator("tool_research_deadline_s", mode="wrap")
+    @classmethod
+    def _tool_research_deadline_ceiling(
+        cls, value: object, handler: ValidatorFunctionWrapHandler, info: ValidationInfo
+    ) -> float:
+        """ADR-0017 D6: the field's own bound (below 300 s, the interim rule) until the paced
+        check is recorded (the field above this one); with it, below the route's own ceiling."""
+        if info.data.get("tool_research_splunk_paced_check") is True:
+            return _TOOL_RESEARCH_DEADLINE_LIFTED.validate_python(value)
+        held: float = handler(value)
+        return held
+
     def tool_research_tool_names(self) -> tuple[str, ...]:
         """The operator's tool list for the mode, in order, without duplicates."""
         names = [name.strip() for name in self.tool_research_tools.split(",") if name.strip()]
@@ -658,8 +699,9 @@ class Settings(BaseSettings):
         ):
             raise ValueError(
                 "the splunk_search tool requires TOOL_RESEARCH_SPLUNK_PACED_CHECK=true and an operation "
-                "deadline above the 300 s route timeout (ADR-0017 D6, D10 step 5): no Splunk tool is "
-                "offered before the paced check and an approved operation deadline"
+                "deadline above 300 s (TOOL_RESEARCH_DEADLINE_S, else REQUEST_DEADLINE_S), below the route "
+                "timeout (ADR-0017 D6, D10 step 5): no Splunk tool is offered before the paced check and an "
+                "approved operation deadline"
             )
         if self.request_deadline_s <= 0:
             raise ValueError("TOOL_RESEARCH_ENABLED requires REQUEST_DEADLINE_S > 0")

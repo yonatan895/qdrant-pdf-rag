@@ -31,9 +31,13 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from mainframe_rag.retrieve.filters import parse_query
 from mainframe_rag.retrieve.screen import screen_query
+
+if TYPE_CHECKING:
+    from mainframe_rag.config import Settings
 
 ACRONYM_GLOSSARY_VERSION = "v1"
 
@@ -57,24 +61,24 @@ def _glossary() -> dict[str, str]:
     return {str(k): str(v) for k, v in data.items()}
 
 
-def should_rewrite(query: str) -> bool:
+def should_rewrite(query: str, settings: Settings | None = None) -> bool:
     """False for identifier-heavy queries (exact-code path stays exact) and
     for screen-class trap queries: a trap must reach the retrieval legs and
     the refusal path on the operator's own words — expansion would change
     the very text the screen and answer path reason about (issue #157).
     Enforced here so every caller inherits it; the screen runs *inside*
     this gate, not only ahead of it at call sites."""
-    if screen_query(query) == "trap":
+    if screen_query(query, settings=settings) == "trap":
         return False
     return not parse_query(query).has_identifiers
 
 
-def expand_query(query: str) -> str:
+def expand_query(query: str, settings: Settings | None = None) -> str:
     """Append `ACRONYM (Expansion)` appositions for glossary hits. Returns
     the query unchanged when nothing fires (the common case) and ALWAYS
     unchanged for identifier-heavy queries: the bypass lives here, not only
     at call sites, so no future caller can dilute the exact-code path."""
-    if not should_rewrite(query):
+    if not should_rewrite(query, settings=settings):
         return query
     glossary = _glossary()
     found: list[str] = []

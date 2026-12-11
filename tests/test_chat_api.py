@@ -1682,7 +1682,8 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
         (0, _PIPE_TAG), (1, _PIPE_TAG)]
     (final,) = [e["data"]["description"] for e in events
                 if e["type"] == "status" and e["data"]["done"]]
-    assert final.endswith("Includes a z/OS observation — live text, not a manual citation")
+    # Both reads brought text: the status counts them (ADR-0017 D7).
+    assert final.endswith("Includes 2 z/OS observations — live text, not manual citations")
     # ADR-0017 D6, producer to consumer: every progress frame of the agent's stream is one
     # status of the Pipe, in order and with no gap in the step numbers: the first retrieval,
     # step 0's read, each planning call and the read it asked for, each as it starts and as
@@ -2508,9 +2509,11 @@ def test_tool_research_stream_states_its_steps_whatever_the_progress_switch(tool
 
 
 def test_tool_research_status_never_reads_source_matched_alone_with_observation_text(tools):
-    """ADR-0017 D7, G7: the docs Pipe keys its live-observation status part on the single
-    observation field, which a tool turn keeps naming a read whose text reached the prompt."""
+    """ADR-0017 D7, G7: the docs Pipe's live-observation status part counts the agent's
+    `observations` entries whose text reached the prompt; a refused read adds nothing."""
     from tests.helpers_openwebui import docs_pipe
+
+    note = "Includes a z/OS observation — live text, not a manual citation"
 
     tools.plan(_tool_ask(_MEMBER), '{"done": true}')
     _, final = _ask(tools, "Explain SYS1.SECRET.DATA(KEYS) to me", True, tool_research=True)
@@ -2518,11 +2521,11 @@ def test_tool_research_status_never_reads_source_matched_alone_with_observation_
     assert final["zos_observation"]["target"] == _MEMBER
     assert final["verification_state"] == "accepted" and final["citations"] == [_MANUAL_CITE]
     status = docs_pipe._status_text(final)
-    assert status.startswith("Source-matched") and docs_pipe.ZOS_OBSERVATION_NOTE in status
+    assert status.startswith("Source-matched") and status.endswith(f" · {note}")
     # No text in the prompt: nothing is added, as on a single-read turn today.
     tools.plan('{"done": true}')
     _, final = _ask(tools, "Explain SYS1.SECRET.DATA(KEYS) to me", True, tool_research=True)
-    assert docs_pipe.ZOS_OBSERVATION_NOTE not in docs_pipe._status_text(final)
+    assert "observation" not in docs_pipe._status_text(final)
 
 
 def test_tool_research_follow_up_in_a_marked_chat_stays_unrecorded(tools):
@@ -2575,6 +2578,7 @@ def test_tool_research_searches_splunk_through_its_gateway_as_an_untrusted_obser
 
     from mainframe_rag.agent.live_state import SYSTEM_PROMPT_ZOS_EXTENSION
     from mainframe_rag.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION
+    from tests.helpers_openwebui import docs_pipe
 
     splunking.plan(json.dumps({"tool": "splunk_search", "args": {
         "template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}}), '{"done": true}')
@@ -2594,6 +2598,9 @@ def test_tool_research_searches_splunk_through_its_gateway_as_an_untrusted_obser
         f"the last 3 days, acquired_at {acquired}, outcome: complete (rows: 2).\n\nFollow the")
     assert "zos_observation" not in final and final["feedback_suppressed"] is True
     assert splunking.feedback.records == []
+    # The docs Pipe's final status states the search (ADR-0017 G7).
+    assert docs_pipe._status_text(final).endswith(
+        " · Includes a Splunk observation — live text, not a manual citation")
     system, user = _final_prompt(splunking, True)[0].content, _final_prompt(splunking, True)[-1].content
     assert system.endswith(SYSTEM_PROMPT_SPLUNK_EXTENSION) and SYSTEM_PROMPT_ZOS_EXTENSION not in system
     framed = user.index("--- BEGIN UNTRUSTED SPLUNK OBSERVATION (tool=splunk_search template=job-steps) ---\n{")

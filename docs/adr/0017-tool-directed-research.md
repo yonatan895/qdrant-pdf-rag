@@ -50,16 +50,15 @@
   `splunk_search` unless `TOOL_RESEARCH_SPLUNK_PACED_CHECK` is true (D8 names
   a receipt recorded with the qualification run but no form code can read, so
   the operator's key records it) and the operation deadline exceeds 300 s.
-  Under D6's interim rule validate and deploy keep a tool-research turn's
-  operation deadline below 300 s whatever `ROUTE_TIMEOUT_S` is
-  (`TOOL_RESEARCH_DEADLINE_S` ends at 299 s, and while it is unset a
-  `REQUEST_DEADLINE_S` of 300 s or more is refused with the mode on), so
-  the tool cannot be listed through the operator path until that rule is
-  lifted, an approved change of its own. The chart and the agent accept a request deadline of 301 to
-  3600 s, so a helm-direct or environment-only install can list the tool
-  today, with both conditions still enforced; the only setting that gets past
-  300 s there is the global request deadline, which raises it for every
-  request, not only tool-research turns. No decision of this record changes.
+  Under D6's interim rule a tool-research turn's operation deadline stays
+  below 300 s whatever `ROUTE_TIMEOUT_S` is until the paced check is
+  recorded; the recorded check lifts it (D6, decided 2026-12-10), and the
+  operation deadline is then held below `ROUTE_TIMEOUT_S` by validate,
+  deploy and the chart and below 3600 s by the agent, with
+  `TOOL_RESEARCH_DEADLINE_S` taking 1 to 3599. A site lists the tool
+  through the operator path with the record, a route of 302 s or more and
+  the mode's own deadline between 300 s and the route
+  ([agent](../agent.md#tool-research-paced-lift)). No decision of this record changes.
   It **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
   "context in, not crawl", for one caller), [ADR-0003](0003-zowe-mcp-read.md)
   (decisions 1 and 7 and two rejected alternatives),
@@ -514,6 +513,9 @@
      and cutting the wait does not stop the Splunk job, so
      **no Splunk tool is offered before that check**, and only a short loop
      fits. The site HAProxy's behaviour is a site-qualification item (D8).
+     **Decided 2026-12-10 (maintainer):** the operator's record of the paced
+     check (`TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`) lifts the interim bound,
+     and the operation deadline's bound is then the route timeout's.
    - *Progress.* Each stated step (the first retrieval, step 0's read, a
      planning call, the read or search it asked for, the answer call; each
      has its own number, so a planning call and the call it asked for, one
@@ -582,6 +584,15 @@
      live observations, in every state. An answer that rests on observations
      with no eligible manual citation stays `unverified_draft` and shows a
      fixed part saying it uses live observations only (point 6, decided 2026-12-03).
+     *As built (2026-12-10):* the docs Pipe's final status counts every
+     entry of the response's `observations` whose outcome is `complete` or
+     `truncated`, per source label, and adds one part, for example
+     `Includes a z/OS observation and a Splunk observation — live text, not
+     manual citations`; a single `zos_observation` with such an outcome
+     counts as one z/OS read when the list holds none, and a source the Pipe
+     has no label for counts under `live`. One z/OS read keeps its earlier
+     text; the other strings are proposed text, pending the maintainer. The
+     fixed part for an answer that rests on observations only is not built.
    *Alternatives considered:* a fifth state for observation-grounded
    answers (the state is a wire, Pipe and metric contract owned by
    [agent.md](../agent.md#answer-contract), so a new value is its own

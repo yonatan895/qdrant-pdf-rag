@@ -166,7 +166,7 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   bookmark used to store a 5,000-char `heading_path`). Both bounds plus the
   maximal context prefix fit the embed window (`tests/test_embed_budget.py`):
   a body is not capped at `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS` (an
-  oversize code statement or table row is emitted whole), so the check uses
+  oversize code statement is emitted whole), so the check uses
   the longest measured real body, 4,594 chars (measured census; the worst
   real embed input measured 4,678 chars), plus 15%: 200 + 512 + 500 + 5,283
   plus header is about 6,520 chars, under the 6,809-char budget.
@@ -290,7 +290,11 @@ table row the tool writes as `| REXX | say a \|\| b |` is stored as
   before any other character is text (`\server\share`, `\*`, `\-`).
 - **Table row:** a line whose first mark is an unescaped `|`. Every `\|` in
   it is `|`, so a cell's stored text is the author's cell text; the stored row
-  then does not mark where cells meet when a cell holds a bar.
+  then does not mark where cells meet when a cell holds a bar. The chunker
+  reads a stored line that opens this way and ends with `|` as a table row
+  (`classify.is_bar_row`; section 4, table regions), so the closing bar keeps
+  an escaped `\| text \| more` paragraph prose; an author's `| a | b |`
+  paragraph reads as a row.
 - **Heading end:** in a heading of level 1 to 3 whose words end in a blank,
   then backslashes and a run of `#`, one backslash is removed and the run is
   part of the words instead of the closing marks. The tool does not escape
@@ -579,8 +583,9 @@ collections need a re-ingest.**
   data: repeated data starts beneath each heading's horizontal span establish
   distinct ordered column alignment; headings that infer the same data column
   keep stream order. Only blocks aligned to those columns become row lines,
-  cells ordered by x and joined by a single space; a wrapped continuation
-  follows its row. Captions and adjacent prose retain their original block
+  cells ordered by x and joined by two blanks, the rows a paragraph of their
+  own (a blank line before and after), so the chunker reads them as a column
+  table (section 4, table regions); a wrapped continuation follows its row. Captions and adjacent prose retain their original block
   positions. Short independent procedures alone do not establish a table.
   Ambiguous regions and pages whose blocks do not exactly reproduce plain text
   stay in stream order, including whitespace-only blocks.
@@ -743,9 +748,36 @@ for citations and filters.
 - Table regions (`detect_table_region`): column blocks per the
   shared `classify.is_table_block` rule (one rule, one helper) that are NOT
   code (JCL continuations carry wide indents that read as columns, so code
-  wins). Rows are atomic like code statements: overflow splits at row
-  boundaries (one line is one row), the overlap backs off to whole rows,
-  and an oversize single row emits whole.
+  wins), and paragraphs of two or more bar rows (`classify.is_bar_block`),
+  which win over code (a cell may hold `/*` or `;`). A bar row alone in its
+  paragraph takes the column rule only and is otherwise chunked as any
+  paragraph, except that a code rule never cuts it. Rows are atomic like
+  code statements: overflow splits at row boundaries (one line is one row)
+  and the overlap backs off to whole rows. A row within `SECTION_MAX_CHARS`
+  is never split; a longer one is cut by size into `SECTION_MAX_CHARS`
+  pieces, in order, as oversize prose is (a whole row over the answer
+  packing cap could never be packed). Known limit: the bar-row rule also
+  takes bar text that is not a table (long ASCII boxes, in-stream records
+  delimited by bars, shell pipelines with a bar at a line's start and
+  end), typing it `table` and, for a run of two or more such lines,
+  carrying its first line as a header; no text is lost.
+- Table headers (`_table_headers`): a blank line ends a table; nothing
+  joins across paragraphs. Consecutive bar rows are one table whose header
+  is its first row; a row alone in its paragraph (the Word tool writes a
+  step table one row per paragraph) carries none. A column table's header
+  is its paragraph's first row when that row names two or more
+  `classify.TABLE_HEADINGS` cells (the row the PDF extractor admits a
+  table under). Any other table has none, and none is invented. A chunk
+  that opens inside a table with a header opens with that row, unless one
+  of its lines already is it; the overlap never opens a chunk with rows of
+  a table with a header that the chunk's own first item is not part of. The carried row takes the
+  next row's page, so pages and the chunk key stay the rows' own. When the
+  header and the overlap seed would pass
+  `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS`, the seed goes. Each piece of
+  an oversize data row opens with its table's header when the two fit that
+  bound; otherwise the piece stands alone.
+- These are ingest rules, not site settings: they decide stored chunks, so a
+  change moves the rules version and every corpus re-embeds.
 - Mixed prose+JCL paragraphs (`_mixed_jcl_items`): runs of `//`
   cards expand to atomic statements while prose runs stay blobs — but only
   with ≥2 statement-starts, so one `//see`-style mention passes through
@@ -784,13 +816,15 @@ for citations and filters.
   code/table paragraph — a missed break only makes prose line-atomic (text
   preserved), a   false break restores the status-quo slice.
 - Console blocks stay per-line atomic.
-- Joining: adjacent atomic items share one newline, else two; offsets
-  tracked; prose-only joins stay byte-identical to the legacy path.
+- Joining: adjacent atomic items share one newline, else two, and the
+  first row of a bar-table paragraph keeps two, so two bar tables stay
+  parted; offsets tracked; prose-only joins stay byte-identical to the
+  legacy path.
 - Overlap: the next chunk restarts from the blind 400-char tail **unless**
   that cut lands inside an atomic (code/table) item — then it backs off to
-  whole trailing items, possibly empty. Oversize atomics are emitted whole
-  (no slicing; overlap restarts after them); oversize prose is char-sliced
-  every 3500.
+  whole trailing items, possibly empty. Oversize code atomics are emitted
+  whole (no slicing; overlap restarts after them); oversize prose and
+  oversize table rows are char-sliced every 3500.
 - Paragraphs split on blank lines; empties dropped with page tracking. Each
   block tracks its page span (min/max over composing items) and stores it as
   physical PDF pages `page_start`/`page_end` (0-based, inclusive),
@@ -871,8 +905,8 @@ forbidden. Precedence is message > syntax > table > narrative.
   `chunk_type` distribution — needs an eval, not a cleanup.
 - `syntax`: `"::="` anywhere, or ≥2 box-drawing lines, or ≥2 syntax-marker
   lines, or a `<parm>` token anywhere.
-- `table`: fraction of columnish lines (2+-space-separated columns) ≥ 0.6
-  via `is_table_block` — the same helper `chunk.detect_table_region` uses
+- `table`: fraction of columnish lines (2+-space-separated columns, or bar
+  rows `| a | b |`) ≥ 0.6 via `is_table_block` — the same helper `chunk.detect_table_region` uses
   for atomic row splitting (one rule per concept).
 - Empty text → `narrative`.
 
@@ -975,6 +1009,23 @@ encode documents; retrieval encodes queries only with `dense_query` and
   `inputs`, `chars`, HTTP `status` and `elapsed_ms`; one slower than half
   of `embed_timeout_s` logs `slow`; a call split into several requests logs
   one INFO `embed_requests` summary (`requests`, `max_request_ms`).
+- **Request streams:** `embed_request_streams` (1, operator key
+  `EMBED_REQUEST_STREAMS`, 1..16, a site tunable of the ingest Job) is how
+  many of one call's requests are in flight at once; at 1 they are sent one
+  at a time, as before. Above 1 a thread pool owned by the call sends them
+  over the worker's one HTTP client, and the vectors are put back in input
+  order whatever order the responses arrive in. A failed request fails the
+  call as before: no request starts after it, the requests in flight end,
+  and the error of the first failed request in input order is raised, with
+  no partial result. Above 1 the failure is reported only after the
+  requests already in flight finish, and an interrupt waits for them too:
+  both waits are bounded by the request timeout (`embed_timeout_s`). Each
+  request keeps its own diagnostics, and the
+  summary gains `streams` (absent at 1; `elapsed_ms` is wall time). The
+  endpoint sees up to `INGEST_WORKERS` times this many requests, and fewer
+  when a call has fewer requests: one upsert batch (`batch_size`, 128) at
+  the default bounds is about eight. The request bounds, the vectors,
+  chunk identity and `rules_version` are unchanged.
 - `dense_query` prepends `Settings.dense_query_prefix` when set — query
   vectors only, never document chunks.
 - **Input bound:** `embed_max_input_chars` (default 0 =

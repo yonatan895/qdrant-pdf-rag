@@ -26,6 +26,7 @@ from mainframe_rag.agent.prompt_frames import (
     data_close,
     data_open,
     neutralize_frames,
+    neutralized_cut,
 )
 from mainframe_rag.agent.tokenizer import PromptWindowExceededError, estimate_tokens
 from mainframe_rag.agent.user_message import (
@@ -171,7 +172,7 @@ def screen_followup_query(
     (drop, no repair or retry) or None when it may be searched."""
     if is_unsearchable_query(query) or has_lone_surrogate(query):
         return "screen_unsearchable"
-    if screen_query(query) == "trap":
+    if screen_query(query, settings=settings) == "trap":
         return "screen_trap"
     effective = effective_retrieval_text(query, settings)
     if len(query) > settings.query_max_chars or len(effective) > retrieval_query_limit(settings):
@@ -187,8 +188,10 @@ def screen_followup_query(
 
 
 def _clip(text: str, limit: int) -> str:
-    """A one-line head of untrusted text that can open or close no prompt frame."""
-    return neutralize_frames(" ".join(text.split())[:limit])
+    """A one-line head of untrusted text that can open or close no prompt frame, no longer
+    than the head it was cut to (`prompt_frames.neutralized_cut`)."""
+    collapsed = " ".join(text.split())
+    return neutralized_cut(lambda size: collapsed[:size], limit)
 
 
 def _usable_hits(hits: Sequence[SearchHit]) -> list[SearchHit]:
@@ -218,7 +221,10 @@ def build_plan_messages(
     sections.append(f"Searched query: {neutralize_frames(query)}")
     if prior_followups:
         listed = "\n".join(f"- {neutralize_frames(item)}" for item in prior_followups)
-        sections.append(f"Already searched follow-up queries:\n{listed}")
+        # Once more over the joined list: a delimiter split between two follow-ups.
+        sections.append(f"Already searched follow-up queries:\n{neutralize_frames(listed)}")
+    # Once more over the joined body: a delimiter split between a heading and its text.
+    excerpt_blocks = neutralize_frames(excerpt_blocks)
     sections.append(f"{data_open(EXCERPTS_DATA)}\n{excerpt_blocks}\n{data_close(EXCERPTS_DATA)}")
     sections.append("Reply with JSON only:")
     return [
@@ -319,7 +325,11 @@ async def run_research(
             parent_span.set_attributes(outcome.span_attributes())
         return RetrievalResult(hits, first.kind, timings), outcome
 
-    if any(screen_query(text) == "trap" for text in (plan.query, plan.anchor) if text is not None):
+    if any(
+        screen_query(text, settings=settings) == "trap"
+        for text in (plan.query, plan.anchor)
+        if text is not None
+    ):
         return _finish("trap_query")
 
     if not hits:

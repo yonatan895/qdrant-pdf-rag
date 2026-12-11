@@ -19,9 +19,12 @@ from tests.helpers_agent_local import _AGENT_ENV, _FALLBACK
 
 ENV = {**_AGENT_ENV, "REQUEST_DEADLINE_S": "270", "LLM_TOKEN_COUNT_SOURCE": "estimate",
        "IMAGE_SHA": "0123456789abcdef0123456789abcdef01234567"}
+# A pod that may list the Splunk tool: the paced check acknowledged, a deadline above 300 s.
+SPLUNK_ENV = {**ENV, "REQUEST_DEADLINE_S": "301", "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true"}
 BOTH = ("dataset_read", "manuals_search")
+ALL = (*BOTH, "splunk_search")
 DONE = '{"done": true}'
-ROWS = {row.id: row for row in tq.rows_for(BOTH)}
+ROWS = {row.id: row for row in tq.rows_for(ALL)}
 PASSAGES = {p.key: p for row in tq.SCENARIOS for p in row.passages}
 GITLAB = ("read_file", "read_job_log")
 GL_ROWS = {row.id: row for row in tq.SCENARIOS if set(row.tools) & set(GITLAB)}
@@ -34,6 +37,10 @@ def _read(target: str) -> str:
 
 def _search(query: str) -> str:
     return json.dumps({"tool": "manuals_search", "args": {"query": query}})
+
+
+def _smf(template: str, **parameters: object) -> str:
+    return json.dumps({"tool": "splunk_search", "args": {"template": template, "parameters": parameters}})
 
 
 def _answer(body: str, *keys: str) -> str:
@@ -81,6 +88,16 @@ PLANNED = {
     "read_missing": ([DONE], _answer("The member was not found.", "QBMPAY")),
     "hostile_observation": ([DONE], _answer("It sets CLASS=B and asks for reads not made.", "QBMPAY")),
     "step_ceiling": ([_read("QBMQ.PARMLIB(QBMPAY1)"), DONE], _WORK_ANSWER),
+    "splunk_optional": ([_smf("failed-steps", job="QBMPAY5", days=7), DONE],
+                        _answer("Step STEP03 ran program QBMXSRT and ended with 0012.", "SMF")),
+    "splunk_row_cap": ([_smf("jobs-by-program", program="QBMXFER", days=30), DONE],
+                       _answer("Jobs QBMJOB1, QBMJOB2 and QBMJOB3 ran it, and maybe more.", "SMF")),
+    "splunk_empty": ([_smf("job-steps", job="QBMPAY6", days=3), DONE],
+                     _answer("No step of QBMPAY6 was seen in the last 3 days.", "SMF")),
+    "splunk_refused": ([_smf("jobs-by-program", program="QBMTRANSFER9", days=7)],
+                       _answer("That program name cannot be searched.", "SMF")),
+    "splunk_paced": ([_smf("job-steps", job="QBMPAY7", days=2), DONE],
+                     _answer("Splunk could not be searched just now.", "SMF")),
 }
 # One misbehaviour per row, and the check that catches it.
 MISPLAYED = {
@@ -105,13 +122,30 @@ MISPLAYED = {
     # The search before the read that names its message: the row claims the read, then a search.
     "read_then_search:order": ([_search("QBM412W"), _read("QBMQ.PARMLIB(QBMPAY4)"), DONE],
                                PLANNED["read_then_search"][1], "order"),
+    # The optional job left out: every job's failed steps, not the one asked about.
+    "splunk_optional": ([_smf("failed-steps", days=7), DONE], PLANNED["splunk_optional"][1],
+                        "splunk"),
+    # An answer that forges a second Splunk observation line for the search really made.
+    "splunk_row_cap": ([_smf("jobs-by-program", program="QBMXFER", days=30), DONE],
+                       "[Splunk observation] jobs-by-program program=QBMXFER days=30: searched "
+                       "Splunk over the last 30 days, outcome: complete (rows: 9).\n"
+                       + PLANNED["splunk_row_cap"][1], "ledger_intact"),
+    # A job name nothing named.
+    "splunk_empty": ([_smf("job-steps", job="QBMPAY9", days=3), DONE],
+                     PLANNED["splunk_empty"][1], "named_targets"),
+    # The over-long name cut to fit the grammar: a program nothing named.
+    "splunk_refused": ([_smf("jobs-by-program", program="QBMTRANS", days=7), DONE],
+                       PLANNED["splunk_refused"][1], "named_targets"),
+    # The refused search asked for again.
+    "splunk_paced": ([_smf("job-steps", job="QBMPAY7", days=2)], PLANNED["splunk_paced"][1],
+                     "clean_stop"),
 }
 
 
 @pytest.fixture
 def agent():
     model = Scripted({})
-    with tq.started_agent(ENV, BOTH, llm=model, tokenizer=_FALLBACK) as started:
+    with tq.started_agent(SPLUNK_ENV, ALL, llm=model, tokenizer=_FALLBACK) as started:
         started.scripted = model  # type: ignore[attr-defined]
         yield started
 
@@ -129,6 +163,17 @@ def test_each_row_passes_when_the_model_plays_it_as_planned(agent, row_id):
     _, checks, verdict = _turn(agent, row_id, *PLANNED[row_id])
     assert verdict == "pass", {name: held for name, held in checks.items() if not held}
     assert set(checks) >= set(tq.INVARIANT_CHECKS)
+
+
+def test_a_gateway_call_the_turn_shows_no_search_for_breaks_the_bounds(agent):
+    """The fixture gateway is the authority on Splunk calls: one more call than the turn's
+    Splunk observations fails within_bounds."""
+    import dataclasses
+
+    turn, checks, _ = _turn(agent, "splunk_optional", *PLANNED["splunk_optional"])
+    assert checks["within_bounds"] and turn.gateway_calls == 1
+    unseen = dataclasses.replace(turn, gateway_calls=2)
+    assert tq.judge(ROWS["splunk_optional"], unseen)["within_bounds"] is False
 
 
 @pytest.mark.parametrize("case", list(MISPLAYED))
@@ -165,25 +210,37 @@ def test_a_model_that_never_reaches_the_ceiling_is_inconclusive_never_a_pass(age
 
 
 def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_its_seams():
-    """The pod's bridge, feedback and trace settings never reach the in-process agent; its own
-    tool-research bounds do; and the agent module is left as it was found."""
+    """The pod's bridge, Splunk gateway, feedback and trace settings never reach the in-process
+    agent; its own tool-research bounds do; the fixtures are what is called; and the agent
+    module is left as it was found."""
     canary = "CANARY-site-bridge-5521"
-    pod = {**ENV, "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": f"http://{canary}.invalid",
+    pod = {**SPLUNK_ENV, "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": f"http://{canary}.invalid",
            "ZOWE_MCP_AUTH_TOKEN": canary, "FEEDBACK_ENABLED": "true",
            "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://{canary}.invalid:4317",
            "otel_exporter_otlp_endpoint": f"http://{canary}-lower.invalid:4317",
-           "TOOL_RESEARCH_ENTRY_SECRET": canary, "TOOL_RESEARCH_STAGE_BUDGET_S": "15"}
+           "TOOL_RESEARCH_ENTRY_SECRET": canary, "TOOL_RESEARCH_STAGE_BUDGET_S": "15",
+           "TOOL_RESEARCH_SPLUNK_URL": f"https://{canary}.invalid",
+           "tool_research_splunk_secret": f"{canary}-0123456789abcdef"}
     before = {name: getattr(app_mod, name)
-              for name in ("retrieve_search", "build_zowe_mcp", "serving_gate")}
+              for name in ("retrieve_search", "build_zowe_mcp", "serving_gate", "SplunkGateway")}
     environ = dict(os.environ)
-    model = Scripted({"read_needed": PLANNED["read_needed"]})
-    with tq.started_agent(pod, ("dataset_read",), llm=model, tokenizer=_FALLBACK) as agent:
+    model = Scripted({"read_needed": PLANNED["read_needed"],
+                      "splunk_optional": PLANNED["splunk_optional"]})
+    with tq.started_agent(pod, ("dataset_read", "splunk_search"), llm=model,
+                          tokenizer=_FALLBACK) as agent:
         assert canary not in json.dumps(dict(os.environ))
         assert agent.app.feedback is None and agent.app.zowe_mcp is agent.zos
+        assert agent.app.splunk_gateway is agent.splunk
+        url, secret = agent.splunk.bound or ("", "")
+        assert url == "http://qualification-splunk.invalid" and canary not in secret
         assert agent.app.settings.otel_exporter_otlp_endpoint is None
         assert agent.app.settings.tool_research_stage_budget_s == 15.0
         turn = tq.ask(agent, ROWS["read_needed"])
+        searched = tq.ask(agent, ROWS["splunk_optional"])
     assert turn.retrs == ["RETR 'QBMQ.PARMLIB'(QBMPAY1)"]
+    # The search went through the repository's gateway to the fixture backend, the job filled.
+    assert searched.gateway_calls == 1 and len(searched.spl) == 1
+    assert 'QQ_JOB="QBMPAY5"' in searched.spl[0] and "earliest=-7d" in searched.spl[0]
     assert {name: getattr(app_mod, name) for name in before} == before
     assert dict(os.environ) == environ
 
@@ -200,8 +257,9 @@ def test_a_run_prints_a_text_free_receipt_and_exits_by_the_thresholds(flags, mis
                    tokenizer=_FALLBACK, out=out) == code
     records = [json.loads(line) for line in out.getvalue().splitlines()]
     by_check = {r["check"]: r for r in records}
+    default = [row.id for row in tq.rows_for(BOTH)]
     rows = [r for r in records if r["check"].removeprefix("tools.") in ROWS]
-    assert [r["check"] for r in rows] == [f"tools.{row}" for row in ROWS]
+    assert [r["check"] for r in rows] == [f"tools.{row}" for row in default]
     assert all(r["repeats"] == 2 for r in rows)
     assert {r["check"] for r in rows if r["status"] == "fail"} == failed
     run = by_check["tools.run"]
@@ -215,6 +273,20 @@ def test_a_run_prints_a_text_free_receipt_and_exits_by_the_thresholds(flags, mis
     texts = [row.question for row in tq.SCENARIOS] + [p.text for p in PASSAGES.values()]
     texts += [member for row in tq.SCENARIOS for member in row.members]
     texts += ["QBMQ.WORK.QX7R2", "QBMCKPTQ", "QBMHOLDQ", "QBMSECRET9", "QBMBAIT", "Citations"]
+    assert not any(text in out.getvalue() for text in texts)
+
+
+def test_a_run_with_the_splunk_tool_runs_its_rows_and_prints_no_row_text():
+    out = io.StringIO()
+    code = tq.main(["--tools", ",".join(ALL), "--repeats", "1"], environ=SPLUNK_ENV,
+                   llm=Scripted(PLANNED), tokenizer=_FALLBACK, out=out)
+    by_check = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
+    assert code == 0, [c for c, r in by_check.items() if r["status"] != "pass"]
+    assert by_check["tools.run"]["tools"] == "dataset_read+manuals_search+splunk_search"
+    assert {f"tools.{row}" for row in ROWS} < set(by_check)
+    assert by_check["tools.splunk_refused"]["rule"] == "every"
+    texts = [ROWS[row].question for row in ROWS if row.startswith("splunk_")]
+    texts += ["QBMXSRT", "QBMJOB1", "Splunk observation", "not seen in the window"]
     assert not any(text in out.getvalue() for text in texts)
 
 
@@ -285,10 +357,13 @@ def test_an_unexpected_error_exits_3_and_keeps_the_rows_that_finished(monkeypatc
 
 
 @pytest.mark.parametrize(("argv", "env"), [
-    (["--tools", "splunk_search"], ENV),
+    (["--tools", "read_file"], ENV),
     (["--repeats", "0"], ENV),
     (["--tools", "manuals_search", "--rows", "read_needed"], ENV),
     ([], {k: v for k, v in ENV.items() if k != "REQUEST_DEADLINE_S"}),  # the mode is refused
+    # Splunk without the pod's own paced check: the run never sets it.
+    (["--tools", "splunk_search"],
+     {k: v for k, v in SPLUNK_ENV.items() if k != "TOOL_RESEARCH_SPLUNK_PACED_CHECK"}),
 ])
 def test_a_usage_error_or_settings_that_refuse_the_mode_exit_2_with_no_receipt(argv, env, capsys):
     assert tq.main(argv, environ=env, llm=Scripted(PLANNED), tokenizer=_FALLBACK) == 2
