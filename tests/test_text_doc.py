@@ -1994,7 +1994,9 @@ def test_markdown_comments_are_not_stored_and_every_other_line_keeps_its_place(t
     commented = read_text_document(_write(tmp_path, "SITE-COMMENTS-1.md", COMMENTED))
     assert _shape(tmp_path / "SITE-COMMENTS-1.md") == _shape(_write(tmp_path, "SITE-COMMENTS-2.md", RENDERED))
     assert commented.parsed.title == "Weekly check"
-    assert commented.parsed.toc == ((2, "Prepare", 2), (2, "Only a comment here", 3), (2, "Run", 3))
+    # The title page holds only the title, so Prepare shares it; Run shares the page of the
+    # section that held only a comment.
+    assert commented.parsed.toc == ((2, "Prepare", 1), (2, "Only a comment here", 2), (2, "Run", 2))
     stored = "\n".join(commented.page_texts)
     assert not any(word in stored for word in HIDDEN) and "<!-- not a comment -->" in stored
     assert (commented.parsed.comments_dropped, commented.parsed.tag_characters_dropped) == (11, 0)
@@ -2018,14 +2020,15 @@ CODE_AND_TEXT = "".join(f"{line}\n" for line in [
     "    <!-- indented four spaces -->",
     "\t<!-- after a tab -->",
     r"\<!-- escaped opener -->",
-    "before",
-    "<!-- never closed",
-    "",
-    "## Still a heading",
     "a <!-- opened here",
     "closed on the next line --> b",
     "paragraph",
     "[//]: # (continues the paragraph)",
+    "",
+    "<!-- never closed: no closer follows it in the file",
+    "",
+    "## Still a heading",
+    "after",
 ])
 
 
@@ -2066,7 +2069,7 @@ def test_a_document_full_of_unclosed_openers_and_backtick_runs_is_read_in_linear
     started = time.monotonic()
     text = read_text_document(_write(tmp_path, "SITE-LINEAR-1.md", source))
     assert time.monotonic() - started < 5.0
-    assert "\n".join(text.page_texts) == source.replace("# T\n", "T\n", 1).rstrip("\n")
+    assert "\n".join(text.page_texts) == "\n".join(source.replace("# T\n", "T\n", 1).splitlines())
 
 
 def test_the_site_check_and_plan_count_dropped_comments_and_tag_characters_never_their_text(tmp_path, monkeypatch, capsys):
