@@ -711,7 +711,7 @@ PLANTS += [
      "pattern": r'^(    return )"data: \[DONE\]\\n\\n"$',
      "repl": r'\1": offpath\\n\\ndata: [DONE]\\n\\n"', "expect": {"responses"}},
     {"name": "one outbound request header", "file": "src/mainframe_rag/agent/answer.py",
-     "pattern": r"^( +)(transport=httpx2\.AsyncHTTPTransport\(retries=0\),)$",
+     "pattern": r"^( +)(transport=httpx2\.AsyncHTTPTransport\(retries=0, limits=self\._pool_limits\(\)\),)$",
      "repl": r'\1\2\n\1headers={"Accept-Encoding": "identity"},', "expect": {"outbound"}},
     {"name": "one template change rendered only with feedback on",
      "file": "charts/mainframe-rag/templates/feedback-networkpolicy.yaml",
