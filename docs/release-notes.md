@@ -969,8 +969,10 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-10 Whole-document reading, off by default
 
-With `READ_WHOLE_ENABLED=true`, an answer packs the whole text document or
-library member that a hit comes from. Seven more `READ_WHOLE_*` keys bound it
+With `READ_WHOLE_ENABLED=true`, an answer packs the whole text document a hit
+comes from. A converted library's members are read whole only when the library
+is listed in `READ_WHOLE_LIBRARIES` (unset: none); manuals never are
+([libraries](deploy.md#read-whole)). Seven more `READ_WHOLE_*` keys bound it
 ([deploy](deploy.md#read-whole), [agent](agent.md#read-whole)). It needs no
 re-embed. Unset renders nothing, and every answer is unchanged.
 
