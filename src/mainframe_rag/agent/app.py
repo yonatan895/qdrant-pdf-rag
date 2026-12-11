@@ -1190,6 +1190,24 @@ def _research_fields(request: Request) -> dict:
     return {"research_searches": searches} if isinstance(searches, int) else {}
 
 
+def _keep_stage_counts(request: Request, found: RetrievalResult) -> None:
+    """The retrieval stages' counts for the terminal frame (_stage_fields)."""
+    request.state.stage_counts = {
+        "select_offered": found.select_offered,
+        "window_added": found.window_added,
+        "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
+    }
+
+
+def _stage_fields(request: Request) -> dict:
+    """Counts of what the answer path's optional stages did on this turn (docs/agent.md
+    "Stage counts"; the scheduled site evaluation reads them): the candidates offered to the
+    selection call, the chunks the reading window added, the documents read whole. Each key
+    only when its stage ran, so a turn where none did keeps its response keys."""
+    counts = getattr(request.state, "stage_counts", None) or {}
+    return {key: value for key, value in counts.items() if isinstance(value, int)}
+
+
 def _json_with(response: Response | None, body: BaseModel, extra: dict):
     """`body` unchanged, or with `extra` merged into its JSON when there is
     any (the injected response's Server-Timing header is kept)."""
@@ -2816,7 +2834,7 @@ def _answer_final_frames(
     _record_feedback(owner.request, "answer_stream", output, fields)
 
     final = {**output_final_payload(request_id, output, kind),
-             **_zos_fields(owner.request, output)}
+             **_zos_fields(owner.request, output), **_stage_fields(owner.request)}
     root_span.set_attributes(
         _answer_span_attrs(
             kind,
@@ -2881,6 +2899,7 @@ async def _answer_response(req, response, is_stream, owner):
     except Exception as exc:
         raise _retrieval_failed(owner, "answer", "answer", exc) from exc
 
+    _keep_stage_counts(owner.request, found)
     owner.request.state.feedback_query = req.query
     core_input = AnswerCoreInput(
         query=req.query,
@@ -2946,7 +2965,7 @@ async def _answer_response(req, response, is_stream, owner):
             request_id=request_id,
             answer=output.answer,
             **_answer_metadata(output),
-        ), _zos_fields(request, output))
+        ), {**_zos_fields(request, output), **_stage_fields(request)})
 
     headers = {
         "Cache-Control": "no-cache",
@@ -3121,7 +3140,7 @@ def _chat_final_frames(
     if not output.hits:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
         extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner.request, output),
-                      **_research_fields(owner.request)}
+                      **_research_fields(owner.request), **_stage_fields(owner.request)}
         if images is not None:
             extra_meta.update(images.final_fields())
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
@@ -3143,7 +3162,8 @@ def _chat_final_frames(
 
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
-                  **_zos_fields(owner.request, output), **_research_fields(owner.request)}
+                  **_zos_fields(owner.request, output), **_research_fields(owner.request),
+                  **_stage_fields(owner.request)}
     if images is not None:
         extra_meta.update(images.final_fields())
     _record_answered(owner, "chat", kind, output, llm_model)
@@ -3281,6 +3301,7 @@ async def _prepare_chat_remote(
     core_input.search_query = plan.search_text
     core_input.identifier_lookups = found.identifier_lookups
     core_input.read_whole = found.read_whole
+    _keep_stage_counts(owner.request, found)
     if found.research_searches is not None:
         owner.request.state.research_searches = found.research_searches
     if tool_research:
@@ -3600,7 +3621,7 @@ async def _chat_response(req, response, owner):
             usage=TokenUsage(),
             hits=[],
             **_answer_metadata(output),
-        ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
+        ), {**_zos_fields(owner.request, output), **_research_fields(owner.request), **_stage_fields(owner.request)})
 
     content = output.answer
     # parse_answer moves script fences into `script`; buffered chat clients read only content,
@@ -3633,7 +3654,7 @@ async def _chat_response(req, response, owner):
         usage=output.usage,
         hits=output.hits,
         **_answer_metadata(output),
-    ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
+    ), {**_zos_fields(owner.request, output), **_research_fields(owner.request), **_stage_fields(owner.request)})
 
 
 def require_state_of_play(req: ChatRequest) -> bool:

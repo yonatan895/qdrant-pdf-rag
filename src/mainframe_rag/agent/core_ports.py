@@ -31,6 +31,11 @@ class RetrievalResult:
     identifier_lookups: LookupOutcome | None = None
     # The read-whole stage (READ_WHOLE_ENABLED); None when it did not run or had no hits.
     read_whole: WholeOutcome | None = None
+    # Candidates offered to the selection call (pinned hits are not offered); None when no
+    # selection call was made (off, bypassed, too few candidates).
+    select_offered: int | None = None
+    # Chunks the reading window appended; None when the window did not run.
+    window_added: int | None = None
 
 
 class Retriever(Protocol):

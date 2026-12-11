@@ -1109,11 +1109,14 @@ async def test_selection_with_the_key_runs_exactly_where_it_runs_without_researc
         legs = 2 if anchor else 1
         results.append((_select_calls(llm), ret.calls[:legs],
                         {k: v for k, v in attrs.items() if k.startswith("rag.select_")},
-                        [h.chunk_id for h in found.hits][:4]))
+                        [h.chunk_id for h in found.hits][:4], found.select_offered))
     assert results[0] == results[1]
     select = results[0][2]
     assert (select["rag.select_mode"], select.get("rag.select_reason"), select["rag.select_pinned"]
             ) == expected
+    # The count the terminal frame carries: the candidates offered to the call (8 retrieved,
+    # pinned ones not offered); none when no call was made.
+    assert results[0][4] == (None if expected[0] == "bypass" else 8 - expected[2])
 
 
 @pytest.mark.anyio
@@ -1138,6 +1141,7 @@ async def test_research_turn_continues_in_the_fused_order_when_selection_falls_b
     attrs = next(s for s in exporter.get_finished_spans() if s.name == "v1.chat").attributes
     assert (attrs["rag.select_mode"], attrs["rag.select_reason"]) == ("fallback", reason)
     assert attrs["rag.research_stop_reason"] == "model_done"
+    assert found.select_offered == 8          # the call was made: selection was kept on the turn
 
 
 async def _slow(seconds: float, reply: str):
