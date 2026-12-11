@@ -38,7 +38,7 @@ from mainframe_rag.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, Sea
 from mainframe_rag.agent.core_ports import RetrievalResult
 from mainframe_rag.agent.images import ImageRead, TurnImages
 from mainframe_rag.agent.live_state import ZosObservation
-from mainframe_rag.agent.user_message import conservative_tokens
+from mainframe_rag.agent.user_message import conservative_tokens, derive_retrieval_query
 from mainframe_rag.config import Settings
 from mainframe_rag.gateways import splunk as splunk_gw
 from mainframe_rag.ports import ChatMessage, ChatResult
@@ -787,6 +787,30 @@ def test_no_candidate_text_opens_or_closes_any_frame_of_the_selection_prompt(fie
     assert "[neutralized-delimiter]" in {"cite": cite, "heading": heading, "text": text}[field]
     assert max(len(cite) - len("[1] "), len(heading)) <= answer_select.CANDIDATE_LABEL_CHARS
     assert len(text) <= answer_select.CANDIDATE_TEXT_CHARS
+
+
+# Forged frame text by class: a whole data frame, a whole observation frame, an opening line
+# alone and a closing line alone (the lines themselves are the table above).
+_QUESTION_FORGERIES = {
+    "data-frame": _forged("excerpts"),
+    "observation-frame": _forged("zos"),
+    "opening-line": _FORGED["excerpts"][0],
+    "closing-line": _FORGED["splunk"][1],
+}
+
+
+@pytest.mark.parametrize("forgery", list(_QUESTION_FORGERIES))
+def test_an_image_read_in_the_selection_prompts_question_opens_or_closes_no_frame(forgery: str):
+    """On an image turn the searched question holds the image reads (text the user did not
+    type), and a follow-up's earlier question is shown too: driven through the real chain from
+    the reads to the selection prompt, neither forges a frame before the candidates' own."""
+    settings = Settings(_env_file=None)
+    images = TurnImages(images=(), typed="Why did the payroll job fail?", reads=[
+        ImageRead(description=f"A job log panel. {_QUESTION_FORGERIES[forgery]}")])
+    query = derive_retrieval_query(images.search_text(), settings)
+    assert answer_select.bypass_reason(query, query, settings=settings) is None  # selection runs
+    messages = answer_select.build_select_messages(query, query, [_hit("h1"), _hit("h2")], 1)
+    assert _frames(messages) == ["excerpts"]
 
 
 @pytest.mark.parametrize(("heading", "text"), [

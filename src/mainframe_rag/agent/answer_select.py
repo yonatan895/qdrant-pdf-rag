@@ -118,8 +118,9 @@ def build_select_messages(
 ) -> list[ChatMessage]:
     """The selection prompt: the searched question (plus the anchoring earlier question) and
     each candidate as `[n] cite`, heading and a bounded text prefix, in the planning prompts'
-    data frame; no candidate text can open or close any prompt frame
-    (`prompt_frames.neutralize_frames`, once per field and once over the joined list)."""
+    data frame; no candidate text and no searched text can open or close any prompt frame
+    (`prompt_frames.neutralize_frames`: each searched text, each field, and once more over the
+    joined list)."""
     listed = "\n\n".join(
         f"[{number}] {_clip(hit.cite, CANDIDATE_LABEL_CHARS)}\n"
         f"{_clip(hit.heading, CANDIDATE_LABEL_CHARS)}\n"
@@ -128,13 +129,15 @@ def build_select_messages(
     )
     # Once more over the joined list: a delimiter split between a field and the next.
     listed = neutralize_frames(listed)
-    earlier = f"Earlier question: {anchor}\n" if anchor is not None else ""
+    # The searched texts too, as the research planning prompt shows them: an image turn's holds
+    # the image reads and a condensed follow-up's is the model's rewrite.
+    earlier = f"Earlier question: {neutralize_frames(anchor)}\n" if anchor is not None else ""
     return [
         ChatMessage(role="system", content=SELECT_SYSTEM_PROMPT.format(limit=limit)),
         ChatMessage(
             role="user",
             content=(
-                f"{earlier}Question: {query}\n\nCandidate excerpts:\n"
+                f"{earlier}Question: {neutralize_frames(query)}\n\nCandidate excerpts:\n"
                 f"{data_open(EXCERPTS_DATA)}\n{listed}\n{data_close(EXCERPTS_DATA)}\n\n"
                 "Chosen excerpt numbers:"
             ),
