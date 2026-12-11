@@ -3071,7 +3071,8 @@ release values, the output of validate and deploy, and every answer are unchange
 - **The site probe (one document, read-only).** In the agent pod:
   `python -m mainframe_rag.eval.read_whole_probe --document <doc id> [--member <MEMBER>]`;
   from the operator host, `DOCUMENT=<doc id> [MEMBER=<MEMBER>] sh scripts/airgap/read_whole_probe.sh`
-  runs that once through `exec` (a Task entry is pending). It reads the serving generation with the pod's read-only key,
+  runs that once through `exec` (Task entry: `sh scripts/tools/run-task.sh airgap:read-whole-probe
+  DOCUMENT=<doc id> [MEMBER=<MEMBER>]`). It reads the serving generation with the pod's read-only key,
   reads that one document (or member) whole with the pod's other `READ_WHOLE_*` values, asks
   one fixed question and prints one JSON line: `chunks_stored` (the store's count),
   `chunks_packed` and `read_whole` (of the named document or member alone),
@@ -3210,7 +3211,8 @@ release value or script output changes, whatever the keys below hold.
   and lists no entry: the agent then offers nothing (it offers the whole list or none of it)
   and refuses every tool-research turn.
 - **Before turning it on.** Each tool is switched on only after its qualification receipt
-  (ADR-0017 D8): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>`, read-only,
+  (ADR-0017 D8): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
+  `sh scripts/tools/run-task.sh airgap:qualify-tools -- --tools <the tools to be listed>`), read-only,
   works with the mode still off, and exits 0 only when every row meets the thresholds
   ([tool-research qualification](eval.md#tool-research-qualification)). Exit 0 is necessary,
   not sufficient. Still owed before the switch: the maintainer's approval of the thresholds
