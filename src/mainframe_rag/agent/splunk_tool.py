@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
@@ -29,6 +29,7 @@ from mainframe_rag.agent.prompt_frames import (
     observation_end,
 )
 from mainframe_rag.agent.user_message import conservative_tokens
+from mainframe_rag.ports import ChatMessage
 
 TOOL: Final = "splunk_search"
 # Ceilings (ADR-0017 D2 sizes the calls; these bound one call's window and result). The window
@@ -38,6 +39,12 @@ MAX_ROWS: Final = 200
 MAX_BYTES: Final = 64 * 1024
 
 SPLUNK_OBSERVATION_MARKER: Final = "[Splunk observation]"
+
+
+def carries_splunk_observation(messages: Iterable[ChatMessage]) -> bool:
+    """Whether any message, in any role, holds the Splunk observation marker: the one test the
+    request path (feedback suppression) and the state of play share."""
+    return any(SPLUNK_OBSERVATION_MARKER in (message.content or "") for message in messages)
 OBS_BEGIN_PREFIX: Final = observation_begin(SPLUNK)
 OBS_END_MARKER: Final = observation_end(SPLUNK)
 PROMPT_CUT_MARKER: Final = "[... Splunk observation cut to fit the model window ...]"
