@@ -1048,9 +1048,12 @@ async def test_cancelling_the_stage_cancels_the_call_in_flight_and_starts_no_oth
     ({"tool_research_splunk_paced_check": False, "request_deadline_s": 301.0}, False),
     # The operation deadline at the route timeout, not above it.
     ({"tool_research_splunk_paced_check": True, "request_deadline_s": 300.0}, False),
-    # The mode's own deadline, when set, is the operation deadline, and it stays below 300 s.
+    # The mode's own deadline, when set, is the operation deadline: at 299 s it is not above 300 s.
     ({"tool_research_splunk_paced_check": True, "request_deadline_s": 400.0, "tool_research_deadline_s": 299.0},
      False),
+    # With the paced check the mode's own deadline may pass 300 s beside a shorter request deadline.
+    ({"tool_research_splunk_paced_check": True, "request_deadline_s": 270.0, "tool_research_deadline_s": 301.0},
+     True),
 ])
 def test_the_splunk_search_starts_only_after_the_paced_check_and_a_deadline_above_the_route_timeout(
     overrides: dict[str, object], starts: bool,
@@ -1063,7 +1066,8 @@ def test_the_splunk_search_starts_only_after_the_paced_check_and_a_deadline_abov
         assert _settings(**settings).tool_research_tool_names() == ("splunk_search",)
         return
     with pytest.raises(ValidationError, match=r"TOOL_RESEARCH_SPLUNK_PACED_CHECK=true and an operation deadline "
-                                              r"above the 300 s route timeout \(ADR-0017 D6, D10 step 5\)"):
+                                              r"above 300 s \(TOOL_RESEARCH_DEADLINE_S, else REQUEST_DEADLINE_S\), "
+                                              r"below the route timeout \(ADR-0017 D6, D10 step 5\)"):
         _settings(**settings)
 
 
@@ -1143,6 +1147,18 @@ def test_the_mode_deadline_never_reaches_the_route_timeout(value):
     with pytest.raises(ValidationError, match="tool_research_deadline_s"):
         Settings(_env_file=None, tool_research_deadline_s=value)
     assert _settings(tool_research_deadline_s=299.9).tool_research_deadline_s == 299.9
+
+
+@pytest.mark.parametrize(("value", "starts"), [(3599.9, True), (3600.0, False), (float("inf"), False)])
+def test_the_paced_check_lifts_the_mode_deadline_to_the_route_ceiling(value, starts):
+    """ADR-0017 D6 as decided 2026-12-10: with the paced check recorded the interim 300 s bound
+    is lifted; the agent never sees the route, so its bound is the route timeout's ceiling."""
+    if starts:
+        assert _settings(tool_research_splunk_paced_check=True,
+                         tool_research_deadline_s=value).tool_research_deadline_s == value
+        return
+    with pytest.raises(ValidationError, match="tool_research_deadline_s"):
+        _settings(tool_research_splunk_paced_check=True, tool_research_deadline_s=value)
 
 
 def test_the_mode_deadline_is_read_from_its_environment_key(monkeypatch):

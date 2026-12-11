@@ -202,7 +202,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   was retired and an explicit false fails closed.
   `validate.sh` rejects any other value before the pipeline pushes
   images; the diagnostic names the key, never the value. One parser
-  (`model_config.parse_strict_bool`) serves preflight and `map_values.py`.
+  (`tunables.parse_strict_bool`, re-exported by `model_config`) serves preflight,
+  `map_values.py` and the paced-check record's lifted deadline range.
 - `validate.sh` and `deploy.sh` need only a namespace-admin identity.
   The validate reachability probe is
   API discovery (`get --raw /api`): an anonymous or invalid identity fails, and
@@ -276,11 +277,14 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `files/openwebui/proxy.nginx.conf`) render at the same value, so the proxy never cuts a
   wait the Route allows; at 600 s or less the proxy config is unchanged. The ceiling is the
   request deadline's own (3600 s): a longer Route only holds a silent connection that no
-  agent deadline ends. A tool-research turn keeps its operation deadline below 300 s
-  whatever the Route allows (ADR-0017 D6's interim rule): with `TOOL_RESEARCH_DEADLINE_S`
-  unset, `TOOL_RESEARCH_ENABLED=true` is refused with a `REQUEST_DEADLINE_S` of 300 or
-  more; set `TOOL_RESEARCH_DEADLINE_S` (at most 299) to run it beside a longer request
-  deadline. To raise the chain, set the keys together in one `airgap.env` change and one
+  agent deadline ends. Until the paced check is recorded, a tool-research turn keeps its
+  operation deadline below 300 s whatever the Route allows (ADR-0017 D6's interim rule): with
+  `TOOL_RESEARCH_DEADLINE_S` unset, `TOOL_RESEARCH_ENABLED=true` is refused with a
+  `REQUEST_DEADLINE_S` of 300 or more; set `TOOL_RESEARCH_DEADLINE_S` (at most 299) to run it
+  beside a longer request deadline. With `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` the interim
+  rule is lifted and the Route is the bound: `TOOL_RESEARCH_DEADLINE_S` takes 1 to 3599, below
+  `ROUTE_TIMEOUT_S` (300 s unset), and with it unset a `REQUEST_DEADLINE_S` below the Route
+  is accepted with the mode on ([paced lift](agent.md#tool-research-paced-lift)). To raise the chain, set the keys together in one `airgap.env` change and one
   deploy: `ROUTE_TIMEOUT_S` first, then `REQUEST_DEADLINE_S` below it, then the stage
   budget below the deadline ([rounds that fit](agent.md#rounds-that-fit)). Before raising
   it above 300 s, check what this repository cannot see, read-only: the ingress
@@ -3155,17 +3159,15 @@ release value or script output changes, whatever the keys below hold.
   check and an approved operation deadline, and validate, deploy, the chart and the agent's
   start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
   `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)
-  and an operation deadline above 300 s. Validate and deploy keep a tool-research turn's
-  operation deadline below 300 s whatever `ROUTE_TIMEOUT_S` is (ADR-0017 D6's interim rule:
-  `TOOL_RESEARCH_DEADLINE_S` ends at 299 s, and while it is unset a `REQUEST_DEADLINE_S` of 300 s
-  or more is refused with the mode on), so **`splunk_search` cannot be listed through validate
-  and deploy yet**: the keys above can be set and are written, and render nothing, until that rule
-  is lifted. The chart and the agent accept a request
-  deadline of 301 to 3600 s (`requestDeadlineSeconds`, `REQUEST_DEADLINE_S`), so a helm-direct or
-  environment-only install can list the tool today, with both conditions still enforced; the
-  mode's own `TOOL_RESEARCH_DEADLINE_S` stays below 300 s at every layer, so the only setting that
-  gets past 300 s is the global request deadline, which raises it for every request, not only
-  tool-research turns. Field names in the SMF keys follow the gateway's one rule
+  and an operation deadline above 300 s. The recorded check lifts D6's interim rule, so the
+  operation deadline's bound is the Route's ([paced lift](agent.md#tool-research-paced-lift)).
+  To switch the tool on, in order: pass the paced check at the site; set
+  `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`, `ROUTE_TIMEOUT_S` of 302 or more and
+  `TOOL_RESEARCH_DEADLINE_S` above 300 and below it (the mode's own deadline, so no other
+  request's deadline changes), with the keys above, and deploy; run the
+  [qualification](eval.md#tool-research-qualification) with the tool; then add
+  `splunk_search` to `TOOL_RESEARCH_TOOLS`, validate and deploy. Without the record the keys
+  above can be set and are written, and render nothing. Field names in the SMF keys follow the gateway's one rule
   (`site_field_names` in `src/mainframe_rag/gateways/smf_templates.json`): validate and deploy
   refuse exactly the names the gateway refuses (search keywords, index and time modifiers, the
   templates' own names except a field's own output name); the chart checks the shape only, so on a
@@ -3226,9 +3228,10 @@ release value or script output changes, whatever the keys below hold.
   operator's value when the key is set and the agent's default otherwise
   (`tunables.effective`; tests drive this rule and the agent's own with one table). Its
   refusal shows the seconds in effect. With `TOOL_RESEARCH_DEADLINE_S` set, the sum must stay
-  strictly below that deadline instead, and the refusal names that key. A sum of 299 s or
-  more fits under no deadline that can be set, so its refusal names the two keys of the sum
-  and advises no deadline. With `TOOL_RESEARCH_DEADLINE_S` set and `REQUEST_DEADLINE_S=0`
+  strictly below that deadline instead, and the refusal names that key. A sum that reaches
+  the highest deadline that can be set (299 s, or one second below `ROUTE_TIMEOUT_S` with
+  `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`) fits under none, so its refusal names the two keys
+  of the sum and advises no deadline. With `TOOL_RESEARCH_DEADLINE_S` set and `REQUEST_DEADLINE_S=0`
   (no request deadline), the refusal asks for a request deadline above 0; when
   `TOOL_RESEARCH_DEADLINE_S` is itself at or below the sum, the next run refuses again and
   names that key.

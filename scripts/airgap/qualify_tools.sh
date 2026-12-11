@@ -2,14 +2,15 @@
 # Tool-research qualification (ADR-0017 D8): the one read-only command a person runs at the site
 # before a tool of tool-directed research is switched on.
 #
-#   sh scripts/airgap/qualify_tools.sh [--tools dataset_read[,manuals_search]] [--repeats N] [--calibration]
+#   sh scripts/airgap/qualify_tools.sh [--tools dataset_read[,manuals_search][,splunk_search]] [--repeats N] [--calibration]
 #
 # It runs "python3 -m mainframe_rag.eval.tool_qualification" in one agent pod
 # (deploy/rag-agent, container agent) with the pod's own configuration, so the site's reasoning
 # model answers. The rows' sources are fixtures that process starts: it contacts no z/OS,
 # Splunk or GitLab, records no feedback and exports no span; the agent's start-up makes its
 # usual read-only contacts (one Qdrant server-version read with the pod's read-only key, the
-# model endpoints' start-up checks), and every turn calls the site's model. It creates, changes and
+# model endpoints' start-up checks), and every turn calls the site's model. splunk_search needs the
+# pod's own TOOL_RESEARCH_SPLUNK_PACED_CHECK and a deadline above 300 s; the module sets neither. It creates, changes and
 # deletes no cluster object, and writes only a temporary fixture tree in the pod's /tmp, removed
 # when it ends. The output is the text-free receipt (one JSON line per check, then the summary):
 # counts, closed words and digests, never a question, answer, observation or model text.
@@ -28,7 +29,7 @@ set -eu
 # First, as in every stage: a retired key, or a tunable named on the Task command line.
 refuse_retired_keys
 
-usage="usage: $0 [--tools dataset_read[,manuals_search]] [--repeats N] [--calibration] [--help|-h]"
+usage="usage: $0 [--tools dataset_read[,manuals_search][,splunk_search]] [--repeats N] [--calibration] [--help|-h]"
 TOOLS=""
 REPEATS=""
 CALIBRATION=""
@@ -53,10 +54,14 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
-case "$TOOLS" in
-    ""|dataset_read|manuals_search|dataset_read,manuals_search|manuals_search,dataset_read) ;;
-    *) echo "FAIL: --tools lists dataset_read and manuals_search only, each once; $usage" >&2; exit 2 ;;
-esac
+tools_fail() { echo "FAIL: --tools lists dataset_read, manuals_search and splunk_search only, each once; $usage" >&2; exit 2; }
+case "$TOOLS" in *[!a-z_,]*|,*|*,|*,,*) tools_fail ;; esac
+seen=,
+for tool in $(printf '%s' "$TOOLS" | tr ',' ' '); do
+    case "$tool" in dataset_read|manuals_search|splunk_search) ;; *) tools_fail ;; esac
+    case "$seen" in *",$tool,"*) tools_fail ;; esac
+    seen="$seen$tool,"
+done
 case "$REPEATS" in
     ""|[1-9]|1[0-9]|20) ;;
     *) echo "FAIL: --repeats is 1 to 20; $usage" >&2; exit 2 ;;

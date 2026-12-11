@@ -1419,8 +1419,8 @@ require_tool_research_secrets() {
     if [ "${ZOS_READ_ENABLED:-false}" != "true" ] && [ "${OPENWEBUI_ENABLED:-true}" = "true" ]; then
         require_secret_keys "${TOOL_RESEARCH_AUDIT_SECRET:-}" "${TOOL_RESEARCH_AUDIT_SECRET_KEY:-audit-key}"
     fi
-    # The agent's gateway Secret is checked whenever it is named: splunk_search cannot be listed
-    # until ADR-0017 D6's deadline can be set (the mapper refuses it), and a site prepares it first.
+    # The agent's gateway Secret is checked whenever it is named: a site prepares it before it
+    # lists splunk_search (the mapper refuses the listing until ADR-0017 D6's precondition holds).
     _tr_splunk=false
     [ -z "${TOOL_RESEARCH_SPLUNK_SECRET:-}" ] || _tr_splunk=true
     [ "$_tr_splunk" != true ] || require_secret_keys "${TOOL_RESEARCH_SPLUNK_SECRET:-}" agent-secret

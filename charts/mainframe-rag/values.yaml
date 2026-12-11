@@ -427,9 +427,10 @@ toolResearch:
     # of its templates; at least one is required.
     smf: {}
     # ADR-0017 D6: the operator's record that the paced check passed at this site.
-    # splunk_search is refused unless it is true and the operation deadline
-    # exceeds the 300 s route timeout, which no operator key can set yet; here only
-    # requestDeadlineSeconds (301 to 3600) can, and it raises the deadline of every request.
+    # splunk_search is refused unless it is true and the operation deadline exceeds
+    # 300 s. It lifts the interim 299 s maximum of tunables.agent.TOOL_RESEARCH_DEADLINE_S
+    # to the second below route.timeoutSeconds (decided 2026-12-10), and renders with
+    # any tool list.
     pacedCheck: false
 
 # RWO block storage class for OpenObserve, ingest scratch, feedback and the Open

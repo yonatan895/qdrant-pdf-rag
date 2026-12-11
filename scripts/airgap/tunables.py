@@ -54,6 +54,21 @@ from typing import Union
 # (annotations are never evaluated in this module, so they keep the short form).
 Value = Union[int, float, bool, str]  # noqa: UP007
 
+
+def parse_strict_bool(name: str, raw: str, default: bool) -> bool:
+    """An operator boolean key (not a tunable): unset/empty keeps the default; true/1/yes and
+    false/0/no (any case) are accepted. The diagnostic names the key, never the value.
+    model_config.py's checks, the values mapper and a lifted range all read the key with it."""
+    if raw == "":
+        return default
+    low = raw.lower()
+    if low in ("true", "1", "yes"):
+        return True
+    if low in ("false", "0", "no"):
+        return False
+    raise ValueError(f"{name} must be true/false")
+
+
 # Pods whose template includes the chart's "mainframe-rag.tunablesEnv" block.
 PODS: tuple[str, ...] = ("agent", "ingest")
 # operational: timing, sizing and switches that leave what was retrieved and answered alone.
@@ -96,6 +111,11 @@ class Tunable:
     id_chars: int = 0
     shape: str = ""
     example: str = ""
+    # A number whose range widens to `lifted_maximum` while the operator boolean key `lifted_by`
+    # is true, read as every reader of that key reads it (parse_strict_bool) (the one dependent range: ADR-0017 D6's paced check lifts the mode
+    # deadline's interim bound). `minimum`/`maximum` stay the range without it, and its message.
+    lifted_by: str = ""
+    lifted_maximum: int | float | None = None
 
     @property
     def names_pattern(self) -> str:
@@ -120,10 +140,24 @@ class Tunable:
         """The one refusal of this key: its name and range, never the supplied text."""
         noun = {"int": "an integer from ", "float": "a number from ", "bool": "", "enum": "one of ",
                 "str": ""}[self.kind]
-        return f"{self.name} must be {noun}{self.shown_range()}"
+        lifted = (f" without {self.lifted_by}=true ({shown(self.minimum)} to {shown(self.lifted_maximum)} with it)"  # type: ignore[arg-type]
+                   if self.lifted_by else "")
+        return f"{self.name} must be {noun}{self.shown_range()}{lifted}"
 
-    def parse(self, raw: str) -> Value:
-        """The operator's text as the typed value, or ValueError with the fixed message."""
+    def parse(self, raw: str, values: Mapping[str, str] | None = None) -> Value:
+        """The operator's text as the typed value, or ValueError with the fixed message.
+        `values` (the operator's keys) decides a lifted range; without it the range is unlifted."""
+        if self.lifted_by:
+            try:
+                on = values is not None and parse_strict_bool(self.lifted_by, values.get(self.lifted_by, ""), False)
+            except ValueError:
+                on = False  # the key's own boolean check refuses that spelling, once
+            held = Tunable(self.name, self.kind, self.default, self.pods, self.klass, self.description,
+                           minimum=self.minimum, maximum=self.lifted_maximum if on else self.maximum)
+            try:
+                return held.parse(raw)
+            except ValueError:
+                raise ValueError(f"{held.message()} with {self.lifted_by}=true" if on else self.message()) from None
         if self.kind == "bool":
             if raw in ("true", "false"):
                 return raw == "true"
@@ -149,8 +183,9 @@ class Tunable:
             return {"type": "string", "enum": list(self.choices)}
         if self.kind == "str":
             return {"type": "string", "pattern": f"^{self.names_pattern}$"}
+        # A lifted range's narrower bound is the chart's template guard (mainframe-rag.toolResearchPaced).
         return {"type": "integer" if self.kind == "int" else "number",
-                "minimum": self.minimum, "maximum": self.maximum}
+                "minimum": self.minimum, "maximum": self.lifted_maximum if self.lifted_by else self.maximum}
 
 
 def shown(value: Value) -> str:
@@ -296,7 +331,8 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=299),
     Tunable("TOOL_RESEARCH_DEADLINE_S", "float", 0.0, _AGENT, "operational",
             "Operation deadline of a tool-research request, in seconds from handler entry.",
-            minimum=1, maximum=299, unset_means="keeps the request deadline"),
+            minimum=1, maximum=299, unset_means="keeps the request deadline",
+            lifted_by="TOOL_RESEARCH_SPLUNK_PACED_CHECK", lifted_maximum=3599),
     Tunable("TOOL_RESEARCH_MAX_STEPS", "int", 6, _AGENT, "measured",
             "Planning calls of a tool-research turn (ADR-0017 D2).",
             minimum=1, maximum=12),
@@ -420,7 +456,8 @@ BY_NAME: dict[str, Tunable] = {entry.name: entry for entry in TUNABLES}
 def _set(values: Mapping[str, str]) -> dict[str, Value]:
     """The tunables the operator set, by key, as accepted values (empty is unset). Raises
     ValueError with the fixed message of the first refused key."""
-    return {entry.name: entry.parse(values[entry.name]) for entry in TUNABLES if values.get(entry.name, "") != ""}
+    return {entry.name: entry.parse(values[entry.name], values) for entry in TUNABLES
+            if values.get(entry.name, "") != ""}
 
 
 def overrides(values: Mapping[str, str]) -> dict[str, dict[str, Value]]:
@@ -496,8 +533,10 @@ def example_block() -> str:
     for entry in sorted(TUNABLES, key=lambda item: item.name):
         measured = " Measured." if entry.klass == "measured" else ""
         lines.append(f"# {entry.description} Pods: {', '.join(entry.pods)}.{measured}")
+        lifted = (f"; {shown(entry.minimum)} to {shown(entry.lifted_maximum)} with {entry.lifted_by}=true"  # type: ignore[arg-type]
+                  if entry.lifted_by else "")
         if entry.unset_means:
-            lines.append(f"# {entry.name}=    # {entry.shown_range()}; unset {entry.unset_means}")
+            lines.append(f"# {entry.name}=    # {entry.shown_range()}{lifted}; unset {entry.unset_means}")
         else:
             lines.append(f"# {entry.name}={shown(entry.default)}    # {entry.shown_range()}")
     lines.append(EXAMPLE_END)
