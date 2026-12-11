@@ -161,11 +161,11 @@
 | The gateway's original requirement, "act as the end user, never as a shared write-capable account" | Per-user tokens | One shared **read-only** token (E4); write actions would still need per-user tokens |
 | ADR-0010 TD1–TD3, TD5, TD7, TD8; ADR-0011 D2–D4, G2–G6 | | Unchanged |
 
-## Amendment 2026-12-10: the agent as a second caller (PROPOSED, pending the maintainer)
+## Amendment 2026-12-10: the agent as a second caller (accepted)
 
-*Proposed by the change that builds ADR-0017's GitLab reads (step 6, C22); not accepted until the
-maintainer reads it. Until then the clauses above stand as written, and the tools stay off by
-default.*
+*Made by the change that builds ADR-0017's GitLab reads (step 6, C22); accepted by the maintainer
+on 2026-12-10. The tools stay off by default, and E4 below is a condition each site confirms
+before it lists them.*
 
 - **D4, after guard (b).** A second caller service, the agent (`service:rag-agent`), presents
   its own secret (`GITLAB_GATEWAY_AGENT_SECRET`, from its own Secret, never Open WebUI's),

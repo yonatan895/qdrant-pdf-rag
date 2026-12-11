@@ -62,7 +62,7 @@ TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = (
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
 # be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "manuals_search", "read_file", "read_job_log")
+    "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
 # strictly below the route timeout (chart route.timeoutSeconds; test-pinned).
 TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0

@@ -4955,7 +4955,6 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     (which rolls the pod) and the agent's pods in its ingress. Nothing else changes, and the
     caller mode's own Secret and ingress stay as they were. The gateway's loader takes the
     rendered names file and the agent starts with the tool from the rendered pod."""
-    from mainframe_rag import config
     from mainframe_rag.config import Settings
     from mainframe_rag.gateways import smf
 
@@ -5001,9 +5000,6 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
                  "TOOL_RESEARCH_SPLUNK_PACED_CHECK"):
         monkeypatch.setenv(name, agent[name]["value"])
     monkeypatch.setenv("TOOL_RESEARCH_SPLUNK_SECRET", "Sa7_-" * 8)  # the Secret's value, a stand-in
-    # The agent refuses splunk_search until it has qualification scenarios (ADR-0017 D8, D10);
-    # granting them here keeps the render-to-start-up check of the rendered pod.
-    monkeypatch.setattr(config, "TOOL_RESEARCH_QUALIFIED_TOOLS", (*config.TOOL_RESEARCH_QUALIFIED_TOOLS, "splunk_search"))
     assert Settings(_env_file=None).tool_research_tool_names() == ("manuals_search", "splunk_search")
 
 

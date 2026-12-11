@@ -700,9 +700,9 @@
        `prompt_frames`, answer records suppressed for chats holding them
        (C9), the agent as the gateway's second caller (C22, C22a), and
        scenarios in the qualification command; a tool with no scenarios
-       there cannot be listed, so the Splunk search waits for its own.
-       The ADR-0014 amendment is written there as proposed, pending the
-       maintainer ([agent](../agent.md#tool-directed-research)).
+       there cannot be listed. The ADR-0014 amendment is written there,
+       approved by the maintainer on 2026-12-10
+       ([agent](../agent.md#tool-directed-research)).
     A site turns on one tool at a time, each after its own receipt.
     *Alternative considered:* one switch for all tools (rejected: a site's
     sources are approved by different owners at different times).

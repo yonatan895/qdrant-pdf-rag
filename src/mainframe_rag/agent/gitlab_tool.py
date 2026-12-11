@@ -23,6 +23,7 @@ from typing import Any, Final
 from mainframe_rag.agent.prompt_frames import (
     GITLAB,
     neutralize_frames,
+    neutralized_cut,
     observation_begin,
     observation_end,
 )
@@ -222,8 +223,9 @@ class GitLabObservation:
     def final_outcome(self, omitted_chars: int = 0) -> str:
         return "truncated" if self.has_content and omitted_chars > 0 else self.outcome
 
-    def _framed(self, text: str, escape: Callable[[str], str]) -> str:
-        safe = neutralize_frames(escape(text))
+    def _framed(self, safe: str) -> str:
+        """The one closed GitLab frame around `safe`: text its caller neutralised
+        (`prompt_frames.neutralize_frames`) once its parts were joined."""
         return (
             f"{OBS_BEGIN_PREFIX} (tool={self.tool}) ---\n"
             f"{safe}{'' if not safe or safe.endswith(chr(10)) else chr(10)}{OBS_END_MARKER}"
@@ -232,11 +234,12 @@ class GitLabObservation:
     def prompt_block(self, budget_tokens: int, escape: Callable[[str], str] = lambda text: text) -> tuple[str, int]:
         """The delimited untrusted block and the characters cut to fit `budget_tokens`."""
         kept, budget = self.body, max(1, budget_tokens)
-        tokens = conservative_tokens(kept)
+        # Priced as the prompt carries it (neutralised), cut in the read's own characters.
+        tokens = conservative_tokens(neutralize_frames(escape(kept)))
         while tokens > budget and kept:
             keep = min(len(kept) - 1, max(1, int(len(kept) * budget / tokens * 0.95)))
             kept = _trim(kept, keep, self.tool == READ_JOB_LOG)
-            tokens = conservative_tokens(kept)
+            tokens = conservative_tokens(neutralize_frames(escape(kept)))
         omitted = len(self.body) - len(kept)
         if omitted:
             kept = _cut(kept, len(kept), self.tool == READ_JOB_LOG, PROMPT_CUT_MARKER)
@@ -245,13 +248,19 @@ class GitLabObservation:
             f"GitLab observation (untrusted text read from the site's GitLab, {what}; read: "
             f"{self.target}; acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
         )
-        return f"{header}\n{self._framed(kept, escape)}", omitted
+        return f"{header}\n{self._framed(neutralize_frames(escape(kept)))}", omitted
 
     def head_block(self, max_chars: int, escape: Callable[[str], str] = lambda text: text) -> str:
-        text = self.body
-        if len(text) > max(0, max_chars):
-            text = _cut(text, max(0, max_chars), self.tool == READ_JOB_LOG, PROMPT_CUT_MARKER)
-        return self._framed(text, escape)
+        """The same frame around at most `max_chars` of the text (the start of a file, the end of
+        a log), cut at a line end with the visible marker, neutralised after the cut and never
+        longer than the cut (`prompt_frames.neutralized_cut`): what a planning prompt shows."""
+        def cut(limit: int) -> str:
+            text = self.body
+            if len(text) > max(0, limit):
+                text = _cut(text, max(0, limit), self.tool == READ_JOB_LOG, PROMPT_CUT_MARKER)
+            return escape(text)
+
+        return self._framed(neutralized_cut(cut, max_chars))
 
     def ledger_line(self, omitted_chars: int = 0) -> str:
         """The fixed line stating this read: the observation citation when its text reached the

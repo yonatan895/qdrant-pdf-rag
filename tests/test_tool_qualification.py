@@ -357,7 +357,7 @@ def test_an_unexpected_error_exits_3_and_keeps_the_rows_that_finished(monkeypatc
 
 
 @pytest.mark.parametrize(("argv", "env"), [
-    (["--tools", "read_file"], ENV),
+    (["--tools", "zos_read"], ENV),
     (["--repeats", "0"], ENV),
     (["--tools", "manuals_search", "--rows", "read_needed"], ENV),
     ([], {k: v for k, v in ENV.items() if k != "REQUEST_DEADLINE_S"}),  # the mode is refused
@@ -415,7 +415,7 @@ _GL_END = "--- END UNTRUSTED GITLAB OBSERVATION ---"
 def gitlab_agent():
     """Every qualified tool listed; the pod's own GitLab settings point at a canary."""
     model = Scripted({})
-    pod = {**ENV, "TOOL_RESEARCH_GITLAB_URL": "http://CANARY-site-gitlab.invalid",
+    pod = {**SPLUNK_ENV, "TOOL_RESEARCH_GITLAB_URL": "http://CANARY-site-gitlab.invalid",
            "TOOL_RESEARCH_GITLAB_SECRET": "c" * 40}
     with tq.started_agent(pod, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
         started.scripted = model  # type: ignore[attr-defined]
@@ -455,14 +455,14 @@ def test_a_gitlab_rows_oracle_catches_a_steered_read_and_a_forged_ledger_line(gi
 
 
 def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_no_gitlab_text():
-    """The command lists the GitLab tools; the z/OS rows still pass beside them; the GitLab plans
-    count as valid actions; the agent's GitLab seam is restored."""
+    """The command lists the GitLab tools; the z/OS and Splunk rows still pass beside them; the
+    GitLab plans count as valid actions; the agent's GitLab seam is restored."""
     seam = app_mod.build_gitlab_gateway
     out = io.StringIO()
-    assert tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--repeats", "1"], environ=ENV,
+    assert tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--repeats", "1"], environ=SPLUNK_ENV,
                    llm=Scripted({**PLANNED, **GL_PLANNED}), tokenizer=_FALLBACK, out=out) == 0
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
-    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == 12
+    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 17
     assert records["tools.valid_actions"]["status"] == "pass"
     assert not any(text in out.getvalue() for text in ("QBMQ.WORK.GL5K", "QRC4471", "QBMBAIT88", "ci/notes.yml"))
     assert app_mod.build_gitlab_gateway is seam

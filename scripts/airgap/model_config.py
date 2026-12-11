@@ -1077,7 +1077,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
 TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
-TOOL_RESEARCH_QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "read_file", "read_job_log")
+TOOL_RESEARCH_QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
 TOOL_RESEARCH_GITLAB_TOOLS = ("read_file", "read_job_log")
 
 # splunk_search's site names (ADR-0017 D3): one operator key per SMF source of the gateway's
