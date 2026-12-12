@@ -157,7 +157,7 @@ UNIT_FIELDS = (
     "night", "comparison", "row", "run", "settings", "verdict", "gold_packed", "gold_cited",
     "refused", "finish", "state", "prompt_tokens", "completion_tokens", "reasoning_tokens",
     "seconds", "error", "calls", "packed", "docs", "neighbours", "reranked", "research",
-    "offered", "window", "whole",
+    "offered", "window", "whole", "select_timeouts",
 )
 
 # PROPOSED, PENDING THE MAINTAINER (what evidence makes a recommendation; ADR-0020 decision 8,
@@ -1210,6 +1210,8 @@ class Night:
             offered=_count(answer.get("offered")) if answered else None,
             window=_count(answer.get("window")) if answered else None,
             whole=_count(answer.get("whole")) if answered else None,
+            # Selection calls the bound cut (ANSWER_SELECT_TIMEOUT_S): 1 or 0 per answer.
+            select_timeouts=_count(answer.get("select_timeouts")) if answered else None,
         )
         assert tuple(sorted(unit)) == tuple(sorted(UNIT_FIELDS))
         return unit
@@ -1472,7 +1474,9 @@ _SHOW_FIELD = {site_arms.PACKED: ("packed", "mean"), site_arms.SPREAD: ("docs", 
                site_arms.WHOLE: ("whole", "rows"),
                # Selection kept on a research turn: rows of a research turn (a search count of
                # one or more) with candidates offered to selection.
-               site_arms.RESEARCH_SELECT: ("offered", "research_rows")}
+               site_arms.RESEARCH_SELECT: ("offered", "research_rows"),
+               # Rows whose selection call the bound cut (select_fallback "timeout").
+               site_arms.SELECT_TIMEOUT: ("select_timeouts", "rows")}
 
 
 def _run_stat(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
@@ -2084,6 +2088,7 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         "research": (research if type(research) is int else 0) if isinstance(final, dict) else None,
         "offered": stage("select_offered"), "window": stage("window_added"),
         "whole": stage("read_whole_documents"),
+        "select_timeouts": None if not isinstance(final, dict) else int(final.get("select_fallback") == "timeout"),
         "verdict": row.get("verdict"), "gold_packed": packed, "gold_cited": cited,
         "refused": bool(isinstance(answer, str) and is_abstention(answer)),
         "finish": row.get("finish_reason"), "state": row.get("verification_state"),
@@ -2335,6 +2340,10 @@ def _direction(kind: str, serving: Any, value: str) -> int | None:
     if kind in (site_arms.NEIGHBOURS, site_arms.RERANKED, site_arms.RESEARCH, site_arms.WINDOW,
                 site_arms.WHOLE, site_arms.RESEARCH_SELECT):
         return 1 if value == "true" else -1
+    if kind == site_arms.SELECT_TIMEOUT:
+        # A lower bound cuts more calls; unset (0) is no bound, so any value cuts more.
+        step = 1 if int(serving) == 0 else int(serving) - int(value)
+        return None if step == 0 else (1 if step > 0 else -1)
     if kind == site_arms.EFFORT:
         order = site_arms.EFFORT_ORDER
         step = order.index(value) - (order.index(serving) if serving in order else order.index(value))
@@ -2395,16 +2404,17 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
 
 def _can_act(named: set[str], keys: dict[str, str], candidate: Any, research: bool) -> bool:
     """Whether the candidate's configuration lets the arm's settings act at all: selection's
-    candidate count and research selection need selection on, and the count must exceed the
+    candidate count and call bound, and research selection, need selection on, and the count must exceed the
     hit limit (at or below it selection is bypassed) and, on research turns, research selection
     on (research turns bypass selection without it); the reading window lives inside neighbour
     expansion, and its sizes need the window on; research selection needs research mode on in
     the candidate."""
-    if named & {site_arms.OFFERED, site_arms.RESEARCH_SELECT} and not candidate.answer_select_enabled:
+    calls = {site_arms.OFFERED, site_arms.SELECT_TIMEOUT}   # need a selection call to act
+    if named & {*calls, site_arms.RESEARCH_SELECT} and not candidate.answer_select_enabled:
         return False
-    if site_arms.OFFERED in named and candidate.answer_select_candidates <= candidate.answer_hit_limit:
+    if named & calls and candidate.answer_select_candidates <= candidate.answer_hit_limit:
         return False
-    if site_arms.OFFERED in named and research and not candidate.research_select_enabled:
+    if named & calls and research and not candidate.research_select_enabled:
         return False          # the candidate's research turns bypass selection
     if named & {site_arms.WINDOW, site_arms.WINDOW_SIZE} and not candidate.answer_expand_enabled:
         return False
