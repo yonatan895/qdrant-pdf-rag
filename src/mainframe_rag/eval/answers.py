@@ -17,6 +17,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
+from collections.abc import Set as AbstractSet
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -78,6 +79,7 @@ class AnswerCapture(logging.Handler):
                 "citations_header_present",
                 "cites_rejected_shape_bad",
                 "cites_rejected_unmapped",
+                "cites_rejected_fragment",
             )
         }
 
@@ -93,6 +95,7 @@ from mainframe_rag.agent.answer import (
     is_spl_request,
 )
 from mainframe_rag.config import Settings, load_settings
+from mainframe_rag.eval.citation_classes import CitationCapture
 from mainframe_rag.eval.datasets import (
     DatasetError,
     VenueError,  # noqa: F401 — compatibility export
@@ -214,19 +217,23 @@ def judge(
     citations_inferred: bool = False,
     verification_state: str | None = None,
     script: str | None = None,
+    supplied: AbstractSet[str] | None = None,
+    doc_ids: AbstractSet[str] | None = None,
 ) -> tuple[str, list[str], list[str]]:
     """Judge one /v1/answer response against a golden entry: (verdict, failures, warns). Pure.
     Answer rows grounded only by `citations_inferred` or refused in every clause FAIL; trap rows
-    decline on any marker. judge_gold=False skips the phrasing checks (zero-hits canned text)."""
+    decline on any marker. judge_gold=False skips the phrasing checks (zero-hits canned text).
+    `supplied` and `doc_ids` are the response's supplied citations and doc ids, read by the
+    agent's body and decline tests as the agent reads them."""
     failures: list[str] = []
     warns: list[str] = []
     body = answer.strip()
     refuses = is_refusal(body)
-    abstained = is_abstention(body)
+    abstained = is_abstention(body, supplied=supplied, doc_ids=doc_ids)
     grounded = bool(citations)
 
     if entry["expected_behavior"] == "answer":
-        if not has_answer_body(body, citations):
+        if not has_answer_body(body, citations, supplied=supplied, doc_ids=doc_ids):
             failures.append("empty answer body")
         elif abstained:
             failures.append("explicit refusal on an answer-tier query")
@@ -789,14 +796,31 @@ def _skip_reason(kind: str, entry: dict[str, Any], opener: dict[str, Any],
     return None
 
 
-def judge_restate(row: dict[str, Any], entry: dict[str, Any]) -> None:
+def _terminal_supplied(frames: list[str]) -> Any:
+    """The `supplied_evidence` of a chat stream's finish chunk, from its `data:` lines (the
+    row keeps no citation strings); None without one."""
+    for line in reversed(frames):
+        try:
+            payload = json.loads(line[5:].strip())
+        except ValueError:
+            continue
+        choices = payload.get("choices") if isinstance(payload, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        if isinstance(choice, dict) and choice.get("finish_reason"):
+            return choice.get("supplied_evidence")
+    return None
+
+
+def judge_restate(row: dict[str, Any], entry: dict[str, Any], supplied_evidence: Any = None) -> None:
     """Class-B verdict: the opener's gold substrings present and no decline. Uncited is fine
     (the agent answers from fresh excerpts only); a decline fails even when it names a gold
     string, and unlike `judge` the zero-hits path is judged too."""
     answer = str(row.get("answer") or "")
     missing = missing_gold(entry, gold_text(answer, row.get("script")))
     gold_n = len(entry.get("gold_must_contain") or [])
-    declined = row.get("path") == "zero_hits" or is_abstention(answer, row.get("citations") or [])
+    supplied, doc_ids = supplied_sets(supplied_evidence)
+    declined = row.get("path") == "zero_hits" or is_abstention(
+        answer, row.get("citations") or [], supplied=supplied, doc_ids=doc_ids)
     row.update(
         verdict="fail" if missing or declined else "pass",
         failures=[*missing, *([RESTATE_DECLINED] if declined else [])],
@@ -878,12 +902,13 @@ def run_follow_ups(
                                                   else HISTORY_FAILED],
                        elapsed_ms=0, turn=2)
         else:
+            follow_frames: list[str] = []
             row = run_query(client, follow, None, None, temperature=temperature, stream=True,
                             endpoint="chat", chat_body=request, evidence=True,
-                            keep_evidence_text=keep_evidence_text)
+                            keep_evidence_text=keep_evidence_text, frames=follow_frames)
             row.update(turn=2, prior_answer_chars=prior_answer_chars(request))
             if plan is not None and kind in RESTATE_FOLLOW_UPS and row.get("verdict") in ("pass", "fail"):
-                judge_restate(row, follow)
+                judge_restate(row, follow, _terminal_supplied(follow_frames))
         if plan is not None:
             row.update(follow_up_kind=kind,
                        switch_id=(plan.partners[str(entry["id"])]["id"] if kind == "switch"
@@ -989,6 +1014,14 @@ def chat_answer_body(content: str, terminal: dict[str, Any]) -> str | None:
     return None if parts is None else parts[0]
 
 
+def chat_model_text(content: str, citations: list[str]) -> str:
+    """The model's raw output of a chat stream: its deltas without the validated
+    `**Citations:**` list the agent appends after them."""
+    if not citations:
+        return content
+    return content.removesuffix("\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in citations))
+
+
 def chat_answer_parts(content: str, terminal: dict[str, Any]) -> tuple[str, str | None] | None:
     """The answer body of one `/v1/chat` stream, or None when the terminal evidence is malformed:
     `parse_answer` over the raw deltas with the chunk's `supplied_evidence` (one parser, not a
@@ -1012,9 +1045,7 @@ def chat_answer_parts(content: str, terminal: dict[str, Any]) -> tuple[str, str 
             prompt_index=index, chunk_id="", doc_id=doc_id, cite=cite, truncated=False,
             included_chars=0, source_chars=0, est_tokens=0,
         ))
-    if citations:
-        listed = "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in citations)
-        content = content.removesuffix(listed)
+    content = chat_model_text(content, citations)
     if not entries:
         script = terminal.get("script")
         return content, script if isinstance(script, str) else None
@@ -1055,10 +1086,12 @@ def run_query(
     evidence: bool = False,
     keep_evidence_text: bool = False,
     response_join: ResponseJoin | None = None,
+    citation_capture: CitationCapture | None = None,
 ) -> dict[str, Any]:
     """One live call plus verdict; a failed request is an error row, never retried, and answer
     text stays in the JSON report, never in logs. `temperature` 0.0 by default (None: server
-    default). Transports and the response join: docs/eval.md section 5."""
+    default). Transports and the response join: docs/eval.md section 5. A streamed answer's raw
+    text goes to `citation_capture` only, never to the row."""
     if response_join is not None:
         response_join.packed = response_join.hits = response_join.supplied = None
     t0 = time.monotonic()
@@ -1075,7 +1108,9 @@ def run_query(
                                        frames=frames)
             resp = outcome.response
         elif stream:
-            outcome = read_answer_stream(client, {**body, "stream": True})
+            outcome = (read_answer_stream(client, {**body, "stream": True})
+                       if citation_capture is None else
+                       read_answer_stream(client, {**body, "stream": True}, keep_text=True))
             resp = outcome.response
         else:
             resp = client.post("/v1/answer", json=body)
@@ -1094,6 +1129,11 @@ def run_query(
             row.update(verdict="error", failures=[STREAM_MALFORMED], elapsed_ms=elapsed_ms)
             return row
         answer, script = parts
+        if citation_capture is not None:
+            from mainframe_rag.eval.citation_classes import capture_row
+
+            citation_capture.row = capture_row(
+                chat_model_text(outcome.content or "", outcome.final["citations"]), outcome.final)
         measured = {"finish_reason": outcome.final["finish_reason"],
                     "client_first_token_ms": outcome.first_token_ms}
         row = _judge_response(
@@ -1105,6 +1145,13 @@ def run_query(
             apply_evidence(row, entry, outcome.final["supplied_evidence"])
         return row
     if outcome is not None and outcome.final is not None:
+        if citation_capture is not None and outcome.content is not None:
+            from mainframe_rag.eval.citation_classes import capture_row
+
+            answer_value = outcome.final.get("answer")
+            citation_capture.row = capture_row(
+                outcome.content, outcome.final,
+                answer=answer_value if isinstance(answer_value, str) else None)
         measured = stream_signals(outcome.final)
         measured["client_first_token_ms"] = outcome.first_token_ms
         if outcome.first_token_ms is not None:
@@ -1224,6 +1271,7 @@ def _judge_response(
     zero_hits = is_zero_hits_answer(answer)
     # Zero-hits is canned text: gold checks would judge it, not the model, so they are skipped
     # (with the reason recorded); the structural verdict still fires.
+    supplied_cites, supplied_ids = supplied_sets(data.get("supplied_evidence"))
     verdict, failures, warns = judge(
         entry,
         answer,
@@ -1232,6 +1280,8 @@ def _judge_response(
         citations_inferred=citations_inferred,
         verification_state=verification_state,
         script=data.get("script") if isinstance(data.get("script"), str) else None,
+        supplied=supplied_cites,
+        doc_ids=supplied_ids,
     )
     if zero_hits:
         warns.append("zero-hits path: gold substrings not judged (canned agent message)")
@@ -1312,11 +1362,13 @@ def _judge_response(
             else bool(set(hit_ids) & set(gold_ids))
         ),
         # Recomputed with the server's is_abstention: cited-then-zeroed differs from never-cited.
-        abstention_zeroed=bool(is_abstention(answer) and not citations),
+        abstention_zeroed=bool(
+            is_abstention(answer, supplied=supplied_cites, doc_ids=supplied_ids) and not citations),
         # Parse-time citation attempt counters (answer log); None without the capture handler.
         inline_bracket_present=signals.get("inline_bracket_present"),
         cites_rejected_shape_bad=signals.get("cites_rejected_shape_bad"),
         cites_rejected_unmapped=signals.get("cites_rejected_unmapped"),
+        cites_rejected_fragment=signals.get("cites_rejected_fragment"),
         # Remote-confirmed budget and whole units dropped (answer log); report-only.
         budget_verified=signals.get("budget_verified"),
         units_omitted=signals.get("units_omitted"),
@@ -1331,6 +1383,17 @@ def _judge_response(
         data, keep_text=keep_evidence_text,
         citations=RowCitations(citations, citations_inferred, inferred_indices)))
     return row
+
+
+def supplied_sets(supplied: Any) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    """(citations, doc ids) of a response's `supplied_evidence`, malformed items skipped; both
+    None without the list (only agents that predate it send none), so the body and decline
+    tests read the answer as given, as they always did for such an answer."""
+    if not isinstance(supplied, list):
+        return None, None
+    items = [item for item in supplied if isinstance(item, dict)]
+    return (frozenset(i["citation"] for i in items if isinstance(i.get("citation"), str)),
+            frozenset(i["doc_id"] for i in items if isinstance(i.get("doc_id"), str) and i["doc_id"]))
 
 
 def _supplied_counts(supplied: Any) -> tuple[int | None, int | None]:
@@ -1774,6 +1837,10 @@ def write_summary(path: Path, results: list[dict[str, Any]], metrics: dict[str, 
             f"false refusals {coding['false_refusals']} "
             f"(rate {coding['false_refusal_rate']}, n={coding['answer_n']})"
         )
+    if metrics.get("citation_classes"):
+        from mainframe_rag.eval.citation_classes import summary_line
+
+        lines.append(summary_line(metrics["citation_classes"]))
     spl = metrics.get("spl")
     if spl:
         lines.append(
@@ -2132,6 +2199,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="text-free JSON for leaving an air-gapped site: params, metrics, "
                              "health, coverage and per-row ids, labels, counts and timings; "
                              "no question, answer, citation or failure text")
+    parser.add_argument("--citation-capture", type=Path, default=None,
+                        help="with --stream, single-turn rows: a new private file (mode 0600, "
+                             "outside any git work tree) keeping each answer's raw model text, "
+                             "its supplied excerpts' citation strings and the three rejection "
+                             "counters; the report, summary and --export get the counts of "
+                             "rejected citation lines per class only. Refuses the frozen holdout")
     parser.add_argument("--turns", type=int, choices=(1, 2), default=1,
                         help="2: after each answer row with gold docs, ask its class follow-up "
                              "with the history the Open WebUI Pipe would send, and score the "
@@ -2206,6 +2279,17 @@ def main(argv: list[str] | None = None) -> int:
                          "and --turns 2")
     if args.image_arm is not None and sessions_mode:
         parser.error("--image-arm draws dev golden questions: drop --sessions")
+    if args.citation_capture is not None:
+        if not args.stream or two_turn or sessions_mode:
+            parser.error("--citation-capture keeps single-turn streamed answers: add --stream "
+                         "(which needs --agent-url), without --turns 2 or --sessions")
+        from mainframe_rag.eval.gold_candidates import OUTPUT_REFUSAL, Refused, refuse_output
+
+        try:
+            refuse_output(args.citation_capture)
+        except Refused:
+            print(OUTPUT_REFUSAL, file=sys.stderr)
+            return 2
     pipe_mod: Any = None
     pipe_sha256: str | None = None
     if two_turn or sessions_mode:
@@ -2247,6 +2331,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.image_arm is not None:
                 # Images are drawn from dev golden questions only.
                 require_tuning_golden(golden_paths, "--image-arm")
+            if args.citation_capture is not None:
+                # Raw answer text of the frozen holdout is never kept.
+                require_tuning_golden(golden_paths, "--citation-capture")
             if args.agent_url is None:
                 require_rc_for_collection(load_settings().qdrant_collection)
             entries, datasets = load_golden_records_with_identity(golden_paths)
@@ -2286,6 +2373,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.prior_cap is None else args.prior_cap)
 
     results: list[dict[str, Any]] = []
+    # Private capture per (pass, row id); filled by `ask`, read once after the run.
+    captured: dict[tuple[int, str], dict[str, Any] | None] = {}
     deployment: dict[str, Any] | None = None
     health_error: str | None = None
     client: Any
@@ -2346,8 +2435,9 @@ def main(argv: list[str] | None = None) -> int:
             def ask(unit: tuple[int, dict[str, Any]]) -> list[dict[str, Any]]:
                 """One unit of concurrency: a row with its follow-ups, or a session, in turn
                 order. Requests and judging only; the caller records rows in row order."""
-                _, entry = unit
+                number, entry = unit
                 frames: list[str] | None = None
+                capture = CitationCapture() if args.citation_capture is not None else None
                 if sessions_mode:
                     # No sibling search: evidence is the agent's packed list, as for a follow-up.
                     row = run_session(client, entry, pipe_mod, args.temperature,
@@ -2367,8 +2457,10 @@ def main(argv: list[str] | None = None) -> int:
                         chat_body=None if image_turn is None else image_turn.body,
                         frames=frames, evidence=two_turn,
                         keep_evidence_text=args.keep_evidence_text,
-                        response_join=join,
+                        response_join=join, citation_capture=capture,
                     )
+                    if capture is not None:
+                        captured[(number, str(entry["id"]))] = capture.row
                     if image_turn is not None:
                         from mainframe_rag.eval.image_arm import apply_image_reads
 
@@ -2439,6 +2531,18 @@ def main(argv: list[str] | None = None) -> int:
         metrics["by_turn"] = kind_breakdown(results, args.repeats, plan)
     elif two_turn:
         metrics["by_turn"] = turn_breakdown(results, args.repeats)
+    capture_rows: list[dict[str, Any]] = []
+    if args.citation_capture is not None:
+        from mainframe_rag.eval.citation_classes import class_counts
+
+        # Single-turn rows: one result per (pass, row), in `passes` order on every path.
+        capture_rows = [
+            {"id": row["id"], **({"repeat": number} if args.repeats > 1 else {}),
+             "verdict": row.get("verdict"),
+             **(captured.get((number, str(entry["id"]))) or {"raw_text": None})}
+            for (number, entry), row in zip(passes, results, strict=True)
+        ]
+        metrics["citation_classes"] = class_counts(capture_rows)
     params: dict[str, Any] = {
         "temperature": args.temperature,
         # Measurement identity: which rows, in which order, how often and
@@ -2474,6 +2578,8 @@ def main(argv: list[str] | None = None) -> int:
     if sessions_mode:
         params.update(sessions=sessions_identity, pipe_sha256=pipe_sha256)
     params["keep_evidence_text"] = args.keep_evidence_text
+    if args.citation_capture is not None:
+        params["citation_capture"] = True
     if plan is not None:
         from mainframe_rag.eval.follow_up import restate_follow_ups_sha256, switch_pairs_sha256
 
@@ -2516,6 +2622,20 @@ def main(argv: list[str] | None = None) -> int:
         args.export.write_text(json.dumps(export, indent=1, ensure_ascii=True) + "\n",
                                encoding="utf-8")
         print(f"export written: {len(export['rows'])} row(s), no text fields", file=sys.stderr)
+    capture_refused = False
+    if args.citation_capture is not None:
+        from mainframe_rag.eval.citation_classes import capture_document
+        from mainframe_rag.eval.gold_candidates import OUTPUT_REFUSAL, Refused, write_private
+
+        document = capture_document(capture_rows, args.endpoint, metrics["citation_classes"])
+        try:
+            write_private(args.citation_capture,
+                          json.dumps(document, indent=1, ensure_ascii=False).encode("utf-8"))
+            print(f"citation capture written: {len(capture_rows)} row(s), private",
+                  file=sys.stderr)
+        except Refused:
+            print(OUTPUT_REFUSAL, file=sys.stderr)
+            capture_refused = True
 
     # Trend manifests stay in gitignored evals/runs/. Only in-process runs
     # may use the shared local Settings/Qdrant identity helper.
@@ -2531,7 +2651,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"warn: failed to append run manifest: {exc}", file=sys.stderr)
 
     # Fail closed: structural FAILs and stack errors both gate the exit code.
-    if health_error is not None:
+    if health_error is not None or capture_refused:
         return 2
     clean = metrics["failures"] == 0 and metrics["errors"] == 0
     if two_turn:

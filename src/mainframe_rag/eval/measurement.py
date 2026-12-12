@@ -142,13 +142,17 @@ def _final_counts(final: dict[str, Any]) -> bool:
 
 
 def read_answer_stream(
-    client: Any, body: dict[str, Any], clock: Callable[[], float] = time.monotonic
+    client: Any, body: dict[str, Any], clock: Callable[[], float] = time.monotonic,
+    *, keep_text: bool = False,
 ) -> StreamOutcome:
     """POST `/v1/answer` streaming; keeps only the first delta's arrival time.
     Fails closed (docs/agent.md section 3): an `error` event, no `final`, or a
-    `final` without valid counts is a failure, never a judged answer."""
+    `final` without valid counts is a failure, never a judged answer. `keep_text`
+    also joins the token deltas into `content` (the model's raw text); a token
+    frame it cannot read leaves `content` None and never changes the outcome."""
     started = clock()
     first_token_ms: int | None = None
+    parts: list[str] | None = [] if keep_text else None
     with client.stream("POST", "/v1/answer", json=body) as response:
         if response.status_code != 200:
             response.read()
@@ -162,7 +166,7 @@ def read_answer_stream(
                 event = line[6:].strip()
                 continue
             if line.startswith("data:"):
-                if event != "token":
+                if event != "token" or parts is not None:
                     data.append(line[5:].lstrip())
                 continue
             if line:
@@ -172,6 +176,8 @@ def read_answer_stream(
             if name == "token":
                 if first_token_ms is None:
                     first_token_ms = int((clock() - started) * 1000)
+                if parts is not None:
+                    parts = _joined_delta(parts, raw)
                 continue
             if name not in ("final", "error"):
                 continue
@@ -189,8 +195,21 @@ def read_answer_stream(
                 )
             if not _final_counts(payload):
                 return StreamOutcome(failure=STREAM_MALFORMED, first_token_ms=first_token_ms)
-            return StreamOutcome(final=payload, first_token_ms=first_token_ms)
+            return StreamOutcome(final=payload, first_token_ms=first_token_ms,
+                                 content=None if parts is None else "".join(parts))
     return StreamOutcome(failure=STREAM_INCOMPLETE, first_token_ms=first_token_ms)
+
+
+def _joined_delta(parts: list[str], raw: str) -> list[str] | None:
+    """`parts` with one token frame's delta appended; None when the frame is unreadable."""
+    try:
+        delta = json.loads(raw).get("delta")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(delta, str):
+        return None
+    parts.append(delta)
+    return parts
 
 
 def _is_progress_frame(payload: dict[str, Any]) -> bool:

@@ -665,6 +665,8 @@ def execute_answer(
             abstained=parsed.abstained,
             empty_hits=False,
             script_present=bool(parsed.script),
+            supplied=prepared.evidence.allowed_citations,
+            doc_ids=prepared.evidence.doc_ids,
         )
         parsed.script_review_required = parsed.script is not None
         root_span.set_attributes({

@@ -948,8 +948,10 @@ def test_l2_expansion_off_keeps_the_buffered_request_and_row(monkeypatch):
     assert requests == [{"query": "q", "temperature": None}]
     assert isinstance(row.pop("elapsed_ms"), int)
     # Additions to the recorded output: the row records the size of the evidence the judge was
-    # given and whether any of it was cut; the run records its pool depth and judging rule.
-    assert row == {**_OFF_ROW, "judge_evidence_chars": 44, "judge_evidence_cut": False}
+    # given and whether any of it was cut, and the removed-fragment count (None: no log join);
+    # the run records its pool depth and judging rule.
+    assert row == {**_OFF_ROW, "judge_evidence_chars": 44, "judge_evidence_cut": False,
+                   "cites_rejected_fragment": None}
     assert metrics.pop("judge_evidence_rule")["version"] == "2"
     assert metrics == {**_OFF_METRICS, "pool_depth": 16,
                        "faithfulness": {**_OFF_METRICS["faithfulness"],

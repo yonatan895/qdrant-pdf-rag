@@ -34,6 +34,9 @@ class RetrievalResult:
     # Candidates offered to the selection call (pinned hits are not offered); None when no
     # selection call was made (off, bypassed, too few candidates).
     select_offered: int | None = None
+    # Why the selection call fell back (a SelectReason label), kept only while
+    # answer_select_timeout_s is set; None otherwise, so a turn without the key keeps its keys.
+    select_fallback: str | None = None
     # Chunks the reading window appended; None when the window did not run.
     window_added: int | None = None
 

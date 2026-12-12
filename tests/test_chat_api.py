@@ -1183,6 +1183,54 @@ def test_chat_research_turn_keeps_selection_with_research_select_enabled(chat_cl
     assert final["research_searches"] == 2
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("bound", "select", "expected"), [
+    (None, "error", "absent"),        # unset: the response keys of today, whatever happened
+    (1, "error", "model_error"),
+    (1, "stall", "timeout"),
+])
+def test_a_selection_fallback_names_its_reason_in_the_response_only_with_the_bound_set(
+        chat_client, monkeypatch, stream, bound, select, expected):
+    """ANSWER_SELECT_TIMEOUT_S set: a turn whose selection call fell back carries
+    `select_fallback` on its terminal frame; unset, the key never appears."""
+    import asyncio
+
+    def pool(_q, _e, _c, query, product=None, version=None, limit=8, *args, **kwargs):
+        return ([agent_hit(chunk_id=f"c{n}", text=f"Text c{n}.", page_label=str(n),
+                           cite=f"SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. c{n}")
+                 for n in range(1, limit + 1)], "nl", {"embed_ms": 1, "qdrant_ms": 1})
+
+    answer = "Answer [1].\n\nCitations:\n- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. c1\n"
+
+    class Model:
+        async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            if messages[0].content.startswith("You choose which manual excerpts"):
+                if select == "stall":
+                    await asyncio.sleep(5)
+                raise RuntimeError("upstream said: manual text")
+            return ChatResult(content=answer, finish_reason="stop", usage=TokenUsage())
+
+        async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+            yield {"type": "token", "delta": answer, "ttft_ms": 1}
+            yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage(), "ttft_ms": 1}
+
+    s = app_mod.settings
+    for name, value in (("answer_select_enabled", True), ("answer_select_candidates", 6),
+                        ("answer_hit_limit", 3), ("answer_expand_enabled", False)):
+        monkeypatch.setattr(s, name, value)
+    if bound is not None:
+        monkeypatch.setattr(s, "answer_select_timeout_s", bound)
+    monkeypatch.setattr(app_mod, "retrieve_search", pool)
+    monkeypatch.setattr(app_mod, "llm", Model())
+    resp = chat_client.post("/v1/chat", json={
+        "messages": [{"role": "user", "content": "Explain paging behaviour"}], "stream": stream})
+    assert resp.status_code == 200
+    final = answer_frames(resp.text)[-1]["choices"][0] if stream else resp.json()
+    assert final["select_offered"] == 6
+    assert final.get("select_fallback", "absent") == expected
+    assert "manual text" not in resp.text
+
+
 def _research_count(resp, stream: bool) -> object:
     """The response's `research_searches` value, or the string "absent" without the key."""
     final = answer_frames(resp.text)[-1]["choices"][0] if stream else resp.json()
@@ -2787,6 +2835,37 @@ def test_a_refused_site_template_search_names_only_its_template_and_window_too(s
     assert [d["tool"] for d in decisions] == ["cics_abends"] and decisions[0]["decision"] != "ok"
     for value in ("QX02", "LOW", "severity"):
         assert value not in caplog.text and value not in body and value not in json.dumps(final)
+
+
+def test_a_chat_holding_a_site_template_line_is_refused_a_state_of_play_and_never_recorded(
+        site_splunking, monkeypatch):
+    """ADR-0017 S13, D7: the ledger line a site template's search leaves opens with the Splunk
+    observation marker, as a fixed template's line does. So the chat's next ordinary turn is kept
+    out of the feedback store, and a state of play of that chat is refused with the fixed 422 of
+    an observation chat before any model call."""
+    from mainframe_rag.agent import state_of_play
+    from mainframe_rag.agent.splunk_tool import SPLUNK_OBSERVATION_MARKER
+
+    site_splunking.plan(json.dumps({"tool": "splunk_search", "args": {"template": "cics_abends", "parameters": {
+        "tran": "QX01", "severity": "HIGH", "min_count": 5, "earliest": "-4h", "latest": "now"}}}),
+        '{"done": true}')
+    question = "Which regions saw abends of transaction QX01?"
+    first, _ = _ask(site_splunking, question, True, tool_research=True)
+    (line,) = [row for row in first.splitlines() if "cics_abends earliest=-4h latest=now:" in row]
+    assert line.startswith(f"1. {SPLUNK_OBSERVATION_MARKER} cics_abends earliest=-4h latest=now: ")
+    history = [{"role": "user", "content": question}, {"role": "assistant", "content": first}]
+    # An ordinary turn (no tool research, nothing read): only the line in its history keeps it out.
+    _, final = _ask(site_splunking, "What is IEA500I?", True, history=history)
+    assert final["feedback_suppressed"] is True and site_splunking.feedback.records == []
+    monkeypatch.setattr(app_mod.settings, "state_of_play_enabled", True)
+    calls = (len(site_splunking.fake_llm.stream_calls), len(site_splunking.plans))
+    res = site_splunking.post("/v1/chat", json={
+        "messages": [*history, {"role": "user", "content": "State of play"}],
+        "stream": True, "state_of_play": True})
+    assert res.status_code == 422 and res.json() == dict(
+        zip(("code", "message"), state_of_play.OBSERVATION_CHAT, strict=True))
+    assert (len(site_splunking.fake_llm.stream_calls), len(site_splunking.plans)) == calls
+
 
 @pytest.fixture
 def gitlabbing(tools, monkeypatch, tmp_path):

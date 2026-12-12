@@ -883,6 +883,7 @@ def _output_log_fields(
         "citations_header_present": output.parsed.citations_header_present,
         "cites_rejected_shape_bad": output.parsed.cites_rejected_shape_bad,
         "cites_rejected_unmapped": output.parsed.cites_rejected_unmapped,
+        "cites_rejected_fragment": output.parsed.cites_rejected_fragment,
         "elapsed_ms": int((time.monotonic() - started) * 1000),
     }
     if stream:
@@ -1204,6 +1205,7 @@ def _keep_stage_counts(request: Request, found: RetrievalResult) -> None:
     """The retrieval stages' counts for the terminal frame (_stage_fields)."""
     request.state.stage_counts = {
         "select_offered": found.select_offered,
+        "select_fallback": found.select_fallback,
         "window_added": found.window_added,
         "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
     }
@@ -1212,10 +1214,11 @@ def _keep_stage_counts(request: Request, found: RetrievalResult) -> None:
 def _stage_fields(request: Request) -> dict:
     """Counts of what the answer path's optional stages did on this turn (docs/agent.md
     "Stage counts"; the scheduled site evaluation reads them): the candidates offered to the
-    selection call, the chunks the reading window added, the documents read whole. Each key
+    selection call, the chunks the reading window added, the documents read whole; and, only
+    while ANSWER_SELECT_TIMEOUT_S is set, the selection fallback's fixed reason label. Each key
     only when its stage ran, so a turn where none did keeps its response keys."""
     counts = getattr(request.state, "stage_counts", None) or {}
-    return {key: value for key, value in counts.items() if isinstance(value, int)}
+    return {key: value for key, value in counts.items() if isinstance(value, int | str)}
 
 
 def _json_with(response: Response | None, body: BaseModel, extra: dict):

@@ -955,7 +955,8 @@ def test_answer_capture_keeps_answer_lines_only() -> None:
                                 inline_bracket_present=False,
                                 citations_header_present=True,
                                 cites_rejected_shape_bad=1,
-                                cites_rejected_unmapped=2))
+                                cites_rejected_unmapped=2,
+                                cites_rejected_fragment=3))
     cap.emit(_answer_log_record(action="answer_alert", alert="finish_reason_non_stop"))
     cap.emit(logging.LogRecord("agent", logging.INFO, __file__, 0, "not json", None, None))
     cap.emit(_answer_log_record(request_id="", query_complexity="simple"))
@@ -968,7 +969,8 @@ def test_answer_capture_keeps_answer_lines_only() -> None:
                                   "inline_bracket_present": False,
                                   "citations_header_present": True,
                                   "cites_rejected_shape_bad": 1,
-                                  "cites_rejected_unmapped": 2}}
+                                  "cites_rejected_unmapped": 2,
+                                  "cites_rejected_fragment": 3}}
 
 
 class _StubClient:
@@ -1062,6 +1064,12 @@ def test_run_query_without_signals_leaves_nones() -> None:
     assert row["cites_rejected_unmapped"] is None
     assert row["budget_verified"] is None
     assert row["units_omitted"] is None
+
+
+def test_run_query_carries_the_removed_fragment_count() -> None:
+    signals = {"r1": {"cites_rejected_fragment": 3}}
+    assert run_query(_StubClient(_answer_payload()), _entry(), signals)["cites_rejected_fragment"] == 3
+    assert run_query(_StubClient(_answer_payload()), _entry())["cites_rejected_fragment"] is None
 
 
 # ------------------------------------------------- WHY taxonomy

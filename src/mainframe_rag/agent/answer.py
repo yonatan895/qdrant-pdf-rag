@@ -12,6 +12,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Iterator, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -127,12 +128,14 @@ class ParsedAnswer(BaseModel):
     verification_state: str | None = None
     script_review_required: bool = False
     # Citation telemetry kept out of the response contract (the eval joins it from the answer log).
-    # shape_bad: lines failing the citation shape; unmapped: shape-valid but not supplied. Presence
+    # shape_bad: lines failing the citation shape; unmapped: shape-valid but not supplied;
+    # fragment: doc-id-led body lines outside the shape, removed from the answer. Presence
     # signals read the fence-processed content, not the header-stripped body.
     inline_bracket_present: bool = False
     citations_header_present: bool = False
     cites_rejected_shape_bad: int = 0
     cites_rejected_unmapped: int = 0
+    cites_rejected_fragment: int = 0
 
 
 # Fixed labels only: upstream error text never becomes a label or log text.
@@ -281,10 +284,36 @@ def _names_something(subject: str) -> bool:
     return _LETTER_RE.search(_INLINE_INDEX_RE.sub("", subject)) is not None
 
 
-def is_structured_decline(answer_body: str, citations: Sequence[str] = ()) -> bool:
+def _judged_text(
+    text: str, supplied: AbstractSet[str] | None, doc_ids: AbstractSet[str] | None
+) -> str:
+    """The text the body and decline tests read: the model's text without the lines the
+    citation classifier counts as not validated (citation-shaped, or led by a doc id, and not a
+    supplied citation). The shown answer keeps those lines; only these tests skip them, so they
+    decide by a line's shape (docs/agent.md#5-citation-validation). `supplied` and `doc_ids`
+    are the answer's supplied citations and doc ids. A caller that has neither (both None)
+    reads `text` as given, as these tests always read an answer without its supplied list."""
+    from mainframe_rag.agent.cites import split_unauthorized_citations
+
+    if supplied is None and doc_ids is None:
+        return text
+    return split_unauthorized_citations(text, supplied or frozenset(), doc_ids or frozenset())[0]
+
+
+def is_structured_decline(
+    answer_body: str,
+    citations: Sequence[str] = (),
+    *,
+    supplied: AbstractSet[str] | None = None,
+    doc_ids: AbstractSet[str] | None = None,
+) -> bool:
     """True when the response leads with DECLINE_PREFIX plus a named subject and cites nothing.
     Leading headings are scaffolding; a bare prefix line takes its subject from the next prose
     line; uncited text after the lead is the permitted coverage note."""
+    return _structured_decline(_judged_text(answer_body, supplied, doc_ids), citations)
+
+
+def _structured_decline(answer_body: str, citations: Sequence[str]) -> bool:
     pairs = list(_prose_line_pairs(answer_body, citations))
     while pairs and _HEADING_RE.match(pairs[0][1].strip()) and not _lead_sentence(pairs[0][1]).startswith(_DECLINE_KEY):
         pairs.pop(0)
@@ -304,11 +333,18 @@ def is_structured_decline(answer_body: str, citations: Sequence[str] = ()) -> bo
     return not any(_INLINE_INDEX_RE.search(line) for line in lines)
 
 
-def is_abstention(answer_body: str, citations: Sequence[str] = ()) -> bool:
+def is_abstention(
+    answer_body: str,
+    citations: Sequence[str] = (),
+    *,
+    supplied: AbstractSet[str] | None = None,
+    doc_ids: AbstractSet[str] | None = None,
+) -> bool:
     """True for a structured decline, or when every substantive clause (after citation/label
     scaffolding and bare "See [n]" pointers) is a refusal. `citations` are the validated
-    citation lines, as in has_answer_body."""
-    if is_structured_decline(answer_body, citations):
+    citation lines, as in has_answer_body; `supplied` and `doc_ids` as in _judged_text."""
+    answer_body = _judged_text(answer_body, supplied, doc_ids)
+    if _structured_decline(answer_body, citations):
         return True
     if not is_refusal(answer_body):
         return False
@@ -392,9 +428,16 @@ def _prose_lines(answer: str, citations: Sequence[str]) -> Iterator[str]:
 _LEADING_INDEX_RE = re.compile(r"^(?:\s*(?:[>*•-]|\d+[.)]))*\s*\[\s*\d+(?:\s*,\s*\d+)*\s*\]")
 
 
-def has_answer_body(answer: str, citations: list[str]) -> bool:
-    """Recognize parsed prose beyond citation scaffolding, without a length floor."""
-    return next(_prose_lines(answer, citations), None) is not None
+def has_answer_body(
+    answer: str,
+    citations: list[str],
+    *,
+    supplied: AbstractSet[str] | None = None,
+    doc_ids: AbstractSet[str] | None = None,
+) -> bool:
+    """Recognize parsed prose beyond citation scaffolding, without a length floor; `supplied`
+    and `doc_ids` as in _judged_text."""
+    return next(_prose_lines(_judged_text(answer, supplied, doc_ids), citations), None) is not None
 
 
 def verification_state_for(
@@ -406,17 +449,20 @@ def verification_state_for(
     abstained: bool,
     empty_hits: bool,
     script_present: bool = False,
+    supplied: AbstractSet[str] | None = None,
+    doc_ids: AbstractSet[str] | None = None,
 ) -> VerificationState:
     """Map a finalized answer to its verification state. Order is load-bearing: empty hits, then
     unfinished generation (a cut-off refusal is incomplete), refusal, then body and citations;
-    inferred-only provenance is a draft, as is a script without prose."""
+    inferred-only provenance is a draft, as is a script without prose. `supplied` and
+    `doc_ids` are the answer's evidence, as in has_answer_body."""
     if empty_hits:
         return "insufficient_evidence"
     if finish_reason != "stop":
         return "generation_incomplete"
     if abstained:
         return "insufficient_evidence"
-    if not has_answer_body(answer, citations):
+    if not has_answer_body(answer, citations, supplied=supplied, doc_ids=doc_ids):
         return "unverified_draft" if script_present else "generation_incomplete"
     if not citations or citations_inferred:
         return "unverified_draft"
@@ -871,6 +917,12 @@ class PromptEvidence:
             if entry.prompt_index == index:
                 return entry.cite
         return None
+
+    @property
+    def doc_ids(self) -> frozenset[str]:
+        """Supplied doc ids: filename-stem ids have no fixed shape, so they extend citation-shape
+        recognition."""
+        return frozenset(e.doc_id for e in self.entries if e.doc_id)
 
     @property
     def supplied_count(self) -> int:
@@ -2672,8 +2724,7 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     )
 
     allowed_citations = evidence.allowed_citations
-    # Filename-stem doc ids have no fixed shape: supplied ones extend citation-shape recognition.
-    doc_ids = frozenset(e.doc_id for e in evidence.entries if e.doc_id)
+    doc_ids = evidence.doc_ids
 
     # One left-to-right pass over fences (per-fence replacement would be O(n^2)).
     scripts: list[tuple[str, str]] = []
@@ -2734,17 +2785,24 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
                     inferred_indices.append(idx)
                     citations_inferred = True
 
-    body, body_rejected = split_unauthorized_citations(body, allowed_citations, doc_ids)
+    # The shown body is the extraction's body: nothing is removed for looking like a citation
+    # (the validated list is the only checked part). Its not-validated lines are only counted.
+    body_rejected = split_unauthorized_citations(body, allowed_citations, doc_ids)[1]
+    cites_rejected_fragment = 0
     for c in body_rejected:
-        # Docno-led pasted fragments are noise; only shape-valid lines count as unmapped.
-        if c in rejected_seen or not is_citation_shaped(c, doc_ids):
+        # Only shape-valid lines count as unmapped; doc-id-led fragments outside the shape (pasted
+        # heading paths, citations in a form the shape does not read) count on their own.
+        if c in rejected_seen:
             continue
         rejected_seen.add(c)
-        cites_rejected_unmapped += 1
+        if is_citation_shaped(c, doc_ids):
+            cites_rejected_unmapped += 1
+        else:
+            cites_rejected_fragment += 1
 
     # Zero citations on abstention, so a refusal citing unsupporting chunks never looks grounded.
     # Enforced here, not by prompt, so every consumer inherits it.
-    abstained = is_abstention(body, citations)
+    abstained = is_abstention(body, citations, supplied=allowed_citations, doc_ids=doc_ids)
     if abstained:
         citations = []
         citations_inferred = False
@@ -2762,6 +2820,7 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
         citations_header_present=citations_header_present,
         cites_rejected_shape_bad=cites_rejected_shape_bad,
         cites_rejected_unmapped=cites_rejected_unmapped,
+        cites_rejected_fragment=cites_rejected_fragment,
     )
 
 
