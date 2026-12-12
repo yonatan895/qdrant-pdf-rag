@@ -2567,7 +2567,7 @@ def _rt_ingest(corpus: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
     monkeypatch.setattr(run_ingest, "ProcessPoolExecutor",
-                        lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+                        lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers))
     store = PublishFake()
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: store)
     assert run_ingest.main(["--src", str(corpus), "--progress", str(tmp_path / "inventory.jsonl"),

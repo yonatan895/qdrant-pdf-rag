@@ -42,7 +42,7 @@ def _parse_in_threads(monkeypatch):
 
     monkeypatch.setattr(
         run_ingest, "ProcessPoolExecutor",
-        lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers),
+        lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers),
     )
 
 

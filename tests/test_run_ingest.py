@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import ClassVar
 
@@ -274,6 +275,104 @@ def test_crashes_separated_by_returned_parses_never_reach_the_bound(tmp_path, mo
         (s, "error" if s in bad else "dry") for s in stems)
 
 
+def _served_embed_corpus(tmp_path, monkeypatch, crash_stems=(), fail_stems=()):
+    """Synthetic manuals parsed by real spawn workers that embed through the vLLM-shaped
+    embedder (tests/helpers_ingest_crash_worker.py), each document over more than one request."""
+    from scripts.make_synthetic_pdf import build
+
+    from mainframe_rag.ingest import run_ingest
+    from tests.helpers_ingest_crash_worker import (
+        CRASH_PARSE_STEMS_ENV,
+        EMBED_FAIL_STEMS_ENV,
+        served_embed_parse_one,
+    )
+
+    corpus = tmp_path / "corpus"
+    stems = ["SA22-7000-00", "SA22-7010-00", *fail_stems]
+    for n, stem in enumerate(stems):
+        build(corpus / f"{stem}.pdf", doc_id=stem, title=f"Synthetic Reference {n}",
+              message_id=f"IEA{n}00I")
+    fake = _FakeQdrant()
+    monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
+    monkeypatch.setattr(run_ingest, "_parse_one", served_embed_parse_one)
+    monkeypatch.setenv(CRASH_PARSE_STEMS_ENV, ",".join(crash_stems))
+    monkeypatch.setenv(EMBED_FAIL_STEMS_ENV, ",".join(fail_stems))
+    for name, value in {
+        "EMBED_MODE": "vllm", "EMBED_BASE_URL": "http://embed.invalid/v1", "EMBED_MODEL": "m",
+        "EMBED_MODEL_REVISION": "r", "DENSE_DIM": "256", "EMBED_REQUEST_MAX_INPUTS": "2",
+        "EMBED_API_KEY": "KEY-CANARY-7f3c",
+    }.items():
+        monkeypatch.setenv(name, value)
+    return corpus
+
+
+def _logged_lines(capfd) -> list[dict]:
+    """Every line the run wrote to stderr (parent and spawn workers share fd 2), each one whole
+    JSON object in the parent's compact form; no key or manual text in any of them."""
+    err = capfd.readouterr().err
+    assert "KEY-CANARY-7f3c" not in err and "invented lookaside facility" not in err
+    lines = [line for line in err.splitlines() if line.strip()]
+    events = [json.loads(line) for line in lines]
+    assert [json.dumps(e, separators=(",", ":")) for e in events] == lines
+    return events
+
+
+@pytest.mark.parametrize(("level", "summaries"), [("INFO", 2), ("WARNING", 0)])
+def test_spawn_workers_log_in_the_parent_format_at_its_level(
+    tmp_path, monkeypatch, capfd, level, summaries
+):
+    """A parse worker's lines reach the ingest output as the parent's do: one embedding summary
+    per document embedded and one warning per failed request, envelope and level as the
+    parent's lines, nothing doubled; no line per HTTP request."""
+    corpus = _served_embed_corpus(tmp_path, monkeypatch, fail_stems=["SA22-7020-00"])
+    progress = tmp_path / "inventory.jsonl"
+    assert main(["--src", str(corpus), "--progress", str(progress), "--workers", "2",
+                 "--log-level", level]) == 1
+    events = _logged_lines(capfd)
+    records = {json.loads(l)["path"].rsplit("/", 1)[1]: json.loads(l)
+               for l in progress.read_text().splitlines() if l.strip()}
+    assert records.pop("SA22-7020-00.pdf")["status"] == "error"
+    records = list(records.values())
+    assert [r["status"] for r in records] == ["upserted", "upserted"]
+
+    [failed] = [e for e in events if e.get("action") == "embed_request"]
+    assert (failed["result"], failed["status"], failed["level"], failed["logger"]) == (
+        "error", 503, "WARNING", "embed")
+    assert not [e for e in events if e["logger"] == "httpx2"]
+    embedded = [e for e in events if e.get("action") == "embed_requests"]
+    assert len(embedded) == summaries
+    if summaries:
+        assert sorted(e["inputs"] for e in embedded) == sorted(r["chunks"] for r in records)
+        assert all(e["requests"] == -(-e["inputs"] // 2) for e in embedded)
+        [done] = [e for e in events if e.get("action") == "done"]
+        for event in [*embedded, failed, done]:
+            assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", event["ts"])
+        assert {e["level"] for e in embedded} == {"INFO"}
+        assert {e["logger"] for e in embedded} == {"embed"} and done["logger"] == "ingest"
+    else:
+        assert all(e["level"] in ("WARNING", "ERROR", "CRITICAL") for e in events)
+
+
+def test_a_rebuilt_parse_pool_keeps_the_worker_logging(tmp_path, monkeypatch, capfd):
+    """A worker of the pool rebuilt after a crash logs as the first pool's workers do."""
+    corpus = _served_embed_corpus(tmp_path, monkeypatch, crash_stems=["SA22-7000-00"])
+    progress = tmp_path / "inventory.jsonl"
+    assert main(["--src", str(corpus), "--progress", str(progress), "--workers", "1"]) == 1
+    events = _logged_lines(capfd)
+    records = {json.loads(l)["path"].rsplit("/", 1)[1]: json.loads(l)
+               for l in progress.read_text().splitlines() if l.strip()}
+    assert records["SA22-7000-00.pdf"]["error_type"] == "BrokenProcessPool"
+    survivor = records["SA22-7010-00.pdf"]
+    assert survivor["status"] == "upserted"
+    # One worker takes the crasher first, so the survivor's parse fails with the first pool and
+    # is requeued: its embedding ran in a rebuilt pool.
+    [requeued] = [i for i, e in enumerate(events)
+                  if e.get("action") == "parse_requeued" and e["path"] == survivor["path"]]
+    embedded = [(i, e) for i, e in enumerate(events) if e.get("action") == "embed_requests"]
+    assert [e["inputs"] for _i, e in embedded] == [survivor["chunks"]]
+    assert embedded[0][0] > requeued
+
+
 def _session_processes(sid: int) -> dict[int, str]:
     """Live (non-zombie) processes in session `sid` -> state; reparented orphans keep the session,
     so this finds every descendant of a `start_new_session` child."""
@@ -397,7 +496,7 @@ class _CrashSemanticsPool:
     submissions: ClassVar[list[tuple[str, bool, list[tuple[str, bool]]]]] = []
     seen: ClassVar[set[str]] = set()
 
-    def __init__(self, max_workers=None, mp_context=None):
+    def __init__(self, max_workers=None, mp_context=None, **_):
         import queue
         import threading
 
@@ -745,7 +844,7 @@ def test_private_copy_enospc_fails_only_that_document_and_leaves_no_scratch(tmp_
     monkeypatch.setattr(run_ingest, "_worker_settings", None)
 
     class _InlinePool(ThreadPoolExecutor):
-        def __init__(self, max_workers=None, mp_context=None):
+        def __init__(self, max_workers=None, mp_context=None, **_):
             super().__init__(max_workers=max_workers)
 
     monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", _InlinePool)

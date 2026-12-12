@@ -1,9 +1,11 @@
 """Test-only crash injection for ingest: a publisher process that terminates
 after an acknowledged durable boundary, a parse worker that dies mid-run, and
-a parse that never returns (a run interrupted while workers are busy)."""
+a parse that never returns (a run interrupted while workers are busy). Also a
+parse worker that embeds through the vLLM-shaped embedder without a server."""
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import sys
@@ -98,6 +100,43 @@ def crashing_parse_one(task):
     stems = os.environ.get(CRASH_PARSE_STEMS_ENV, "").split(",")
     if Path(task.path).stem in stems:
         os._exit(70)  # No exception, no cleanup: the pool sees a dead process.
+    return run_ingest._parse_one(task)
+
+
+EMBED_FAIL_STEMS_ENV = "TEST_EMBED_FAIL_STEMS"
+_served_embed = {"fail": False}  # per worker process: the document being parsed fails its POSTs
+
+
+def served_embed_parse_one(task):
+    """Spawn-worker stand-in for run_ingest._parse_one: the real parse and the real
+    VllmEmbedder, whose dense POSTs are answered in-process (every vector 0.1 at DENSE_DIM) and
+    whose sparse leg is the hash encoder (the unit lane has no BM25 weights). A stem listed in
+    TEST_CRASH_PARSE_STEMS kills the worker as crashing_parse_one does; for one listed in
+    TEST_EMBED_FAIL_STEMS every dense POST answers 503."""
+    import httpx2
+
+    from mainframe_rag.ingest import embed, run_ingest
+
+    stem = Path(task.path).stem
+    if stem in os.environ.get(CRASH_PARSE_STEMS_ENV, "").split(","):
+        os._exit(70)
+    _served_embed["fail"] = stem in os.environ.get(EMBED_FAIL_STEMS_ENV, "").split(",")
+    if run_ingest._worker_embedder is None:
+        settings = run_ingest._load_worker_settings()
+
+        def answer(request):
+            if _served_embed["fail"]:
+                return httpx2.Response(503)
+            inputs = json.loads(request.content)["input"]
+            data = [{"index": i, "embedding": [0.1] * settings.dense_dim} for i in range(len(inputs))]
+            return httpx2.Response(200, json={"data": data})
+
+        class HashSparseEmbedder(embed.VllmEmbedder):
+            def sparse(self, texts):
+                return embed.hash_sparse_embed(texts)
+
+        client = httpx2.Client(transport=httpx2.MockTransport(answer))
+        run_ingest._worker_embedder = HashSparseEmbedder(settings, client=client)
     return run_ingest._parse_one(task)
 
 

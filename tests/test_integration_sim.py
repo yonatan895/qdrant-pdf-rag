@@ -1837,7 +1837,7 @@ def test_forced_migration_retry_retains_verified_document_on_real_qdrant(qdrant_
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
     monkeypatch.setenv("INGEST_UPSERT_STREAMS", "1")
-    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers))
     corpus = tmp_path / "corpus"
     corpus.mkdir()
     build(corpus / "a.pdf", doc_id="SA22-7000-00")
@@ -2100,7 +2100,7 @@ def test_document_completion_conforms_to_the_model_on_real_server(qdrant_url, tm
     monkeypatch.setenv("QDRANT_URL", qdrant_url)
     # Parse in threads, as the unit lane does, so the recorder sees one process.
     monkeypatch.setattr(run_ingest, "ProcessPoolExecutor",
-                        lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+                        lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers))
     client = QdrantClient(url=qdrant_url, timeout=30)
     world = World(tmp_path, monkeypatch, client=client, alias=PUBLISH_ALIAS)
     try:
@@ -2390,7 +2390,7 @@ def test_interrupted_first_build_resumes_on_real_qdrant_only_under_reingest(
                         ("EMBED_MODEL_REVISION", ""), ("INGEST_ALIAS_PUBLISH", "true")):
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(run_ingest, "ProcessPoolExecutor",
-                        lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+                        lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers))
     original_parse, original_upsert = run_ingest._parse_one, run_ingest._upsert_one
     parsed: list[str] = []
     fail = {"beta": True}
