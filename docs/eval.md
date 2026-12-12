@@ -1422,7 +1422,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
   operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual,
-  selection and its candidate count, neighbour expansion, the reading window and its sizes,
+  selection, its candidate count and its call bound, neighbour expansion, the reading window and its sizes,
   whole reading, reasoning effort, thinking reserve, rerank, research mode, its limits and its
   selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
@@ -1530,7 +1530,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   numbers. For a kind read as a mean or a median (depth, chunks per manual, effort, the
   research limits, the research packed cap) an arm that changes nothing still moves past
   both baselines by chance in about a third of comparisons, so the gate voids little there:
-  the verdict rule, not this gate, carries the false-recommendation rate. Selection and the
+  the verdict rule, not this gate, carries the false-recommendation rate. Selection, its call bound and the
   thinking reserve have no row field: an arm of only those keys
   is recommended on the process read-back alone (its start-up list shows the value took),
   and the page says so.

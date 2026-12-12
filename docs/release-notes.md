@@ -1055,3 +1055,18 @@ prompt, response and log line is unchanged. The rule is proposed as an
 amendment of ADR-0017 (S13) and ADR-0015.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-12 Candidate selection's call may be bounded, off by default
+
+The operational site tunable `ANSWER_SELECT_TIMEOUT_S` (whole seconds, 1 to 299)
+bounds an ordinary turn's candidate-selection call: a call still running then is
+cancelled and the turn packs the retrieval order, as a failed selection does.
+While it is set, a turn whose selection fell back adds `select_fallback` (its
+fixed reason label) to the terminal response, and the trace's
+`rag.select_reason` is `timeout` for a cut call. A research turn keeping
+selection takes the smaller of the key and `RESEARCH_STAGE_BUDGET_S`. A
+scheduled-evaluation arm may set it. Unset, every request and response is
+unchanged ([deploy](deploy.md#select-timeout),
+[selection](agent.md#candidate-selection)).
+
+Nothing is removed from the extension surface.

@@ -2830,6 +2830,140 @@ async def test_selection_cancellation_is_not_a_fallback():
     assert llm.answer_calls == []
 
 
+class _StallingSelectLLM(_SelectLLM):
+    """The selection call answers after `select_s` seconds and records whether it was
+    cancelled; every other call answers at once."""
+
+    def __init__(self, select_s: float, reply: str = "[5, 2]"):
+        super().__init__(reply)
+        self.select_s = select_s
+        self.cancelled = False
+
+    async def chat(self, messages, reasoning_effort=None, temperature=None):
+        import asyncio
+
+        if "Candidate excerpts:" not in messages[-1].content:
+            return super().chat(messages, reasoning_effort, temperature)
+        self.select_calls.append({"messages": messages})
+        try:
+            await asyncio.sleep(self.select_s)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return ChatResult(content=self.reply, finish_reason="stop", usage=TokenUsage())
+
+
+@pytest.mark.anyio
+async def test_a_selection_call_slower_than_its_bound_falls_back_at_the_bound(caplog):
+    """ANSWER_SELECT_TIMEOUT_S cuts the call at the bound (the call is cancelled, not left
+    running), packs the failure order with its own reason and the answer still completes."""
+    import asyncio
+
+    search = _WideSearch({_SELECT_Q: [_cand(n) for n in range(1, 9)]})
+    llm = _StallingSelectLLM(10.0)
+    root = _recording_root()
+    started = asyncio.get_running_loop().time()
+    with caplog.at_level("WARNING"):
+        out = await asyncio.wait_for(execute_answer_core(
+            AnswerCoreInput(query=_SELECT_Q),
+            _select_deps(llm, search, answer_select_timeout_s=1), parent_span=root), 5)
+    assert 0.9 < asyncio.get_running_loop().time() - started < 1.5
+    assert llm.cancelled and len(llm.select_calls) == 1 and len(llm.answer_calls) == 1
+    assert _ids(out.hits) == ["C1", "C2", "C3"]
+    assert out.answer == "An answer [1]."
+    assert _select_attributes(root) == {
+        "rag.select_mode": "fallback", "rag.select_reason": "timeout",
+        "rag.select_candidates": 6, "rag.select_selected": 0, "rag.select_pinned": 0,
+    }
+    assert [record.getMessage() for record in caplog.records
+            if record.name == "mainframe_rag.agent.answer_select"] == [
+        "candidate selection failed (TimeoutError); packing the retrieval order"]
+
+
+@pytest.mark.anyio
+async def test_unset_selection_bound_waits_for_the_call_as_before():
+    """Unset (0, the default) is no bound of the stage's own: a slow call still selects."""
+    search = _WideSearch({_SELECT_Q: [_cand(n) for n in range(1, 9)]})
+    llm = _StallingSelectLLM(0.3)
+    root = _recording_root()
+    deps = _select_deps(llm, search)
+    assert deps.settings.answer_select_timeout_s == 0
+    out = await execute_answer_core(AnswerCoreInput(query=_SELECT_Q), deps, parent_span=root)
+    assert not llm.cancelled
+    assert _ids(out.hits) == ["C5", "C2", "C1"]
+    assert _select_attributes(root)["rag.select_mode"] == "selected"
+
+
+def _sse_answer(content: str) -> bytes:
+    chunk = {"choices": [{"index": 0, "delta": {"role": "assistant", "content": content},
+                          "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
+    return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("llm_stream", [False, True])
+async def test_the_bound_cancels_the_upstream_selection_call_and_releases_its_connection(llm_stream):
+    """The real model client against a stand-in that sends headers and then stalls on the
+    selection call only: at the bound the client closes that connection (the stand-in sees the
+    close before the answer call arrives), sends no recovery request, and the answer call gets
+    the pool's only connection."""
+    import asyncio
+
+    events: list[str] = []
+    closed = asyncio.Event()
+
+    async def handle(reader, writer):
+        try:
+            while True:
+                head = await reader.readuntil(b"\r\n\r\n")
+                length = int(re.search(rb"(?i)content-length: *(\d+)", head).group(1))
+                body = await reader.readexactly(length)
+                if b"Candidate excerpts:" in body:
+                    events.append("select")
+                    writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n"
+                                 b"transfer-encoding: chunked\r\n\r\n")
+                    await writer.drain()
+                    while await reader.read(65536):
+                        pass                      # stalls until the client closes
+                    events.append("select closed")
+                    closed.set()
+                    return
+                events.append("answer")
+                payload = _sse_answer("An answer [1].")
+                writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n"
+                             b"content-length: " + str(len(payload)).encode() + b"\r\n\r\n" + payload)
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            return
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    pool = httpx2.AsyncClient(timeout=30.0, transport=httpx2.AsyncHTTPTransport(
+        retries=0, limits=httpx2.Limits(max_connections=1, max_keepalive_connections=1)))
+    try:
+        settings = _settings(answer_select_enabled=True, answer_hit_limit=3,
+                             answer_select_candidates=6, answer_select_timeout_s=1,
+                             llm_stream=llm_stream).model_copy(
+            update={"llm_base_url": f"http://127.0.0.1:{port}/v1"})
+        search = _WideSearch({_SELECT_Q: [_cand(n) for n in range(1, 9)]})
+        deps = AnswerCoreDeps(settings=settings,
+                              llm=ModelAdapter(HttpxLLMClient(settings, client=pool)), retrieve=search)
+        started = asyncio.get_running_loop().time()
+        out = await asyncio.wait_for(execute_answer_core(AnswerCoreInput(query=_SELECT_Q), deps), 10)
+        assert 0.9 < asyncio.get_running_loop().time() - started < 3.0
+        await asyncio.wait_for(closed.wait(), 5)
+    finally:
+        await pool.aclose()
+        server.close()
+        await server.wait_closed()
+    assert events == ["select", "select closed", "answer"]
+    assert out.answer == "An answer [1]."
+    assert _ids(out.hits) == ["C1", "C2", "C3"]
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("query,pool,overrides,reason,asked", [
     ("IEA500I rejected", 8, {}, "identifier", None),
