@@ -883,6 +883,7 @@ def _output_log_fields(
         "citations_header_present": output.parsed.citations_header_present,
         "cites_rejected_shape_bad": output.parsed.cites_rejected_shape_bad,
         "cites_rejected_unmapped": output.parsed.cites_rejected_unmapped,
+        "cites_rejected_fragment": output.parsed.cites_rejected_fragment,
         "elapsed_ms": int((time.monotonic() - started) * 1000),
     }
     if stream:

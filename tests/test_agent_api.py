@@ -2554,6 +2554,21 @@ def test_answer_audit_log_with_chat_result(client, monkeypatch, caplog):
     assert audit["cites_rejected_unmapped"] == 1
 
 
+def test_answer_log_counts_removed_citation_fragments_without_their_text(client, monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setattr(app_mod, "llm", ChatStub(
+        "Reissue command.\n\nCitations:\n" + "\n".join(_CURLY_QUOTED_LINES) + "\n"
+    ))
+    with caplog.at_level(logging.INFO):
+        assert client.post("/v1/answer", json={"query": "IEA500I"}).status_code == 200
+
+    audit = _json_logs(caplog, action="answer")[-1]
+    assert (audit["cites_rejected_shape_bad"], audit["cites_rejected_unmapped"]) == (0, 0)
+    assert audit["cites_rejected_fragment"] == 2
+    assert "Spindle" not in caplog.text
+
+
 def test_answer_alert_on_non_stop_finish_reason(client, monkeypatch, caplog):
     import logging
 
@@ -4593,6 +4608,69 @@ def test_parse_answer_unsupplied_generic_stem_citation_is_not_a_body():
     prose = "well-known behavior applies, but only when SMS is active, see below."
     assert is_citation_shaped(prose) is False
     assert parse_answer(prose, evidence).answer == prose
+
+
+_SPINDLE_CITE = "GC99-1111-02 Invented Spindle Guide, Chapter 3. Spindle setup > Spindle limits, p. 41"
+# A citation list written with the heading in curly quotes and the comma inside the closing
+# quote: no line has the ", p." tail, so none is citation-shaped and the block ends at once.
+_CURLY_QUOTED_LINES = (
+    "GC99-1111-02 Invented Spindle Guide, Ch. 3 \u201cSpindle setup > Spindle limits,\u201d p. 41",
+    "GC99-1111-02 Invented Spindle Guide, Ch. 3 \u201cSpindle setup > Spindle stops,\u201d p. 44",
+)
+
+
+def test_parse_answer_counts_unrecognised_citation_lines_it_removes():
+    content = "Lower the spindle limit first.\n\nCitations:\n" + "\n".join(_CURLY_QUOTED_LINES) + "\n"
+    parsed = parse_answer(content, make_evidence([_SPINDLE_CITE]))
+    assert parsed.answer == "Lower the spindle limit first."
+    assert parsed.citations == []
+    assert (parsed.cites_rejected_shape_bad, parsed.cites_rejected_unmapped) == (0, 0)
+    assert parsed.cites_rejected_fragment == 2
+
+
+def _state(parsed):
+    return verification_state_for(
+        answer=parsed.answer, citations=parsed.citations, citations_inferred=parsed.citations_inferred,
+        finish_reason="stop", abstained=parsed.abstained, empty_hits=False,
+    )
+
+
+# Prose led by a hyphenated word that ends in an inline reference to a supplied document.
+_INLINE_PROSE = (
+    "- Spindle-wide locking holds every spindle on the bench, idle ones included, until the "
+    "operator releases it, so plan the release before the next run (GC99-1111-02, p. 41)."
+)
+_INVENTED_ENTRIES = (
+    "- Bench-wide GC99-7777-01 Invented Bench Notes, Locks > Release, page 3 (GC99-1111-02, p. 41).",
+    "- Spindle-wide GC99-8888-01 Invented Spindle Notes, Stops > Reset, page 4 (GC99-1111-02, p. 41).",
+)
+
+
+def test_parse_answer_today_removes_hyphen_led_lines_ending_in_a_supplied_reference():
+    """Today's behaviour, not the wanted one: a body line led by a hyphenated word and ending in
+    a reference reads as a stem citation, so prose and an invented entry alike are removed and
+    counted as unmapped."""
+    evidence = _stem_evidence([("GC99-1111-02", _SPINDLE_CITE)])
+    cited = f"\n\nCitations:\n- {_SPINDLE_CITE}\n"
+    for line in (_INLINE_PROSE, _INVENTED_ENTRIES[0]):
+        parsed = parse_answer(f"Release the lock.\n{line}{cited}", evidence)
+        assert parsed.answer == "Release the lock.", line
+        assert parsed.citations == [_SPINDLE_CITE] and _state(parsed) == "accepted", line
+        assert (parsed.cites_rejected_unmapped, parsed.cites_rejected_fragment) == (1, 0), line
+    parsed = parse_answer("Release the lock.\n- Sources:\n" + "\n".join(_INVENTED_ENTRIES) + cited, evidence)
+    assert parsed.answer == "Release the lock.\n- Sources:"
+    assert (parsed.cites_rejected_unmapped, parsed.cites_rejected_fragment) == (2, 0)
+
+
+def test_parse_answer_is_linear_in_a_hyphen_led_line():
+    evidence = _stem_evidence([("GC99-1111-02", _SPINDLE_CITE)])
+    for line in (
+        "- Spindle-wide x, y, p. 1 (" + "z, p. 1 " * 8000,
+        "- Spindle-wide x, y, p. 1 (" + "z, p. 1 " * 8000 + "(GC99-1111-02, p. 41).",
+    ):
+        started = time.process_time()  # CPU time: linear-time is the property, not the runner's load
+        parse_answer(f"Release the lock.\n{line}\n\nCitations:\n- {_SPINDLE_CITE}\n", evidence)
+        assert time.process_time() - started < 0.5
 
 
 @pytest.mark.parametrize("digits", [4300, 5000, 50_000])

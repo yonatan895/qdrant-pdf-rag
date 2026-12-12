@@ -1145,6 +1145,16 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   (`tss-messages`), any doc id supplied in the prompt, so stem cites are
   consumed by the block, swept from the body and counted like doc-number
   ones. An exact supplied cite line always counts as a citation.
+- Each line removed from the shown answer as a citation or a fragment is
+  counted once, under one reason (a repeat of a counted line is not counted
+  again; fences, headers and blanks are not counted):
+  `cites_rejected_unmapped`, a citation-shaped line that is not a supplied
+  citation, wherever it stands; `cites_rejected_shape_bad`, a line a citation
+  block or the trailing bibliography took that is not citation-shaped; and
+  `cites_rejected_fragment`, a body line that is not citation-shaped but is
+  removed because a doc id leads it (a pasted heading path, or a citation list
+  in a form the shape does not read, such as a curly-quoted heading with the
+  comma inside the quote; such lines are never validated).
 - Validation is exact-match + dedupe against the supplied set; standalone
   lines only — inline mentions (`refer to SA22-… for details`), dimensions
   (`3.5 inches`), and table pipes survive.
@@ -1713,7 +1723,9 @@ timings, citation counts, script presence, finish reason, the finalized
 (+ stream/TTFT marks on SSE); `chat` uses actions `chat`, `chat_retrieval`,
 `chat_answer`, `chat_stream`, and the answer log also carries the citation
 WHY telemetry (`inline_bracket_present`, `citations_header_present`,
-`cites_rejected_shape_bad`, `cites_rejected_unmapped`) and the supplied
+`cites_rejected_shape_bad`, `cites_rejected_unmapped`,
+`cites_rejected_fragment`; the answer evaluation's rows carry the same
+fields) and the supplied
 `evidence` count (counts only; the gap to `hits` is packing
 omission). Errors log error types server-side only. **Never query text,
 prompts, evidence, responses, headers, exception bodies, or secrets, and no
