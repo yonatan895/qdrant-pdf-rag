@@ -923,3 +923,112 @@ the selection call to research turns when the key is on. The rule change is
 proposed as an amendment of ADR-0013 D1.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-08 GitLab team gateway, off by default
+
+A read-only GitLab gateway with one team token (ADR-0014), offered through its
+own Team model like the Splunk gateway. Fourteen `GITLAB_GATEWAY_*` keys;
+`GITLAB_GATEWAY_ENABLED` is off by default. To switch it on, follow
+[deploy](deploy.md#gitlab-gateway-deploy). With every key at its default nothing
+renders and no behaviour changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-09 One read-only command proves the serving release
+
+`sh scripts/airgap/prove.sh` tells you whether the release you applied is the
+one serving ([deploy](deploy.md#prove)). Run it after each deploy as the
+namespace login that deployed. That login needs `pods/exec` and `list`/`get` on
+Secrets. Nothing else changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-09 Scheduled site evaluation, off by default
+
+With `SITE_EVAL_ENABLED=true` the chart adds a nightly CronJob that measures
+answer quality at the site and never applies anything (ADR-0020). It has eight
+more `SITE_EVAL_*` keys for its window, load limits and arms
+([deploy](deploy.md#scheduled-site-evaluation),
+[eval](eval.md#scheduled-evaluation-at-a-site)). Unset renders nothing, and no
+behaviour changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-10 Wider ceilings for existing tunables; the trim loop stops sooner
+
+The ranges of answer-path Settings are raised, among them the model window
+(up to 1,048,576), output reserves, excerpts, prior-turn characters, research
+and tool-research rounds, 900 s stage budgets and six z/OS reads
+([ceilings](agent.md#answer-path-ceilings)). `ANSWER_SELECT_CANDIDATES`,
+`ANSWER_EXPAND_BUDGET` and `ANSWER_EXPAND_PER_HIT` become site tunables. No
+default changes, and no action is needed. One change applies at the defaults: a
+prompt whose count does not fall over three trim rounds gets the same
+`prompt_budget_exceeded` refusal sooner.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-10 Whole-document reading, off by default
+
+With `READ_WHOLE_ENABLED=true`, an answer packs the whole text document a hit
+comes from. A converted library's members are read whole only when the library
+is listed in `READ_WHOLE_LIBRARIES` (unset: none); an unlisted manual is not, and
+a manual listed there is read by section ([libraries](deploy.md#read-whole)). Seven more `READ_WHOLE_*` keys bound it
+([deploy](deploy.md#read-whole), [agent](agent.md#read-whole)). It needs no
+re-embed. Unset renders nothing, and every answer is unchanged.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-10 State of play, off by default
+
+`STATE_OF_PLAY_ENABLED=true` adds the docs Pipe entry "State of play", which
+writes an unverified draft of a chat. An admin grants the entry after the
+deploy. `STATE_OF_PLAY_MAX_TOKENS` and `STATE_OF_PLAY_ZOS_STRIP_ENABLED` tune
+it ([deploy](deploy.md#state-of-play), [agent](agent.md#state-of-play)). Unset
+renders nothing and the docs Pipe is unchanged; an API request that carries the
+field gets the fixed refusal `state_of_play_disabled`.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-10 Name phrase index and the name sweep, off by default
+
+`INGEST_TEXT_PHRASE_INDEX_ENABLED=true` makes the next ingest run build a
+generation with a full-text index on the stored text. It needs no re-embed
+([ingest](ingest.md#dotted-name-phrase-index)). After that run publishes,
+`RETRIEVE_NAME_PHRASE_ENABLED` matches data set names as a phrase
+([retrieval](retrieval.md#dotted-name-phrase)), and `NAME_SWEEP_ENABLED`
+serves `POST /v1/where-used` ([rollout](deploy.md#name-sweep-rollout)). Unset,
+nothing is built or served and no behaviour changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-10 ROUTE_TIMEOUT_S: the Open WebUI Route timeout is a site key
+
+`ROUTE_TIMEOUT_S` (1..3600, unset 300) sets the Route timeout. Validate keeps
+every deadline below it ([deploy](deploy.md#route-timeout)). Raise it first
+whenever you set a request deadline of 300 s or more. Unset, every render is
+unchanged.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-11 Hebrew question keys, off by default
+
+Five agent keys change how Hebrew questions are read.
+`QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES` and
+`QUERY_HEBREW_VARIANT_MAX_TERMS` add attached-prefix forms to the sparse query
+([retrieval](retrieval.md#hebrew-prefix-variants)).
+`QUERY_HEBREW_MARKERS_ENABLED` reads Hebrew comparison and complexity words
+([agent](agent.md#query-complexity)), and `QUERY_HEBREW_TRAP_SCREEN_ENABLED`
+Hebrew trap wordings ([retrieval](retrieval.md#5-injection-screen)).
+Unset, every question is read as before.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-11 The candidate-selection prompt's text changed
+
+Candidate selection is on by default, so this applies with no key set. The
+selection prompt now frames the candidates as untrusted data, not instructions,
+and neutralises frame delimiters in them and in the searched question
+([selection](agent.md#candidate-selection)). No key changes the text and no
+action is needed.
+
+Nothing is removed from the extension surface.
