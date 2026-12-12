@@ -200,11 +200,12 @@ async def _run_core(content: str, stream: bool, finish_reason: str):
     [
         ("```thinking\nWork out the answer.\n```", "", [], "generation_incomplete", False),
         ("", "", [], "generation_incomplete", False),
-        # Fabricated citation lines are dropped; a valid cite alongside is still honored.
+        # Fabricated citation lines in the section are dropped and a valid cite alongside is
+        # still honored; one in the body is shown (and counted), never a citation.
         (f"Reissue the command.\nCitations:\n- {_FABRICATED}", "Reissue the command.", [],
          "unverified_draft", False),
         (f"Reissue the command.\n\n{_FABRICATED}\n\nCitations:\n- {{cite}}",
-         "Reissue the command.", ["{cite}"], "accepted", False),
+         f"Reissue the command.\n\n{_FABRICATED}", ["{cite}"], "accepted", False),
         (f"Reissue the command.\nCitations:\n- {_FABRICATED}\n- {{cite}}",
          "Reissue the command.", ["{cite}"], "accepted", False),
         # Bracket markers: an unmapped index grounds nothing; a mapped one is inferred.
@@ -225,7 +226,6 @@ async def test_core_adversarial_model_outputs(content, answer, citations, state,
     assert output.citations == [c.format(cite=cite) for c in citations]
     assert output.citations_inferred is inferred
     for leaked in (_FABRICATED, _CUT_CITE):
-        assert leaked not in output.answer
         assert leaked not in output.citations
 
 

@@ -1083,3 +1083,19 @@ file with the private report; it never leaves the site. Without the flag every o
 is unchanged ([eval](eval.md#citation-capture)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-12 Answer text: nothing is removed for looking like a citation
+
+The JSON answer (`/v1/answer`, its `answer` field, also in the stream's final
+event) and buffered chat now show every line of the model's text outside its own
+citation section. A body line that looks like a citation but is not a supplied
+one is no longer removed: it is shown and still counted
+(`cites_rejected_unmapped` or `cites_rejected_fragment`). Citations,
+verification states, abstention and the three counters keep their values; no
+field, message, prompt or default changes. The validated `citations` field and
+the closing `**Citations:**` list are the only checked part
+([citation validation](agent.md#5-citation-validation)). Readers and scripts that
+relied on the body holding only supplied citation lines read the closing list
+instead.
+
+Nothing is removed from the extension surface.

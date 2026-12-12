@@ -366,17 +366,21 @@ def test_answer_refuses_without_reasoning_model(monkeypatch, servable_representa
     assert "reasoning" in body["message"].lower()
 
 
-def test_answer_strips_fabricated_body_citation(client, monkeypatch):
+def test_answer_shows_and_counts_fabricated_body_citation(client, monkeypatch, caplog):
+    import logging
+
     fabricated = "SA22-9999-99 Not Retrieved, Made Up > Path, p. 9-9"
     monkeypatch.setattr(app_mod, "llm", ChatStub(
         f"Answer text.\n{fabricated}\n{_hit().cite}\n\nCitations:\n- {_hit().cite}\n"
     ))
-    resp = client.post("/v1/answer", json={"query": "IEA500I"})
+    with caplog.at_level(logging.INFO):
+        resp = client.post("/v1/answer", json={"query": "IEA500I"})
     assert resp.status_code == 200
     body = resp.json()
-    assert fabricated not in body["answer"]
-    assert _hit().cite in body["answer"]
+    assert body["answer"].splitlines() == ["Answer text.", fabricated, _hit().cite]
     assert body["citations"] == [_hit().cite]
+    assert body["verification_state"] == "accepted"
+    assert [log["cites_rejected_unmapped"] for log in _json_logs(caplog, action="answer")] == [1]
 
 
 def _eight_long_hits() -> list[SearchHit]:
@@ -458,8 +462,8 @@ def test_answer_stream_rejects_retrieved_but_unsupplied_citation(client, monkeyp
     assert finals[0]["inferred_indices"] == []
 
 
-def test_strip_unauthorized_removes_fabricated_cites_in_every_wrapping():
-    from mainframe_rag.agent.cites import strip_unauthorized_citations, valid_citations
+def test_classifier_rejects_fabricated_cites_in_every_wrapping():
+    from mainframe_rag.agent.cites import split_unauthorized_citations, valid_citations
 
     allowed = {_hit().cite}
     fabricated = "SA22-9999-99 Not Retrieved, Made Up > Path, p. 9-9"
@@ -483,11 +487,12 @@ def test_strip_unauthorized_removes_fabricated_cites_in_every_wrapping():
     body = "\n".join(
         [f"{i}. filler line {i}" for i in range(1, 11)] + wrapped + [_hit().cite]
     )
-    out = strip_unauthorized_citations(body, allowed)
-    assert fabricated not in out
-    assert "*" not in out.replace("**", "")
-    assert _hit().cite in out
-    assert "filler line 5" in out
+    kept, rejected = split_unauthorized_citations(body, allowed)
+    assert rejected == [fabricated] * len(wrapped)
+    assert fabricated not in kept
+    assert "*" not in kept.replace("**", "")
+    assert _hit().cite in kept
+    assert "filler line 5" in kept
 
     assert valid_citations("Citations:\n> " + fabricated, allowed) == []
     assert valid_citations("Citations:\n> " + _hit().cite, allowed) == [_hit().cite]
@@ -496,21 +501,21 @@ def test_strip_unauthorized_removes_fabricated_cites_in_every_wrapping():
 
 
 def test_citation_unwrapping_has_no_depth_limit():
-    from mainframe_rag.agent.cites import normalize_citation_line, strip_unauthorized_citations
+    from mainframe_rag.agent.cites import normalize_citation_line, split_unauthorized_citations
 
     allowed = {_hit().cite}
     fabricated = "SA22-9999-99 Not Retrieved, Made Up > Path, p. 9-9"
     for depth in (6, 7, 12):
         line = "*" * depth + fabricated + "*" * depth
         assert normalize_citation_line(line) == fabricated
-        assert fabricated not in strip_unauthorized_citations(line, allowed)
+        assert split_unauthorized_citations(line, allowed)[1] == [fabricated]
     nested = "> " * 4 + "`" * 3 + "(" * 3 + fabricated + ")" * 3 + "`" * 3
     once = normalize_citation_line(nested)
     assert once == fabricated and normalize_citation_line(once) == once
 
 
-def test_strip_unauthorized_leaves_prose_and_inline_mentions():
-    from mainframe_rag.agent.cites import strip_unauthorized_citations
+def test_classifier_leaves_prose_and_inline_mentions():
+    from mainframe_rag.agent.cites import split_unauthorized_citations
 
     allowed = {_hit().cite}
     fabricated = "SA22-9999-99 Not Retrieved, Made Up > Path, p. 9-9"
@@ -524,7 +529,7 @@ def test_strip_unauthorized_leaves_prose_and_inline_mentions():
         "SC23-6858 covers tapes, books, and guides.",
         _hit().cite,
     ):
-        assert strip_unauthorized_citations(untouched, allowed) == untouched
+        assert split_unauthorized_citations(untouched, allowed) == (untouched, [])
 
     # A docno-led pasted heading row reads as a reference yet validates as nothing.
     paste = (
@@ -532,7 +537,7 @@ def test_strip_unauthorized_leaves_prose_and_inline_mentions():
         "About this document > Table 1. Related documents"
     )
     for pasted in (paste, "> " + paste, "`" + paste + "`"):
-        assert strip_unauthorized_citations(pasted, allowed) == ""
+        assert split_unauthorized_citations(pasted, allowed) == ("", [paste])
 
 
 def test_answer_script_block_passes_through_unvalidated(client, monkeypatch):
@@ -1504,7 +1509,8 @@ def test_parse_answer_shape_and_rejected_attempt_telemetry():
         f"Answer text.\n{fabricated}\nMore prose.", make_evidence(allowed)
     )
     assert parsed.cites_rejected_unmapped == 1
-    assert "SA22-9999-99" not in parsed.answer
+    assert parsed.answer.splitlines() == ["Answer text.", fabricated, "More prose."]
+    assert parsed.citations == []
 
     parsed = parse_answer(
         f"The excerpts do not contain the private key.\n\nCitations:\n- {fabricated}\n",
@@ -2459,12 +2465,9 @@ def test_parse_answer_filename_stem_body_citation_hygiene():
     )
     parsed = parse_answer(content, evidence)
     assert parsed.citations == [supplied]
-    assert parsed.answer.splitlines() == [
-        "First step.",
-        "widget-messages lists every code.",
-        "Second step.",
-    ]
+    assert parsed.answer.splitlines() == content.split("\n\nCitations:")[0].splitlines()
     assert parsed.cites_rejected_unmapped == 2
+    assert parsed.cites_rejected_fragment == 1
 
 
 def test_build_messages_preserves_syntax_and_message_fidelity():
@@ -4480,11 +4483,15 @@ def test_parse_answer_never_raises_and_grounds_citations_in_supplied_evidence(co
     assert all(evidence.cite_for_index(i) in parsed.citations for i in parsed.inferred_indices)
     if parsed.abstained:
         assert parsed.citations == [] and not parsed.citations_inferred
+    # A shown citation-shaped line that is not supplied is counted, never validated.
     doc_ids = frozenset(e.doc_id for e in evidence.entries)
-    for line in parsed.answer.splitlines():
-        candidate = normalize_citation_line(line)
-        if is_citation_shaped(candidate, doc_ids):
-            assert candidate in supplied, line
+    shown_unsupplied = {
+        candidate for line in parsed.answer.splitlines()
+        if (candidate := normalize_citation_line(line)) not in supplied
+        and is_citation_shaped(candidate, doc_ids)
+    }
+    assert len(shown_unsupplied) <= parsed.cites_rejected_unmapped
+    assert not shown_unsupplied & set(parsed.citations)
 
 
 _NESTING_WRAPPERS = st.sampled_from(["*{}*", "**{}**", "`{}`", "({})", "> {}", "_{}_", "\u201c{}\u201d", "\u2018{}\u2019"])
@@ -4510,7 +4517,8 @@ def test_quoted_citations_are_handled_identically_for_straight_and_curly_quotes(
     bad = wrap.format(_FABRICATED_CITES[0])
     parsed = parse_answer(f"Set LFAREA [1].\n{bad}\n\nCitations:\n{good}", evidence)
     assert parsed.citations == [_SUPPLIED_CITES[1]]
-    assert _FABRICATED_CITES[0] not in parsed.answer
+    assert parsed.answer.splitlines() == ["Set LFAREA [1].", bad]
+    assert parsed.cites_rejected_unmapped == 1
 
 
 _DECLINE_LEADS = st.sampled_from([
@@ -4586,7 +4594,7 @@ def test_parse_answer_unsupplied_generic_stem_citation_is_not_a_body():
     generic = "evil-messages Evil Messages, Recovery > X, p. 9-9"
     for fake in (generic, ibm, supplied_stem_fake):
         parsed = parse_answer(f"{fake}\n\nCitations:\n- {supplied}\n", evidence)
-        assert parsed.answer == "", fake
+        assert parsed.answer == fake  # shown and counted, never a body
         assert parsed.citations == [supplied]
         assert parsed.cites_rejected_unmapped == 1, fake
         assert (
@@ -4597,14 +4605,17 @@ def test_parse_answer_unsupplied_generic_stem_citation_is_not_a_body():
                 finish_reason="stop",
                 abstained=False,
                 empty_hits=False,
+                supplied=evidence.allowed_citations,
+                doc_ids=evidence.doc_ids,
             )
             == "generation_incomplete"
         )
     # Without a trailing list the body scanner alone must still reject it.
     parsed = parse_answer(f"{generic}\n[1]", evidence)
-    assert parsed.answer == "[1]"
+    assert parsed.answer == f"{generic}\n[1]"
     assert parsed.cites_rejected_unmapped == 1
-    assert not has_answer_body(parsed.answer, parsed.citations)
+    assert not has_answer_body(parsed.answer, parsed.citations,
+                               supplied=evidence.allowed_citations, doc_ids=evidence.doc_ids)
     prose = "well-known behavior applies, but only when SMS is active, see below."
     assert is_citation_shaped(prose) is False
     assert parse_answer(prose, evidence).answer == prose
@@ -4619,19 +4630,20 @@ _CURLY_QUOTED_LINES = (
 )
 
 
-def test_parse_answer_counts_unrecognised_citation_lines_it_removes():
+def test_parse_answer_counts_unrecognised_citation_lines_it_shows():
     content = "Lower the spindle limit first.\n\nCitations:\n" + "\n".join(_CURLY_QUOTED_LINES) + "\n"
     parsed = parse_answer(content, make_evidence([_SPINDLE_CITE]))
-    assert parsed.answer == "Lower the spindle limit first."
+    assert parsed.answer == "Lower the spindle limit first.\n\n" + "\n".join(_CURLY_QUOTED_LINES)
     assert parsed.citations == []
     assert (parsed.cites_rejected_shape_bad, parsed.cites_rejected_unmapped) == (0, 0)
     assert parsed.cites_rejected_fragment == 2
 
 
-def _state(parsed):
+def _state(parsed, evidence):
     return verification_state_for(
         answer=parsed.answer, citations=parsed.citations, citations_inferred=parsed.citations_inferred,
         finish_reason="stop", abstained=parsed.abstained, empty_hits=False,
+        supplied=evidence.allowed_citations, doc_ids=evidence.doc_ids,
     )
 
 
@@ -4646,19 +4658,19 @@ _INVENTED_ENTRIES = (
 )
 
 
-def test_parse_answer_today_removes_hyphen_led_lines_ending_in_a_supplied_reference():
-    """Today's behaviour, not the wanted one: a body line led by a hyphenated word and ending in
-    a reference reads as a stem citation, so prose and an invented entry alike are removed and
-    counted as unmapped."""
+def test_parse_answer_shows_and_counts_hyphen_led_lines_ending_in_a_supplied_reference():
+    """A body line led by a hyphenated word and ending in a reference reads as a stem citation:
+    prose and an invented entry alike are shown, counted as unmapped and never validated."""
     evidence = _stem_evidence([("GC99-1111-02", _SPINDLE_CITE)])
     cited = f"\n\nCitations:\n- {_SPINDLE_CITE}\n"
     for line in (_INLINE_PROSE, _INVENTED_ENTRIES[0]):
         parsed = parse_answer(f"Release the lock.\n{line}{cited}", evidence)
-        assert parsed.answer == "Release the lock.", line
-        assert parsed.citations == [_SPINDLE_CITE] and _state(parsed) == "accepted", line
+        assert parsed.answer == f"Release the lock.\n{line}", line
+        assert parsed.citations == [_SPINDLE_CITE] and _state(parsed, evidence) == "accepted", line
         assert (parsed.cites_rejected_unmapped, parsed.cites_rejected_fragment) == (1, 0), line
-    parsed = parse_answer("Release the lock.\n- Sources:\n" + "\n".join(_INVENTED_ENTRIES) + cited, evidence)
-    assert parsed.answer == "Release the lock.\n- Sources:"
+    listed = "Release the lock.\n- Sources:\n" + "\n".join(_INVENTED_ENTRIES)
+    parsed = parse_answer(listed + cited, evidence)
+    assert parsed.answer == listed
     assert (parsed.cites_rejected_unmapped, parsed.cites_rejected_fragment) == (2, 0)
 
 
@@ -5053,3 +5065,49 @@ def test_a_currency_value_is_one_code_span_and_never_markdown_math_or_a_second_l
         assert line == f"Document SITE-PROC-A: version `2`, owner {span}, status `current`.", owner
         outside = line.replace(span, "").replace("`2`", "").replace("`current`", "")
         assert outside == "Document SITE-PROC-A: version , owner , status ."
+
+
+_SHOWN_ROUTE_CASES = {
+    "plain-led invented entry": "- Restart Notes GC99-1111-11 Invented Notes, Warm > Cold, page 3 (SA22-0000-00, p. 1-6).",
+    "hyphen-led invented entry": "- Restart-Notes GC99-1111-11 Invented Notes, Warm > Cold, page 3 (SA22-0000-00, p. 1-6).",
+    "hyphen-led prose with a supplied page": "- Read-only mode keeps every member open, so plan the copy first (SA22-0000-00, p. 1-6).",
+    "invented list under a bulleted sources line": "- Sources:\n- Holding Guide GC99-2222-22 Invented Guide, Part 4 > Quotas, page 8.",
+    "header word and an entry on one line": "**Citations:** GC99-3333-33 Invented Manual, Part 1 > Intro, p. 2",
+    "look-alike verified header": "**Validated references:**\n- Ref GC99-4444-44 Invented Book, Part 7 > Mounts, p. 9",
+    "unsupplied filename-stem entry": "other-runbook Other Runbook, Restart > Steps, p. 5",
+    "unsupplied document number entry": "GC99-6666-66 Invented Reference, Part 3 > Codes, p. 11",
+    "heading path led by a supplied id": "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I",
+    "supplied id with a page no excerpt has": "- Tape Handling Overview, Volume rules > Expiry (SA22-0000-00, p. 99).",
+}
+
+
+def _chat_stream_content(text: str) -> tuple[str, list[str]]:
+    deltas = []
+    for line in text.splitlines():
+        if line.startswith("data: {"):
+            for choice in json.loads(line[len("data: "):]).get("choices") or []:
+                content = (choice.get("delta") or {}).get("content")
+                if content:
+                    deltas.append(content)
+    return "".join(deltas), deltas
+
+
+@pytest.mark.parametrize("model_line", list(_SHOWN_ROUTE_CASES.values()), ids=list(_SHOWN_ROUTE_CASES))
+def test_json_and_chat_routes_show_the_model_text_over_one_closing_list(client, monkeypatch, model_line):
+    """The validated list is the only checked part: the JSON answer and buffered chat show every
+    model line outside its citation section, buffered chat and the chat stream end in the
+    product's list, and that list equals `citations`."""
+    content = f"Release the held jobs after the window closes.\n{model_line}\n\nCitations:\n- {_hit().cite}\n"
+    monkeypatch.setattr(app_mod, "llm", ChatStub(content))
+    turn = {"messages": [{"role": "user", "content": "What is IEA500I?"}]}
+    answer = client.post("/v1/answer", json={"query": "IEA500I"}).json()
+    buffered = client.post("/v1/chat/completions", json={**turn, "stream": False}).json()
+    stream = client.post("/v1/chat/completions", json={**turn, "stream": True})
+
+    closing = "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in answer["citations"])
+    assert answer["citations"] == [_hit().cite]
+    for line in ["Release the held jobs after the window closes.", *model_line.split("\n")]:
+        assert line in answer["answer"].splitlines()
+    assert buffered["choices"][0]["message"]["content"] == answer["answer"] + closing
+    streamed, deltas = _chat_stream_content(stream.text)
+    assert deltas[-1] == closing and streamed.endswith(closing)

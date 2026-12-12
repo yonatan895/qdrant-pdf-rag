@@ -3125,3 +3125,28 @@ def test_a_zero_hits_answer_has_no_model_text_to_capture(monkeypatch, servable_r
             row = run_query(client, _entry(), stream=True, endpoint=endpoint,
                             citation_capture=capture)
             assert row["path"] == "zero_hits" and capture.row is None, endpoint
+
+
+@pytest.mark.parametrize(("doc_id", "cite", "refusal"), [
+    pytest.param("nightrun", "nightrun Night Run Notes, Batch window > Holds, p. 3",
+                 "The excerpts do not cover the hold.", id="single-token-stem-beside-a-refusal"),
+    pytest.param("SA22-0000-00", CITE, "I cannot provide the private key.",
+                 id="one-sentence-security-refusal"),
+])
+def test_restate_reads_an_exact_supplied_line_as_the_agent_does(site_eval, doc_id, cite, refusal):
+    """A follow-up whose shown body holds an exact supplied citation line beside a refusal is no
+    decline: the agent reads that line as part of the answer, and so does the restate verdict."""
+    from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS
+
+    kept = _entry(id="KEPT", gold_must_contain=["rejected"])
+    supplied = [{**_supplied(cite=cite, doc_id=doc_id), "start_char": 0, "end_char": 7,
+                 "source_chars": 7}]
+    agent = _kind_agent({
+        (kept["query"], None): chat_stream("Rejected [1]."),
+        (kept["query"], RESTATE_FOLLOW_UPS["restate"]): chat_stream(
+            f"{cite}\n{refusal}", citations=(), state="unverified_draft", supplied=supplied),
+    })
+    _status, report, _export, _calls = site_eval(agent, [kept], [*TWO_TURN, "--follow-up", "restate"])
+    row = _kind_rows(report)[("KEPT", 2, "restate")]
+    assert row["answer"].splitlines() == [cite, refusal]
+    assert row["restate_declined"] is False

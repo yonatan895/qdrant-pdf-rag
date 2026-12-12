@@ -1111,9 +1111,13 @@ the setting off or for any non-SPL turn every prompt keeps its exact bytes.
 
 ## 5. Citation validation
 
-Only cite strings actually supplied in the final prompt reach the client,
-via bibliography extraction and validation in `cites.py` / `parse_answer`. The
-allowlist is `PromptEvidence.allowed_citations` — retrieved
+On every route, the validated channel (the `citations` field and the
+product-written closing `**Citations:**` list) holds only citations equal to a
+supplied excerpt's citation, via bibliography extraction and validation in
+`cites.py` / `parse_answer`. Everything else in an answer is the model's text:
+shown, never removed for how it looks, never marked as checked, and still
+counted. A reader tells a validated source by its place in that channel, not by
+its form. The allowlist is `PromptEvidence.allowed_citations` — retrieved
 hits omitted by budget packing, and the tail's example cite, are rejected:
 
 1. Explicit block: from a `Citations:`, `Sources:` or `References:` header
@@ -1143,21 +1147,29 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
 - Citation shape is doc id, title, heading path, `, p. <page>`. The doc id
   is an IBM doc number or, for documents ingested under their filename stem
   (`tss-messages`), any doc id supplied in the prompt, so stem cites are
-  consumed by the block, swept from the body and counted like doc-number
-  ones. An exact supplied cite line always counts as a citation.
-- Each line removed from the shown answer as a citation or a fragment is
+  consumed by the block, and counted in the body when not supplied, like
+  doc-number ones. An exact supplied cite line always counts as a citation.
+- Each line not validated as a citation, or as a fragment, is
   counted once, under one reason (a repeat of a counted line is not counted
   again; fences, headers and blanks are not counted):
   `cites_rejected_unmapped`, a citation-shaped line that is not a supplied
   citation, wherever it stands; `cites_rejected_shape_bad`, a line a citation
   block or the trailing bibliography took that is not citation-shaped; and
   `cites_rejected_fragment`, a body line that is not citation-shaped but is
-  removed because a doc id leads it (a pasted heading path, or a citation list
+  not validated because a doc id leads it (a pasted heading path, or a citation list
   in a form the shape does not read, such as a curly-quoted heading with the
-  comma inside the quote; such lines are never validated).
+  comma inside the quote; such lines are never validated). A counted line in
+  the body stays in the shown answer; a counted line of the model's own
+  citation section or trailing list leaves it with that section.
+- Limitation, disclosed: the shape test still decides whether an answer has a
+  body (`has_answer_body`) and whether it is a decline (`is_abstention`). Both
+  skip the lines the counters count, read with the answer's supplied
+  citations and doc ids, so an answer can be `generation_incomplete` or a
+  decline while it shows lines the shape test took for citations. Only the
+  validated channel is checked.
 - Validation is exact-match + dedupe against the supplied set; standalone
   lines only — inline mentions (`refer to SA22-… for details`), dimensions
-  (`3.5 inches`), and table pipes survive.
+  (`3.5 inches`), and table pipes are never counted.
 - Fenced code blocks in `SCRIPT_LANGS` (`jcl, rexx, sh, bash, shell,
   python, py, yaml, yml, json, ops, rule, parmlib, c, metalc, asm, hlasm,
   assembler, clist`) become `script` (joined,

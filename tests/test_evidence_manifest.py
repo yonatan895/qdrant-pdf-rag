@@ -370,3 +370,128 @@ def test_example_cite_alone_in_citations_block_is_not_supplied():
     assert parsed.citations == []
     assert parsed.citations_inferred is False
     assert parsed.cites_rejected_unmapped == 1
+
+
+# Shown answer text: the validated citations are the only checked part (docs/agent.md, section 5).
+# Two supplied excerpts, one led by an IBM document number and one by a filename stem.
+_SHOWN_IBM = "GC28-4410-02 Sample Operations Guide, Restart > Warm start, p. 4-12"
+_SHOWN_STEM = "site-runbook Site Runbook, Batch window > Holds, p. 7"
+_LQ, _RQ = "\N{LEFT DOUBLE QUOTATION MARK}", "\N{RIGHT DOUBLE QUOTATION MARK}"
+
+
+def _shown_evidence() -> PromptEvidence:
+    return PromptEvidence(entries=tuple(
+        EvidenceEntry(prompt_index=i, chunk_id=f"shown-{i}", doc_id=cite.split(" ", 1)[0], cite=cite,
+                      truncated=False, included_chars=0, source_chars=0, est_tokens=0)
+        for i, cite in enumerate((_SHOWN_IBM, _SHOWN_STEM), 1)
+    ))
+
+
+# (class, body lines, citation-section lines or None for none, lines the counters count)
+_SHOWN_CASES = [
+    ("plain-led invented entry ending in a supplied reference",
+     ["Hold the batch window first.",
+      "- Restart Notes GC99-1111-11 Invented Notes, Warm > Cold, page 3 (GC28-4410-02, p. 4-12)."],
+     [_SHOWN_IBM], 0),
+    ("the same entry led by a hyphenated word",
+     ["Hold the batch window first.",
+      "- Restart-Notes GC99-1111-11 Invented Notes, Warm > Cold, page 3 (GC28-4410-02, p. 4-12)."],
+     [_SHOWN_IBM], 1),
+    ("prose led by a hyphenated word ending in a supplied page",
+     ["Hold the batch window first.",
+      "- Read-only mode keeps every member open, so schedule the copy first (GC28-4410-02, p. 4-12)."],
+     [_SHOWN_IBM], 1),
+    ("invented list under a bulleted sources line",
+     ["Hold the batch window first.", "- Sources:",
+      "- Holding Guide GC99-2222-22 Invented Guide, Part 4 > Quotas, page 8."],
+     [_SHOWN_IBM], 0),
+    ("header word and an invented entry on one line",
+     ["Hold the batch window first.", "**Citations:** GC99-3333-33 Invented Manual, Part 1 > Intro, p. 2"],
+     [_SHOWN_IBM], 0),
+    ("a look-alike verified header over invented bullets",
+     ["Hold the batch window first.", "**Validated references:**",
+      "- Ref GC99-4444-44 Invented Book, Part 7 > Mounts, p. 9"],
+     [_SHOWN_IBM], 0),
+    ("invented entry inside the model's own section",
+     ["Hold the batch window first."],
+     ["GC99-5555-55 Invented Text, Part A > Part B, p. 1", _SHOWN_IBM], 1),
+    ("entry for an unsupplied filename-stem document",
+     ["Hold the batch window first.", "other-runbook Other Runbook, Restart > Steps, p. 5"],
+     [_SHOWN_STEM], 1),
+    ("entry for an unsupplied document number",
+     ["Hold the batch window first.", "GC99-6666-66 Invented Reference, Part 3 > Codes, p. 11"],
+     [_SHOWN_IBM], 1),
+    ("curly-quoted list without a header",
+     ["Hold the batch window first.", "",
+      f"GC28-4410-02 {_LQ}Sample Operations Guide, Restart > Warm start,{_RQ} p. 4-12",
+      f"GC99-7777-77 {_LQ}Invented Guide, Part X > Part Y,{_RQ} p. 3"],
+     None, 2),
+    ("heading path led by a supplied filename stem",
+     ["Hold the batch window first.", "site-runbook Site Runbook, Batch window > Holds"],
+     [_SHOWN_STEM], 1),
+    ("supplied id with a page no excerpt has, plain-led",
+     ["Hold the batch window first.",
+      "- Tape Handling Overview, Volume rules > Expiry (GC28-4410-02, p. 99)."],
+     [_SHOWN_IBM], 0),
+    ("the product's list header over an invented bullet, nothing validated",
+     ["Hold the batch window first."],
+     ["GC99-8888-88 Invented Record, Part 1 > Start, p. 4"], 1),
+]
+
+
+def _shown_content(body: list[str], section: list[str] | None, header: str = "**Citations:**") -> str:
+    text = "\n".join(body)
+    if section is not None:
+        text += f"\n\n{header}\n" + "\n".join(f"- {line}" for line in section) + "\n"
+    return text
+
+
+def _assert_shown_and_checked(content: str, body: list[str], evidence: PromptEvidence):
+    parsed = parse_answer(content, evidence)
+    shown = [line.strip() for line in parsed.answer.splitlines()]
+    for line in body:
+        if line.strip():
+            assert line.strip() in shown, line
+    assert set(parsed.citations) <= evidence.allowed_citations
+    return parsed
+
+
+@pytest.mark.parametrize(("body", "section", "counted"),
+                         [case[1:] for case in _SHOWN_CASES], ids=[case[0] for case in _SHOWN_CASES])
+def test_every_model_line_outside_its_citation_section_is_shown(body, section, counted):
+    """Nothing is removed from the shown answer for looking like a citation; a line the
+    citation checks reject is shown and still counted, and only supplied citations validate."""
+    parsed = _assert_shown_and_checked(_shown_content(body, section), body, _shown_evidence())
+    assert (parsed.cites_rejected_shape_bad + parsed.cites_rejected_unmapped
+            + parsed.cites_rejected_fragment) == counted
+
+
+def test_shown_answer_property_over_generated_answers():
+    """A seeded generator mixes prose, inline references, invented entries, heading paths and
+    supplied citations in the body over a section of supplied and invented entries."""
+    import random
+
+    rng = random.Random(20261212)
+    words = ["batch", "window", "member", "restart", "spool", "queue", "hold", "copy"]
+    ids = ["GC28-4410-02", "site-runbook", "GC99-1212-12", "spare-notes", "Read-only", "Hold"]
+
+    def body_line() -> str:
+        doc = rng.choice(ids)
+        lead = rng.choice(["", "- ", "* ", "1. ", "> "])
+        page = rng.choice(["4-12", "7", "99", "PDF 3"])
+        title = " ".join(rng.choice(words).title() for _ in range(rng.randint(1, 3)))
+        return lead + rng.choice([
+            f"{rng.choice(words).title()} the {rng.choice(words)} before the {rng.choice(words)}.",
+            f"{doc} {title}, {title} > {rng.choice(words).title()}, p. {page}",
+            f"{doc} {title}, {title} > {rng.choice(words).title()}",
+            f"{rng.choice(ids)} {rng.choice(words)} holds, so {rng.choice(words)} first ({doc}, p. {page}).",
+            f"See {doc} for the {rng.choice(words)} rules.",
+            rng.choice([_SHOWN_IBM, _SHOWN_STEM]),
+        ])
+
+    evidence = _shown_evidence()
+    for _ in range(300):
+        body = [body_line() for _ in range(rng.randint(1, 6))]
+        section = [rng.choice([_SHOWN_IBM, _SHOWN_STEM, body_line()]) for _ in range(rng.randint(1, 3))]
+        header = rng.choice(["Citations:", "**Citations:**"])
+        _assert_shown_and_checked(_shown_content(body, section, header), body, evidence)
