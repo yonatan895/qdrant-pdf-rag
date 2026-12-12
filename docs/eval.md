@@ -648,6 +648,7 @@ text-free packed-evidence and final-hit metadata described under
 | `--coverage` | Before the rows, pages `GET /v1/sources` (limit 200) once and records its `build_id`; after the rows, reads the first page again as `build_id_end`. Each row gets `coverage` (`all`, `some` or `none` of its `expected_doc_ids` served; `not_applicable` when it names none; `unknown`) and `expected_served`; `report.coverage` holds the counts per state over distinct rows, `pages` and `sources_n`. The match is on the exact doc id, edition included. A 503 (a build published without a catalog), a 404, a transport error, a malformed page, a build change between pages or 1,000 pages give `status: unknown` with a fixed `reason`. Coverage never changes a verdict or the exit code |
 | `--hit-limit N` | The deployed `ANSWER_HIT_LIMIT` as the operator declares it (the agent does not report it; 1–100, the agent's bounds): the sibling `/v1/search` pool behind `gold_retrieved`, `hit_doc_ids` and citation precision/recall asks for `N` hits, so those fields see as deep as the answer did. Default the agent default (16); recorded as `params.hit_limit` only when passed. Never pass a value that differs from the deployed one |
 | `--export PATH` | A JSON file built by whitelist for leaving an air-gapped site: `params` (without `agent_url`), `metrics`, `healthz`, `representation`, `coverage` and one row per result with id, repeat, class, behaviour, verdict, failure and warn labels, verification states, finish reason, path, citation-WHY mode, citation and inferred-index counts, token counts, timings, `gold_retrieved`, expected/hit/cited doc ids, citation precision/recall, coverage, and `supplied_n` / `supplied_doc_n` (how many excerpts the response's `supplied_evidence` lists and from how many distinct manuals, on both endpoints; 0 on the zero-hits path, None when the field is missing or an entry has no doc id). Failure labels come from a closed set (anything else is `other`; an error code outside the agent's stable codes is `?`), finish reasons outside the OpenAI set are `other`, and a `build_id` of an unexpected shape is null. No question, answer, citation, excerpt, script or failure text. `tests/test_eval_site.py` seeds canaries into every text field and checks the export bytes |
+| `--citation-capture PATH` | With `--stream`, single-turn rows only (refused with `--turns 2` or `--sessions`). Writes a new private file (mode 0600, never through a symlink); before any request it is refused when the path exists, lies inside a git work tree or is named like the holdout or the release set, with the gold-candidate tool's fixed output message. Refuses a resolved set holding the frozen holdout, like `--image-arm`. The report, the summary, `--export` and the trend manifest gain counts only (`metrics.citation_classes`, `params.citation_capture`). See [rejected citation lines](#citation-capture) |
 | `--keep-evidence-text` | Every judged row, on every transport and without this flag, keeps what the agent packed and retrieved for that answer as text-free metadata: `supplied_evidence_meta` (per packed excerpt: prompt index, doc id, printed page label, 1-based physical `pdf_page_start`/`pdf_page_end`, character range, trim and clip flags, `text_sha256`, and `cited`: whether the answer cited that excerpt. A validated citation names a line, so every excerpt carrying it is cited (`duplicate_citation` marks a shared line); inferred citations count by prompt index (`inferred_indices`). `cited` is null for an excerpt without a citation line, and for an inferred citation's line on an excerpt whose index the agent did not record: it records an index only when its line is not listed yet), `evidence_omitted`, and `final_hits` (per final retrieval hit: chunk id, doc id, chunk type, page label, physical pages in the same 1-based convention, score, rerank score). The buffered `/v1/answer` body carries no hits, so `final_hits` is null there; a field the agent did not send, or a malformed entry, is null (unknown), never an empty list. Headings, titles, citation strings and hit text are never copied. This flag adds `supplied_evidence_text` (prompt index and excerpt text) to the JSON report for a later grounding check; `params.keep_evidence_text` records it. None of these fields enter `--export` |
 | `--sessions PATH` | Graded follow-up rows. Replaces `--golden`: a private dev JSONL, one session per line with `id`, `query_class`, `expected_behavior`, optional `expected_doc_ids` and judge fields, and `turns` that alternate user and authored assistant text, first and last a user turn. Each last turn is sent over `/v1/chat` with the history as the Open WebUI Pipe would send it (`build_request`, then `fit_request`, which drops the oldest turns past its body cap; `session_turns` counts the authored turns), so it is graded on a fixed history; it is judged like a golden row and gains the `evidence_*` fields of a two-turn follow-up plus `session_turns` and `prior_answer_chars`. No sibling `/v1/search`, so `--hit-limit` is only recorded. A history the Pipe would not send is an error row (`session request not built`), with no request. The file is refused by name (`holdout.jsonl`, `release_set.jsonl`) before any read and by release-set content after it; a malformed or unreadable session file exits 2 before any request, with a fixed message (a line number where one applies) and no text. Progress lines print the id only. `params.sessions` records basename, count and sha256; `params.pipe_sha256` the Pipe file. Needs `--endpoint chat --stream`; refused with `--golden`, `--all`, `--subset`, `--turns 2` or `--image-arm`. The export adds `session_turns`, `prior_answer_chars` and the `evidence_*` fields |
 
@@ -691,6 +692,56 @@ the concurrency step varies the served `--max-num-seqs` and drives load with
 the load tools (§8), reading this eval's hardware-independent group for the
 quality side. This protocol has no recorded run; one is required before it
 gates a change.
+
+<a id="citation-capture"></a>
+**Rejected citation lines (`--citation-capture`).** Says why the agent
+rejected a citation line, from an ordinary streamed run. Off by default; without
+the flag every output is byte for byte what it was.
+
+- **The private file** (schema `eval_answers_citations/1`): `endpoint`,
+  `metrics` (the counts below) and one row per result, in row order: `id`,
+  `repeat` (with `--repeats` above 1), `verdict`, `raw_text` (the joined
+  stream: the `/v1/answer` token deltas, or the chat deltas without the
+  validated `**Citations:**` list the agent appends; null for a row without a
+  final or without a supplied excerpt, since the zero-hits path sends canned
+  text), `supplied` (each supplied excerpt's `index`, `doc_id` and
+  `citation`), `citations` (the validated list), the three counters
+  `cites_rejected_shape_bad`, `cites_rejected_unmapped` and
+  `cites_rejected_fragment`, `reconciled` and `reproduced`. It holds model
+  text and citation strings: keep it beside the private report, never with the
+  files that leave the site.
+- **Counters and lines.** The stream carries no counters, so the eval runs the
+  agent's `parse_answer` on `raw_text` with the evidence rebuilt from
+  `supplied`, as chat rows get their body. The lines are the ones the agent's
+  citation functions reject, in `parse_answer`'s order. `reconciled` says
+  their counts equal the three counters; `reproduced` says the rebuilt evidence
+  gives the agent's validated list (and, on `/v1/answer`, its body).
+- **Classes**, the first that applies to each line:
+  - `formatting`: with all eight formatting rules applied to the line and to
+    every allowed citation of that answer, the line equals exactly one allowed
+    citation. The rules: Unicode NFKC; dash variants to `-`; emphasis marks
+    (`*`, `_`, backtick) removed; heading separators (`›`, `»`, `→`, `>>`,
+    `>`) to ` > `; page words (`pp.`, `page`, `pages`, `pg.`) to `p.`;
+    whitespace collapsed; one trailing period dropped; case folded. A line equal
+    to two allowed citations under them is not `formatting`: formatting cannot
+    say which one was meant.
+  - `location`: led by a doc id supplied to that answer, so a heading, page,
+    title or added text differs from every allowed citation.
+  - `unsupplied`: led by an IBM document number, or by a doc id supplied to
+    another answer of the run, that was not supplied to that answer.
+  - `other`: no document can be read from the line.
+- **Counts** (`metrics.citation_classes`): `rows`, `answers` (captured),
+  `not_captured`, `answers_with_rejected`, `zero_validated` (captured
+  answers with supplied excerpts and an empty validated list), `not_reconciled`,
+  `not_reproduced`, `lines`, `by_class` and `by_counter` (the classes per
+  counter). Numbers only; the summary prints one line of them. Progress lines,
+  report rows and export rows do not change.
+- **Report mode.** `python -m mainframe_rag.eval.citation_classes CAPTURE`
+  prints the same counts as JSON, recomputed from the file's rows. A file that is
+  not a capture exits 2 with `refused: the file is not a citation capture`.
+- **Limits.** A line the parser does not count (left in the body, or in a form it
+  does not read as a citation) is in no class. The formatting rules measure; they
+  do not change what validates.
 
 <a id="chat-rows"></a>
 **Chat rows (`--endpoint chat`).** The chat stream ([agent contract](agent.md),

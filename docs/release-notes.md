@@ -1070,3 +1070,16 @@ unchanged ([deploy](deploy.md#select-timeout),
 [selection](agent.md#candidate-selection)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-12 The answer evaluation may keep rejected citation lines privately, off by default
+
+`python -m mainframe_rag.eval.answers --stream --citation-capture PATH` (single-turn
+rows) writes a new private file (mode 0600, outside any git work tree) holding each
+answer's raw model text, its supplied excerpts' citation strings and the three
+rejection counters, and adds counts of rejected citation lines per class to the
+report, summary, `--export` and trend manifest. `python -m
+mainframe_rag.eval.citation_classes PATH` prints those counts from the file. Keep the
+file with the private report; it never leaves the site. Without the flag every output
+is unchanged ([eval](eval.md#citation-capture)).
+
+Nothing is removed from the extension surface.
