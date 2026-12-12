@@ -41,11 +41,9 @@ _GENERIC_STEM_LED_RE = re.compile(r"^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+\s+")
 
 _CITATION_TAIL_RE = re.compile(r"^\S.*?,\s+.+?,\s+p\.\s+.+?\s*$")
 
-# A line's only page tail inside a closing parenthetical that is a bare doc id and page,
-# "(SA22-0000-00, p. 4)." at the end: an inline reference, not the line's citation tail.
-_INLINE_REFERENCE_END_RE = re.compile(r"\((?P<ref>[^()]+?),\s+p\.\s+[^()]+\)[.!?;:]?\s*$")
+# The inside of a closing inline reference: a bare doc id and a page, no comma or bracket.
+_INLINE_REFERENCE_RE = re.compile(r"([^,()]+),\s+p\.\s+[^,()]+")
 _PAGE_TAIL_RE = re.compile(r",\s+p\.\s")
-_DOCNO_RE = re.compile(r"[A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?")
 
 
 def _known_doc_led(candidate: str, doc_ids: AbstractSet[str]) -> str | None:
@@ -56,31 +54,15 @@ def _known_doc_led(candidate: str, doc_ids: AbstractSet[str]) -> str | None:
     return None
 
 
-def _ends_in_inline_reference(candidate: str, doc_ids: AbstractSet[str]) -> bool:
-    """The line's only page tail is a closing parenthetical holding a bare doc id and page."""
-    end = _INLINE_REFERENCE_END_RE.search(candidate)
-    if end is None or _PAGE_TAIL_RE.search(candidate, 0, end.start()):
-        return False
-    ref = end.group("ref").strip()
-    return bool(_DOCNO_RE.fullmatch(ref)) or ref in doc_ids
-
-
 def is_citation_shaped(candidate: str, doc_ids: AbstractSet[str] = frozenset()) -> bool:
-    """Citation shape led by an IBM doc number, a supplied doc id or any filename stem.
-
-    Any hyphenated word passes for a filename stem, so a stem-led line whose only page tail is
-    an inline reference to a named document is prose that cites, not a citation."""
+    """Citation shape led by an IBM doc number, a supplied doc id or any filename stem."""
     if CITATION_LINE_RE.match(candidate):
         return True
     rest = _known_doc_led(candidate, doc_ids)
     if rest is not None and _CITATION_TAIL_RE.match(rest):
         return True
     led = _GENERIC_STEM_LED_RE.match(candidate)
-    return (
-        led is not None
-        and bool(_CITATION_TAIL_RE.match(candidate[led.end() :]))
-        and not _ends_in_inline_reference(candidate, doc_ids)
-    )
+    return led is not None and bool(_CITATION_TAIL_RE.match(candidate[led.end() :]))
 
 
 def _is_docno_led_fragment(candidate: str, doc_ids: AbstractSet[str]) -> bool:
@@ -209,23 +191,75 @@ def valid_citations(
     return result
 
 
+def is_inline_reference_prose(candidate: str, doc_ids: AbstractSet[str]) -> bool:
+    """Prose led by a hyphenated word that reads as a stem citation only because it ends in an
+    inline reference to a supplied document: `... before the next run (SA22-0000-00, p. 4).`
+
+    Linear in the line: one look at the final parenthetical, no pattern that rescans."""
+    if len(candidate) < 2 or candidate[-1] not in ".!?" or candidate[-2] != ")":
+        return False
+    if (
+        _DOCNO_LED_RE.match(candidate)
+        or _known_doc_led(candidate, doc_ids) is not None
+        or not _GENERIC_STEM_LED_RE.match(candidate)
+    ):
+        return False
+    close = len(candidate) - 2
+    opened = candidate.rfind("(", 0, close)
+    if opened < 0 or _PAGE_TAIL_RE.search(candidate, 0, opened):
+        return False
+    inner = _INLINE_REFERENCE_RE.fullmatch(candidate, opened + 1, close)
+    return inner is not None and inner.group(1).strip() in doc_ids
+
+
+def lines_before_citation_header(text: str) -> int:
+    """How many lines precede the first Citations:/Sources:/References: header (all, if none)."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if CITATIONS_HEADER_RE.match(line) or _CITATION_ALIAS_HEADER_RE.match(line):
+            return index
+    return len(lines)
+
+
+def sweep_body_citations(
+    text: str,
+    allowed: AbstractSet[str],
+    doc_ids: AbstractSet[str] = frozenset(),
+    prose_lines: int = 0,
+) -> tuple[list[str], list[str], set[int]]:
+    """(kept lines, rejected, indices of kept inline-reference prose lines).
+
+    Standalone citation lines not in the hit set and fragments are rejected; within the first
+    `prose_lines` lines, inline-reference prose naming a supplied doc id is kept instead."""
+    kept: list[str] = []
+    rejected: list[str] = []
+    prose_kept: set[int] = set()
+    for index, line in enumerate(text.splitlines()):
+        candidate = _normalize_citation_line(line)
+        if candidate in allowed:
+            kept.append(line)
+            continue
+        if is_citation_shaped(candidate, doc_ids):
+            if index < prose_lines and is_inline_reference_prose(candidate, doc_ids):
+                prose_kept.add(len(kept))
+                kept.append(line)
+                continue
+            rejected.append(candidate)
+            continue
+        if _is_docno_led_fragment(candidate, doc_ids):
+            rejected.append(candidate)
+            continue
+        kept.append(line)
+    return kept, rejected, prose_kept
+
+
 def split_unauthorized_citations(
     text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str] = frozenset()
 ) -> tuple[str, list[str]]:
     """(kept_text, rejected): standalone citation lines not in the hit set, and fragments.
 
     Mid-sentence mentions are left alone: stripping inside prose would corrupt the answer."""
-    kept: list[str] = []
-    rejected: list[str] = []
-    for line in text.splitlines():
-        candidate = _normalize_citation_line(line)
-        if candidate in allowed:
-            kept.append(line)
-            continue
-        if is_citation_shaped(candidate, doc_ids) or _is_docno_led_fragment(candidate, doc_ids):
-            rejected.append(candidate)
-            continue
-        kept.append(line)
+    kept, rejected, _ = sweep_body_citations(text, allowed, doc_ids)
     return "\n".join(kept), rejected
 
 
@@ -242,8 +276,11 @@ __all__ = [
     "extract_citation_lines",
     "extract_trailing_citations",
     "is_citation_shaped",
+    "is_inline_reference_prose",
+    "lines_before_citation_header",
     "normalize_citation_line",
     "split_unauthorized_citations",
     "strip_unauthorized_citations",
+    "sweep_body_citations",
     "valid_citations",
 ]

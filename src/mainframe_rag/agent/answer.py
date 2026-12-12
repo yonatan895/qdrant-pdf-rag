@@ -2670,7 +2670,8 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
         extract_body_and_citations,
         extract_trailing_citations,
         is_citation_shaped,
-        split_unauthorized_citations,
+        lines_before_citation_header,
+        sweep_body_citations,
     )
 
     allowed_citations = evidence.allowed_citations
@@ -2736,7 +2737,17 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
                     inferred_indices.append(idx)
                     citations_inferred = True
 
-    body, body_rejected = split_unauthorized_citations(body, allowed_citations, doc_ids)
+    # Inline-reference prose naming a supplied document is kept only above every citation header
+    # and never as the whole body; otherwise every line is swept as before. Body and abstention
+    # checks read the answer without the kept lines, so a kept line never changes the state.
+    prose_lines = lines_before_citation_header(prefix)
+    body_lines, body_rejected, prose_kept = sweep_body_citations(
+        body, allowed_citations, doc_ids, prose_lines
+    )
+    base_body = "\n".join(line for i, line in enumerate(body_lines) if i not in prose_kept)
+    if prose_kept and not has_answer_body(base_body, citations):
+        body_lines, body_rejected, prose_kept = sweep_body_citations(body, allowed_citations, doc_ids)
+    body = "\n".join(body_lines)
     cites_rejected_fragment = 0
     for c in body_rejected:
         # Only shape-valid lines count as unmapped; doc-id-led fragments outside the shape (pasted
@@ -2751,7 +2762,7 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
 
     # Zero citations on abstention, so a refusal citing unsupporting chunks never looks grounded.
     # Enforced here, not by prompt, so every consumer inherits it.
-    abstained = is_abstention(body, citations)
+    abstained = is_abstention(base_body if prose_kept else body, citations)
     if abstained:
         citations = []
         citations_inferred = False

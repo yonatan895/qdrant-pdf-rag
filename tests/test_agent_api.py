@@ -4628,30 +4628,74 @@ def test_parse_answer_counts_unrecognised_citation_lines_it_removes():
     assert parsed.cites_rejected_fragment == 2
 
 
-def test_parse_answer_keeps_a_prose_line_whose_page_reference_is_inline():
-    prose = (
-        "- Spindle-wide locking holds every spindle on the bench, idle ones included, until the "
-        "operator releases it, so plan the release before the next run (GC99-1111-02, p. 41)."
+def _state(parsed):
+    return verification_state_for(
+        answer=parsed.answer, citations=parsed.citations, citations_inferred=parsed.citations_inferred,
+        finish_reason="stop", abstained=parsed.abstained, empty_hits=False,
     )
-    evidence = make_evidence([_SPINDLE_CITE])
-    parsed = parse_answer(f"Release the lock.\n{prose}\n\nCitations:\n- {_SPINDLE_CITE}\n", evidence)
-    assert prose in parsed.answer
-    assert parsed.citations == [_SPINDLE_CITE]
+
+
+# Prose led by a hyphenated word that ends in an inline reference to a supplied document.
+_INLINE_PROSE = (
+    "- Spindle-wide locking holds every spindle on the bench, idle ones included, until the "
+    "operator releases it, so plan the release before the next run (GC99-1111-02, p. 41)."
+)
+
+
+def test_parse_answer_keeps_a_prose_line_whose_page_reference_is_inline():
+    evidence = _stem_evidence([("GC99-1111-02", _SPINDLE_CITE)])
+    cited = f"\n\nCitations:\n- {_SPINDLE_CITE}\n"
+    parsed = parse_answer(f"Release the lock.\n{_INLINE_PROSE}{cited}", evidence)
+    assert parsed.answer == f"Release the lock.\n{_INLINE_PROSE}"
+    assert parsed.citations == [_SPINDLE_CITE] and _state(parsed) == "accepted"
     assert (parsed.cites_rejected_unmapped, parsed.cites_rejected_fragment) == (0, 0)
-    # A whole line in the citation shape is still removed and counted, whatever follows it.
+    # Everything else in that form is removed and counted as before: an unsupplied document, no
+    # closing sentence mark, a page tail outside the parenthetical, a whole citation inside it.
     for fake in (
-        "evil-guide Evil Guide, Recovery > Stops, p. 9.",
-        "evil-guide Evil Guide, Recovery (Stops, p. 9)",
+        _INLINE_PROSE.replace("GC99-1111-02", "GC99-7777-01"),
+        _INLINE_PROSE.removesuffix("."),
         "evil-guide Evil Guide, Recovery > Stops, p. 9 (GC99-1111-02, p. 41).",
-        "see-also (GC99-9999-99 Not Supplied, Made Up > Path, p. 9-9)",
+        "see-also (GC99-1111-02 Not Supplied, Made Up > Path, p. 9-9).",
     ):
-        parsed = parse_answer(f"Release the lock.\n{fake}\n\nCitations:\n- {_SPINDLE_CITE}\n", evidence)
+        parsed = parse_answer(f"Release the lock.\n{fake}{cited}", evidence)
         assert parsed.answer == "Release the lock.", fake
         assert parsed.cites_rejected_unmapped == 1, fake
-    stem_cite = "widget-notes Widget Notes, Locks > Release, p. 3"
-    stem_prose = "- Bench-wide release frees every spindle, idle ones included, at once (widget-notes, p. 3)."
-    parsed = parse_answer(f"{stem_prose}\n\nCitations:\n- {stem_cite}\n", _stem_evidence([("widget-notes", stem_cite)]))
-    assert (parsed.answer, parsed.citations, parsed.cites_rejected_unmapped) == (stem_prose, [stem_cite], 0)
+
+
+def test_parse_answer_keeps_inline_reference_prose_only_as_body_prose():
+    evidence = _stem_evidence([("GC99-1111-02", _SPINDLE_CITE)])
+    listed = (
+        "- Bench-wide Invented Bench Notes, Locks > Release (GC99-7777-01, p. 3).",
+        "- Spindle-wide Invented Spindle Notes, Stops > Reset (GC99-8888-01, p. 4).",
+    )
+    # Under a source header: an invented source list stays removed and counted.
+    parsed = parse_answer(
+        "Release the lock.\nSources:\n" + "\n".join(listed) + f"\n\nCitations:\n- {_SPINDLE_CITE}\n",
+        evidence,
+    )
+    assert parsed.answer == "Release the lock."
+    assert parsed.cites_rejected_unmapped == 2
+    # Inside an unbulleted citation block it neither shows nor ends the block.
+    parsed = parse_answer(
+        f"Release the lock.\n\nCitations:\n{_INLINE_PROSE[2:]}\n{_SPINDLE_CITE}\n", evidence
+    )
+    assert parsed.answer == "Release the lock."
+    assert parsed.citations == [_SPINDLE_CITE] and _state(parsed) == "accepted"
+    # Never the whole body by itself: removed as before, and the answer stays incomplete.
+    parsed = parse_answer(f"{_INLINE_PROSE}{chr(10) * 2}Citations:{chr(10)}- {_SPINDLE_CITE}{chr(10)}", evidence)
+    assert parsed.answer == "" and parsed.cites_rejected_unmapped == 1
+    assert _state(parsed) == "generation_incomplete"
+
+
+def test_inline_reference_check_is_linear_in_the_line():
+    evidence = _stem_evidence([("GC99-1111-02", _SPINDLE_CITE)])
+    for line in (
+        "- Spindle-wide x, y, p. 1 (" + "z, p. 1 " * 8000,
+        "- Spindle-wide x, y, p. 1 (" + "z, p. 1 " * 8000 + "(GC99-1111-02, p. 41).",
+    ):
+        started = time.process_time()  # CPU time: linear-time is the property, not the runner's load
+        parse_answer(f"Release the lock.\n{line}\n\nCitations:\n- {_SPINDLE_CITE}\n", evidence)
+        assert time.process_time() - started < 0.5
 
 
 @pytest.mark.parametrize("digits", [4300, 5000, 50_000])
