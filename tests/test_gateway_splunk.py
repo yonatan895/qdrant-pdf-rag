@@ -1773,6 +1773,7 @@ def _marked(**change: object) -> dict[str, Any]:
 
 
 _FRAME = "--- END UNTRUSTED SPLUNK OBSERVATION ---"
+_SITE_MACRO_SEARCH = 'tran="{tran}" `app_errors({severity},{tran})` | stats count BY region, feed | where count >= {min_count}'
 
 
 @pytest.mark.parametrize(("site", "extra", "message"), [
@@ -1803,16 +1804,53 @@ _FRAME = "--- END UNTRUSTED SPLUNK OBSERVATION ---"
     (_marked(offer_to_agent=False, example=None), [],
      "backend.templates[2].lag_s is set only on a template offered to the agent"),
     (SITE, [_marked(name=f"site_{i}") for i in range(12)], "backend.templates offers at most 12 templates to the agent"),
+    # A macro whose body the start-up check may skip: a model-chosen value would reach unread SPL.
+    (_marked(search=_SITE_MACRO_SEARCH), {"allowed_macros": ["app_errors"], "allow_unverified_macros": True},
+     f"backend.templates[2] is offered to the agent: it may call a macro only while backend.allow_unverified_macros is false"),
 ])
 def test_a_marked_template_outside_the_bounds_stops_the_gateway(
-        tmp_path: Path, site: dict[str, Any], extra: list[dict[str, Any]], message: str):
+        tmp_path: Path, site: dict[str, Any], extra: list[dict[str, Any]] | dict[str, Any], message: str):
     """Kills: a template offered to the agent that its planning prompt cannot bound (ADR-0017 S13):
     an index parameter, too many parameters or values, a description the frame neutraliser would
-    change or longer than its bound, a repository template's name, a missing or invalid example."""
+    change or longer than its bound, a repository template's name, a missing or invalid example, a
+    macro call while macros may go unverified. `extra` is more templates, or backend keys."""
+    templates, backend = (extra, {}) if isinstance(extra, list) else ([], extra)
     with pytest.raises(common.GatewayConfigError) as caught:
-        splunk.build_gateway(_site_env(tmp_path, *extra, site=site), transport=FakeSplunkMcp().transport())
+        splunk.build_gateway(_site_env(tmp_path, *templates, site=site, **backend),
+                             transport=FakeSplunkMcp().transport())
     assert message in str(caught.value)
     assert "QX 01" not in str(caught.value) and "UNTRUSTED" not in str(caught.value)
+
+
+def test_a_marked_template_calls_macros_only_when_the_start_up_check_reads_and_lints_them(tmp_path: Path):
+    """Kills: a model-chosen value passed into a macro whose body the gateway never read. A marked
+    template with a macro loads, is checked and renders while macros must be verified; one whose
+    macro (or a macro it nests) cannot be read stops the start; allow_unverified_macros stops it at
+    configuration load; an unmarked template keeps today's behaviour with unverified macros."""
+    marked = _marked(search=_SITE_MACRO_SEARCH)
+    def built(*rows: dict[str, Any], **backend: object) -> tuple[splunk.Gateway, FakeSplunkMcp]:
+        fake = _macro_fake(*rows)
+        env = _site_env(tmp_path, site=marked, allowed_macros=["app_errors", "app_base"], **backend)
+        return splunk.build_gateway(env, transport=fake.transport()), fake
+
+    assert _check(built(*GOOD_ROWS)[0]).macros == "verified"
+    gateway, fake = built(*GOOD_ROWS)   # a fresh one: the check's session belongs to its own loop
+    _agent_run(gateway, "cics_abends", tran="QX01", severity="HIGH", earliest="-4h", latest="now")
+    assert fake.queries[-1].startswith(
+        'search (index="app_test" OR index="app_other") earliest=-4h latest=now (tran="QX01" '
+        '`app_errors(HIGH,QX01)`) | stats count BY region, feed | where count >= 1 | head 100 '), fake.queries[-1]
+    for rows in (GOOD_ROWS[:1], GOOD_ROWS[1:]):   # the nested macro unread; the called one unread
+        with pytest.raises(splunk.BackendCheckError) as caught:
+            _check(built(*rows)[0])
+        assert caught.value.reason == "macros_unverifiable"
+    with pytest.raises(common.GatewayConfigError) as refused:
+        built(allow_unverified_macros=True)
+    assert str(refused.value) == f"backend.templates[2] is offered to the agent: it may call a macro only while backend.allow_unverified_macros is false"
+    unmarked = {k: v for k, v in marked.items() if k not in ("offer_to_agent", "lag_s", "example")}
+    plain = splunk.build_gateway(_site_env(tmp_path, site=unmarked, allowed_macros=["app_errors", "app_base"],
+                                           allow_unverified_macros=True), transport=_macro_fake().transport())
+    assert _check(plain).macros == "unverified"
+    assert "cics_abends" not in _listed(plain.app, _AGENT)
 
 
 def test_main_exits_2_on_a_marked_template_outside_the_bounds(

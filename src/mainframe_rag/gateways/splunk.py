@@ -901,6 +901,16 @@ def backend_from_config(config: GatewayConfig) -> SplunkBackend:
         raise GatewayConfigError("backend.templates names must be unique")
     if sum(t.offer_to_agent for t in built) > AGENT_MAX_TEMPLATES:
         raise GatewayConfigError(f"backend.templates offers at most {AGENT_MAX_TEMPLATES} templates to the agent")
+    # A value the model chose may reach a macro only through a body the start-up check read and
+    # linted (ADR-0015 D9): with unverified macros allowed it may not, so the mark refuses them.
+    # Nested macros need no rule of their own: they are reached only through a template's call.
+    if doc.get("allow_unverified_macros", False):
+        for i, template in enumerate(built):
+            if template.offer_to_agent and template.macros:
+                raise GatewayConfigError(
+                    f"backend.templates[{i}] is offered to the agent: it may call a macro only while"
+                    " backend.allow_unverified_macros is false"
+                )
     doc["templates"] = built
     return SplunkBackend(**doc)
 

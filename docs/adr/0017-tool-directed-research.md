@@ -1270,8 +1270,10 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    parameters of the identifier, enum and integer kinds only and no index parameter; at most 6
    parameters, an enum at most 16 values; a description of 1 to 300 and parameter descriptions of
    at most 120 printable ASCII characters, with no backtick, angle or square bracket, that the
-   agent's frame neutraliser leaves unchanged; a name no repository template has; and one example
-   argument set valid for its parameters, window and rows. At most 12 templates are marked. A
+   agent's frame neutraliser leaves unchanged; a name no repository template has; a macro call only
+   while unverified macros are not allowed, so ADR-0015 D9's start-up check has read and linted
+   every macro the template reaches; and one example argument set valid for its parameters, window
+   and rows. At most 12 templates are marked. A
    marked template outside the bounds is a configuration error: the gateway does not start (exit 2,
    `config_error`, the field named and no value).
 3. **The agent reads them at start-up**, with the SMF templates, from the gateway's listing for its

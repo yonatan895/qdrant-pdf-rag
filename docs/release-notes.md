@@ -933,7 +933,8 @@ operators wrote it. The model names the template, its typed parameters and a
 window (`earliest`, `latest`); the gateway composes the search, as for the
 Team model. A marked template must stay inside fixed bounds (identifier, enum
 and integer parameters only, at most 6, bounded descriptions, an `example`
-argument set, at most 12 marked), checked when the configuration loads: one
+argument set, no macro call while `allow_unverified_macros` is true, at most 12
+marked), checked when the configuration loads: one
 outside them stops the gateway (exit 2, `config_error`). `lag_s` (optional)
 lets the agent say that the end of a window may be incomplete. Ledger and audit
 lines name the template and window only, never a parameter value. The site

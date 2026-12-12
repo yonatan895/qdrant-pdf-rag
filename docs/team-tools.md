@@ -613,6 +613,9 @@ value):
 - a `description` of 1 to 300, and parameter descriptions of at most 120, printable
   ASCII characters with no backtick, `<`, `>`, `[` or `]` and no frame delimiter;
 - a name no repository template has (`smf_*`);
+- a macro call only while `backend.allow_unverified_macros` is false, so the start-up
+  macro check has read and checked every macro the template reaches, nested ones
+  included (an unreadable one stops the start, as for any template);
 - `example`: one argument set (each required parameter, `earliest` and `latest`,
   optionally `rows`) valid for the template; the site probe runs it;
 - optionally `lag_s` (1 to 604800): how far behind the template's slowest source can
