@@ -101,6 +101,8 @@ from mainframe_rag.ingest.corpus_scan import (
     text_suffixes,
     unreadable_paths,
 )
+from mainframe_rag.ingest.dense_reuse import Report as DenseReuseReport
+from mainframe_rag.ingest.dense_reuse import start_report
 from mainframe_rag.ingest.embed import build_embedder, embed_batch
 from mainframe_rag.ingest.embed_text import chunk_embed_text
 from mainframe_rag.ingest.ibm_pdf import (
@@ -1006,6 +1008,7 @@ def _upsert_one(
     src_labels: str,
     lineage_revs: frozenset[str] = frozenset(),
     ancestor: str | None = None,
+    dense_report: DenseReuseReport | None = None,
 ) -> tuple[str, float]:
     """Stage 2 (upsert stream): verified-completion skip, invalidate-on-change,
     batched upsert, verify-before-mark. Vectors arrive precomputed from the
@@ -1025,6 +1028,8 @@ def _upsert_one(
     (replacement would be the overwrite bug) and only residue is swept.
     ancestor is the live generation this staging was cloned from: its
     markers certify the committed siblings the clone carries (issue #1004).
+    dense_report (INGEST_DENSE_REUSE=report) looks the written document's chunks up in live
+    after its completion; it only observes (dense_reuse.Report).
     """
     started = time.perf_counter()
     client = _get_qdrant(settings)
@@ -1121,7 +1126,10 @@ def _upsert_one(
             }
         )
     )
-    return "upserted", round(time.perf_counter() - started, 3)
+    seconds = round(time.perf_counter() - started, 3)
+    if dense_report is not None:
+        dense_report.observe(client, parsed, chunks, vectors, contexts)
+    return "upserted", seconds
 
 
 def run(
@@ -1740,6 +1748,7 @@ def _execute(
     lineage_by_path: dict[str, frozenset[str]],
     cache_path: Path | None,
     ancestor: str | None = None,
+    dense_report: DenseReuseReport | None = None,
 ) -> None:
     """Execution (issue #583 S4): the parse process pool and the upsert
     threads under one combined in-flight window. The parent alone appends
@@ -2010,6 +2019,7 @@ def _execute(
                             src_labels=src_labels,
                             lineage_revs=lineage_by_path.get(path_str, frozenset()),
                             ancestor=ancestor,
+                            dense_report=dense_report,
                         )
                     ] = (record, *binding)
                     refill_parse()
@@ -2121,6 +2131,7 @@ def _run_impl(
     resume_checkpoints, bulk_active = pre.resume_checkpoints, pre.bulk_active
     try:
         carry_from = _carry_contract_gate(client, settings, staging, rules_v, force_reingest)
+        dense_report = _dense_reuse_report(client, settings, staging, rules_v, force_reingest)
         with start_as_current_span(tracer, "ingest.plan") as plan_span:
             plan = _plan(
                 src,
@@ -2223,7 +2234,10 @@ def _run_impl(
                 lineage_by_path=lineage_by_path,
                 cache_path=cache_path,
                 ancestor=staging.live if staging is not None else None,
+                dense_report=dense_report,
             )
+        if dense_report is not None:
+            dense_report.log_done()
         # Commit the pending migration contract inside the bulk window (it
         # is part of the load) and only when no document failed — the scope
         # proof runs here, before any summary claims success (issue #391 F2).
@@ -2257,6 +2271,25 @@ def _run_impl(
                 )
 
     return _finish_run(root, stats, settings, started, bulk, manifest_mode)
+
+
+def _dense_reuse_report(
+    client: Any,
+    settings: Settings,
+    staging: _StagingBuild | None,
+    rules_v: str,
+    force_reingest: bool,
+) -> DenseReuseReport | None:
+    """INGEST_DENSE_REUSE=report on a forced build attempt (docs/ingest.md#dense-reuse): the
+    eligibility check and drift guard against live, before planning; the attempt's report when
+    lookups run. None with the key at fresh, on an unforced attempt or a dry run: nothing is
+    read and nothing logged."""
+    if staging is None or not force_reingest or settings.ingest_dense_reuse != "report":
+        return None
+    return start_report(
+        client, settings, build_embedder(settings),
+        live=staging.live, staging=staging.staging, rules_v=rules_v,
+    )
 
 
 def _carry_contract_gate(

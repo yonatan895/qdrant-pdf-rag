@@ -73,6 +73,9 @@ class PointStore:
         self.upsert_calls: list[tuple[str, int]] = []
         self.deletes = 0
         self.created_collections: list[str] = []
+        # Per-collection dense vector parameters (size, distance) where one differs from the
+        # store's dim under cosine distance, as the server reports a collection's own.
+        self.dense_params: dict[str, tuple[int, str]] = {}
 
     @property
     def _points(self) -> dict[str, list]:
@@ -106,10 +109,11 @@ class PointStore:
         return self.exists or name in self.collections
 
     def get_collection(self, name):
+        size, distance = self.dense_params.get(self._physical(name), (self.dim, "Cosine"))
         return SimpleNamespace(
             config=SimpleNamespace(
                 params=SimpleNamespace(
-                    vectors={"dense": SimpleNamespace(size=self.dim)},
+                    vectors={"dense": SimpleNamespace(size=size, distance=distance)},
                     shard_number=1,
                     replication_factor=1,
                 )

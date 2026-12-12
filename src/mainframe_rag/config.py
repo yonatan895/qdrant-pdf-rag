@@ -89,6 +89,7 @@ TokenCountSource = Literal["tokenize", "completion_usage", "auto", "estimate"]
 TOKEN_COUNT_SOURCES: tuple[TokenCountSource, ...] = get_args(TokenCountSource)
 # Dense quantization a new data generation is created with (docs/ingest.md section 8).
 DenseQuantization = Literal["scalar_int8", "turboquant_bits4"]
+DENSE_REUSE_NOT_BUILT = "INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report"
 # The air-gap mapper refuses the same pair with this text (a test pins both).
 CHAT_FOLLOWUP_MODES_CONFLICT = (
     "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive; enable at most one"
@@ -616,6 +617,17 @@ class Settings(BaseSettings):
     # Dense quantization of a newly created data generation; a live generation is never
     # changed in place, and a steady run whose live form differs builds a carried one.
     dense_quantization: DenseQuantization = "scalar_int8"
+    # What a forced build across an extraction-rules change does with live's stored dense
+    # vectors (docs/ingest.md#dense-reuse): fresh embeds every chunk; report embeds every chunk
+    # too and logs what reuse would take. Taking a stored vector is not built.
+    ingest_dense_reuse: Literal["fresh", "report"] = "fresh"
+
+    @field_validator("ingest_dense_reuse", mode="before")
+    @classmethod
+    def _dense_reuse_not_built(cls, value: object) -> object:
+        if value == "reuse":
+            raise ValueError(DENSE_REUSE_NOT_BUILT)
+        return value
 
     @model_validator(mode="after")
     def _one_follow_up_mode(self) -> Settings:
