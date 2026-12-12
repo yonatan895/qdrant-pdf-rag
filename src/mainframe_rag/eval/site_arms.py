@@ -26,9 +26,14 @@ EFFORT = "effort"           # reasoning tokens move in the arm's direction
 RESEARCH = "research"       # follow-up searches (beyond the first) appear (mode on) or vanish (off)
 RESEARCH_LIMIT = "research_limit"   # searches per answer move in the arm's direction
 RESEARCH_PACKED = "research_packed"  # research mode's packed cap: excerpts packed move with it
+OFFERED = "offered"         # candidates offered to the selection call move in the arm's direction
+WINDOW = "window"           # reading-window chunks appear (window on) or disappear (off)
+WINDOW_SIZE = "window_size"  # reading-window chunks per answer move in the arm's direction
+WHOLE = "whole"             # documents read whole appear (whole reading on) or disappear (off)
+RESEARCH_SELECT = "research_select"  # research turns with a selection call appear or disappear
 UNSEEN = "unseen"           # no row field shows it: the process read-back alone
 KINDS = (PACKED, SPREAD, NEIGHBOURS, RERANKED, EFFORT, RESEARCH, RESEARCH_LIMIT, RESEARCH_PACKED,
-         UNSEEN)
+         OFFERED, WINDOW, WINDOW_SIZE, WHOLE, RESEARCH_SELECT, UNSEEN)
 
 # The release's allow-list of keys an arm may set, and the kind that shows each.
 ARM_KEYS: dict[str, str] = {
@@ -45,9 +50,23 @@ ARM_KEYS: dict[str, str] = {
     "RESEARCH_MAX_ROUNDS": RESEARCH_LIMIT,
     "RESEARCH_MAX_SEARCHES": RESEARCH_LIMIT,
     "RESEARCH_MAX_PACKED_EXCERPTS": RESEARCH_PACKED,
+    "ANSWER_SELECT_CANDIDATES": OFFERED,
+    "ANSWER_WINDOW_ENABLED": WINDOW,
+    "ANSWER_WINDOW_PER_SIDE": WINDOW_SIZE,
+    "ANSWER_WINDOW_HITS": WINDOW_SIZE,
+    "ANSWER_WINDOW_BUDGET": WINDOW_SIZE,
+    "READ_WHOLE_ENABLED": WHOLE,
+    # Meaningful on research turns only: its arm is a research arm (asked on the chat route
+    # with research mode, refused while research mode stays off), and beside the research
+    # switch its own kind alone shows the arm.
+    "RESEARCH_SELECT_ENABLED": RESEARCH_SELECT,
 }
 # The keys whose arm asks on the chat route with research mode (the only route that runs it).
 RESEARCH_SWITCH = "RESEARCH_MODE_ENABLED"
+# The reading window's switch: beside it, the window's sizes show no kind of their own.
+WINDOW_SWITCH = "ANSWER_WINDOW_ENABLED"
+# Kinds that only a turn on a research route can show.
+RESEARCH_KINDS = (RESEARCH, RESEARCH_LIMIT, RESEARCH_PACKED, RESEARCH_SELECT)
 EFFORT_ORDER = ("low", "medium", "high", "xhigh")
 
 # PROPOSED, PENDING THE MAINTAINER (which arms run unattended, and in what order): the release
@@ -172,4 +191,4 @@ def assignments(text: str) -> str:
 
 def research_arm(arm: Arm) -> bool:
     """Whether the arm is asked on the chat route with research mode (any research key)."""
-    return any(ARM_KEYS[key] in (RESEARCH, RESEARCH_LIMIT, RESEARCH_PACKED) for key, _ in arm)
+    return any(ARM_KEYS[key] in RESEARCH_KINDS for key, _ in arm)

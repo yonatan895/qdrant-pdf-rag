@@ -77,6 +77,14 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   evidence_omitted, message_omitted_chars}` (`supplied_evidence` and `evidence_omitted`:
   [supplied-evidence projection](#supplied-excerpts); `message_omitted_chars`:
   [long messages](#long-messages)).
+  Stage counts: the terminal response of `/v1/answer` and the chat routes (the JSON body,
+  the stream's `final` event, the chat finish chunk) adds `select_offered` (candidates
+  offered to the [selection](#candidate-selection) call, pinned hits excluded; absent when no
+  call was made), `window_added` (chunks the [reading window](#reading-window) appended) and
+  `read_whole_documents` (documents or members the [read-whole](#read-whole) stage took
+  whole, before the prompt's trim; the answer's own read-whole line counts after it), each
+  only on a turn where its stage ran: integers, never text. The scheduled site evaluation reads them
+  to see that an arm took effect ([eval](eval.md#scheduled-evaluation-at-a-site)).
   `temperature` is an optional per-request override of
   `Settings.llm_temperature` (0.0–2.0, no inf/NaN; out-of-range 422s before
   retrieval); omitted means the configured default. The chat routes accept
@@ -2195,7 +2203,9 @@ attribute. On, `/v1/answer` and `/v1/chat*` (never
 | Failure | As condensation ([policy](#http-model-contract)): a transport error, timeout, empty reply or a reply naming no supplied candidate packs the pinned hits, then the retrieval order of the rest, cut to `answer_hit_limit`; no retry, no new client error. Cancellation (the request deadline) propagates |
 
 The result replaces the retrieval list everywhere downstream: packing, the
-response `hits`, `supplied_evidence` and the citation allowlist. The stage
+response `hits`, `supplied_evidence` and the citation allowlist. A turn whose
+selection call was made adds `select_offered` to its terminal response
+([stage counts](#1-endpoints)). The stage
 never rewrites the query and never retrieves again. Its fallback order is the
 pinned hits and then the head of the wider retrieval; that this equals the
 `answer_hit_limit` retrieval is not asserted. The root span carries `rag.select_mode`

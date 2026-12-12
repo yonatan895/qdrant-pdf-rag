@@ -1424,8 +1424,9 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
   operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual,
-  selection, neighbour expansion, reasoning effort, thinking reserve, rerank, research mode
-  and its limits; never tool research, z/OS reads, feedback or any integration), run one per
+  selection and its candidate count, neighbour expansion, the reading window and its sizes,
+  whole reading, reasoning effort, thinking reserve, rerank, research mode, its limits and its
+  selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
   (complete, or void because the rows did not show it, its candidate read back wrong, it
   is not applicable, or it is not runnable) is not run again; when none is left nights are `idle` /
@@ -1504,7 +1505,28 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   (expansion), hits with a rerank score (rerank), reasoning tokens (effort), rows with a
   follow-up search (research mode on or off; every research turn reports its first,
   ordinary search, so only a count above one shows that it planned), searches per answer
-  (the research rounds and searches limits), excerpts packed (the research packed cap). The candidate's value must move past both baseline runs in the
+  (the research rounds and searches limits), excerpts packed (the research packed cap),
+  candidates offered to the selection call (the candidate count), rows with reading-window
+  chunks (the window switch), window chunks per answer (its per-side, hits and budget sizes),
+  rows with a document read whole (whole reading), research turns with a selection call
+  (research selection). The last four are counts the agent's terminal frame carries, each
+  only when its stage ran (`select_offered`, `window_added`, `read_whole_documents`,
+  [agent](agent.md#1-endpoints)); a frame without one reads 0. The candidate count beside a
+  research key needs research selection on in the candidate (research turns bypass
+  selection without it). Research selection
+  acts on research turns only: its arm is asked with research mode, as a research limit is,
+  and validate refuses it while research mode stays off; set beside `RESEARCH_MODE_ENABLED:true`
+  the baseline is an ordinary chat turn where selection runs, so only research turns with a
+  selection call show it (follow-up searches alone do not). Beside the window switch the
+  window sizes show nothing of their own. An arm whose setting cannot act in the candidate's
+  configuration closes `arm_not_applicable` before any question: the candidate count or
+  research selection with selection off, a candidate count at or below `ANSWER_HIT_LIMIT`
+  (selection is bypassed) or on research turns without research selection, a window key with neighbour expansion off or a window size with
+  the window off, research selection with research mode off, and a window key when no point
+  of the serving generation stores a reading position (one read of one point; unreadable,
+  the arm runs and its rows decide). Whole reading reads text documents with no library
+  listed, so an empty `READ_WHOLE_LIBRARIES` does not make it not applicable; a site with
+  nothing to read whole closes it void. The candidate's value must move past both baseline runs in the
   arm's direction (for counts of rows: appear where both baselines had none, or vanish
   where one had some), or the comparison closes void `arm_not_shown` whatever its
   numbers. For a kind read as a mean or a median (depth, chunks per manual, effort, the
