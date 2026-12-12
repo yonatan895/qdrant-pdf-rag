@@ -306,15 +306,48 @@ def _served_embed_corpus(tmp_path, monkeypatch, crash_stems=(), fail_stems=()):
     return corpus
 
 
+# onnxruntime's native logger writes its own diagnostics straight to fd 2 when the library loads
+# in a process (on some hosts a device-discovery warning), outside Python logging and in its own
+# format: "<date> <time> [W:onnxruntime:...". Only such a line is not the ingest's to format.
+_ONNXRUNTIME_NATIVE_LINE = re.compile(
+    r"(?:\x1b\[[0-9;]*m)?\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ \[[A-Z]:onnxruntime:"
+)
+
+
 def _logged_lines(capfd) -> list[dict]:
     """Every line the run wrote to stderr (parent and spawn workers share fd 2), each one whole
-    JSON object in the parent's compact form; no key or manual text in any of them."""
+    JSON object in the parent's compact form; no key or manual text in any of them. The one
+    exception is a diagnostic onnxruntime's native logger wrote itself."""
     err = capfd.readouterr().err
     assert "KEY-CANARY-7f3c" not in err and "invented lookaside facility" not in err
-    lines = [line for line in err.splitlines() if line.strip()]
+    lines = [line for line in err.splitlines()
+             if line.strip() and not _ONNXRUNTIME_NATIVE_LINE.match(line)]
     events = [json.loads(line) for line in lines]
     assert [json.dumps(e, separators=(",", ":")) for e in events] == lines
     return events
+
+
+class _Captured:
+    def __init__(self, err: str) -> None:
+        self._err = err
+
+    def readouterr(self):
+        return type("Out", (), {"out": "", "err": self._err})()
+
+
+def test_logged_lines_skip_only_the_native_onnxruntime_diagnostic():
+    """The log reader passes over a line onnxruntime's native logger wrote (plain or coloured, as
+    a hosted runner shows it) and still refuses any other line that is not the parent's JSON."""
+    native = ('2026-01-02 03:04:05.062541999 [W:onnxruntime:Default, device_discovery.cc:146 '
+              'GetPciBusId] Skipping pci_bus_id for PCI path at "/sys/devices/x" because it did '
+              'not match expected pattern')
+    event = '{"level":"INFO","logger":"embed","action":"embed_requests"}'
+    for line in (native, "\x1b[0;93m" + native + "\x1b[m"):
+        assert _logged_lines(_Captured(f"{line}\n{event}\n")) == [json.loads(event)]
+    for stray in ("WARNING:embed:request failed", "[W:onnxruntime:Default] no timestamp",
+                  "worker 3: " + native):
+        with pytest.raises(json.JSONDecodeError):
+            _logged_lines(_Captured(f"{stray}\n{event}\n"))
 
 
 @pytest.mark.parametrize(("level", "summaries"), [("INFO", 2), ("WARNING", 0)])
