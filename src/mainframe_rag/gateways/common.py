@@ -320,6 +320,9 @@ class Tool:
     description: str
     input_schema: Mapping[str, Any]
     handler: Handler
+    # Listed as the tool's `_meta` when set (a site template's window and lag for the agent's
+    # caller, ADR-0017 S13); a tool without it lists exactly its name, description and schema.
+    meta: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not _NAME_RE.fullmatch(self.name):
@@ -1235,7 +1238,8 @@ class GatewayApp:
             return _rpc_ok(msg_id, {})
         if method == "tools/list":
             tools = [
-                {"name": t.name, "description": t.description, "inputSchema": dict(t.input_schema)}
+                {"name": t.name, "description": t.description, "inputSchema": dict(t.input_schema),
+                 **({} if t.meta is None else {"_meta": dict(t.meta)})}
                 for t in self.tools.values()
             ]
             return _rpc_ok(msg_id, {"tools": tools})

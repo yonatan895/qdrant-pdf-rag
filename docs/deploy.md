@@ -3204,8 +3204,10 @@ release value or script output changes, whatever the keys below hold.
   `RAG_TOOL_RESEARCH_AUDIT_KEY`, only for this entry's calls; the other entries still send no
   header.
 - **The Splunk search (`splunk_search`, ADR-0017 D4).** The agent becomes the Splunk gateway's
-  second caller, `service:rag-agent`, and runs only the gateway's four fixed SMF templates
-  ([team tools](team-tools.md#splunk-agent-caller)). Keys: `TOOL_RESEARCH_SPLUNK_SECRET` (chart
+  second caller, `service:rag-agent`, and runs the gateway's four fixed SMF templates
+  ([team tools](team-tools.md#splunk-agent-caller)) and, when the site marks any, the site's
+  own templates marked `offer_to_agent` in the gateway configuration (step 5 of the
+  [gateway steps](#splunk-gateway-deploy); none by default). Keys: `TOOL_RESEARCH_SPLUNK_SECRET` (chart
   `toolResearch.splunk.secretName`) names an operator-created Secret with data key
   `agent-secret` (at least 32 of A-Z a-z 0-9 _ -), the agent's own bearer at the gateway, read
   by the agent and the gateway pods; it is never `SPLUNK_GATEWAY_SECRET`, the mode's or a z/OS
@@ -3865,6 +3867,37 @@ is the site procedure for the service-account role.
      (step 8); `allowed_indexes`; `allowed_macros`, `allow_unverified_macros` and
      `macro_source`; and the `templates`, each with `indexes`, `index_param` or
      `index_from_macro`.
+
+   <a id="splunk-agent-site-template"></a>
+   **A site template for tool research (optional).** With `splunk_search` listed for tool
+   research, a template marked `"offer_to_agent": true` is offered to the agent beside the SMF
+   templates, after a gateway and an agent restart; unmarked templates stay the Team model's
+   only ([bounds](team-tools.md#splunk-agent-templates)). Mark only a template whose every result
+   all tool-research users may read. A worked example, with invented index and field names
+   (add `app_batch` and `app_online` to `allowed_indexes`):
+
+   ```json
+   {
+     "name": "abends_by_feed",
+     "description": "Abend counts of one job and one transaction, one row per feed.",
+     "indexes": ["app_batch", "app_online"],
+     "search": "(sourcetype=\"batch:end\" JOBNAME=\"{job}\") OR (sourcetype=\"online:abend\" TRANID=\"{tran}\") | eval feed=if(sourcetype=\"online:abend\", \"online\", \"batch\") | stats count AS abends BY feed",
+     "params": {
+       "job": {"type": "identifier", "description": "The batch job name."},
+       "tran": {"type": "identifier", "description": "The transaction id."}
+     },
+     "max_window_s": 86400,
+     "offer_to_agent": true,
+     "lag_s": 600,
+     "example": {"job": "PAYJOB1", "tran": "TX01", "earliest": "-4h", "latest": "now"}
+   }
+   ```
+
+   The model then chooses `abends_by_feed` and gives `job`, `tran`, `earliest` and `latest`;
+   the gateway composes the search. A marked template outside the bounds stops the gateway at
+   start (exit 2, `config_error`); the agent's start-up line
+   `tool_research_splunk_site_templates` counts the templates it offered and any it could not
+   (a warning). The site probe's `splunk.agent_templates` check runs each example once.
 
    The file is site configuration: keep it at the site and never commit it to this
    repository. Set `SPLUNK_GATEWAY_CONFIG_FILE` to its path.

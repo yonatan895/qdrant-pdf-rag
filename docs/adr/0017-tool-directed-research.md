@@ -34,6 +34,8 @@
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
+  **Proposed amendment (pending the maintainer):** "Amendment: site search
+  templates offered to the agent" at the end of this record (S13).
   **Amended 2026-12-08 (maintainer):** D4's entry is the mode's own
   Pipe-held secret, not the z/OS read's, and that secret admits a read made
   in the mode; it is marked "Decided 2026-12-08" in D4. The build's
@@ -1238,3 +1240,92 @@ The maintainer decided all five on 2026-12-03, each as recommended.
 | 3 | The bridge may serve a tier while the ordinary z/OS read is off, with one RACF scope for all tiers; a second scope stays a new record | Leave ADR-0012 untouched: z/OS stays all sign-ins or off | T10; A7 |
 | 4 | Chat sharing in chart values is refused while any tier is configured | Allow sharing and accept the cross-tier residual under the runbook rule | T3, T7 |
 | 5 | The revocation window is at most 8 hours for a removed group member (whether ending the sessions shortens it is a build check, T11), and the ceiling is 4 tiers | A shorter session for every user (a default change with its own concern); a higher ceiling | T2, T11 |
+
+
+## Amendment: site search templates offered to the agent
+
+- **Status:** proposed, pending the maintainer. Accepting it enables nothing: no template is
+  offered to the agent until an operator marks one, and with none marked every prompt, response,
+  log line and gateway listing is byte-identical to the build before it. It **amends** this
+  record's status note of 2026-12-10 and D3's row for the Splunk template search (X32), and
+  [ADR-0015](0015-splunk-gateway-over-splunk-mcp.md)'s status note of 2026-12-10 (X33); it relies
+  on D3's rule on tool descriptions (X34). It is written on the per-source code of this record
+  (`config.TOOL_RESEARCH_TOOL_SOURCES`): the gateway's configuration is where a template is
+  marked, and the agent's start-up read of the gateway's listing is where it is offered.
+- **Why.** The repository's four SMF templates answer only what the release foresaw. A site's
+  operators know its indexes, fields and macros, and a question that needs several feeds took
+  several searches, each spending one of D2's two Splunk calls. An operator template that reads
+  them in one search answers in one call, without a release.
+
+### Decision (S13)
+
+1. **Opt-in per template.** ADR-0015's operator templates (typed parameters, the template lint,
+   allowlisted macros, the index allowlist, the scope the gateway writes) are served to the agent's
+   caller only when the template's `offer_to_agent` is true; the default is false, and nothing
+   else changes for a template without it. The mark is the operator's record of the premise that
+   every user of this mode may read whatever that template can return: this mode's audience can
+   differ from the Team models' for the same index. The Team-model caller's listing and calls are
+   unchanged, mark or no mark.
+2. **Bounds, checked when the gateway's configuration is loaded.** A marked template has
+   parameters of the identifier, enum and integer kinds only and no index parameter; at most 6
+   parameters, an enum at most 16 values; a description of 1 to 300 and parameter descriptions of
+   at most 120 printable ASCII characters, with no backtick, angle or square bracket, that the
+   agent's frame neutraliser leaves unchanged; a name no repository template has; a macro call only
+   while unverified macros are not allowed, so ADR-0015 D9's start-up check has read and linted
+   every macro the template reaches; and one example argument set valid for its parameters, window
+   and rows. At most 12 templates are marked. A
+   marked template outside the bounds is a configuration error: the gateway does not start (exit 2,
+   `config_error`, the field named and no value).
+3. **The agent reads them at start-up**, with the SMF templates, from the gateway's listing for its
+   caller: name, description, input schema and the template's window and lag (`_meta`), fixed
+   until restart. A listed template the agent cannot represent is not offered; the start-up line
+   `tool_research_splunk_site_templates` counts the offered and the not offered once. The others
+   stay.
+4. **One action.** The model names a template and its parameters through `splunk_search` and never
+   writes a search; the gateway composes it (ADR-0015 D2). A site template also takes `earliest`
+   and `latest` (relative times inside the template's window) and optionally `rows` inside the
+   gateway's cap. A value outside its kind is `invalid_arguments` with no call. D2's Splunk ceiling,
+   the row and byte caps, the timeout, pacing (D6) and ADR-0015 D3, D6, D8, D9 and D10 apply
+   unchanged.
+5. **The description** is operator configuration, which D3 already allows in a tool description
+   (X34). The agent shows it under a fixed heading that says the site's operators wrote it, after
+   checking it again against the same bounds; it is never text from the search platform. One fixed
+   sentence asks the planner to prefer the one template that answers in the fewest searches.
+6. **One search, several data sets.** A template may read several allowlisted indexes and return
+   rows of more than one kind, with a column that names the kind. The lint still forbids
+   subsearches. The row and byte caps are unchanged and a cut result says so; the template's author
+   summarises and caps per kind inside the pipeline.
+7. **Freshness** is the template's own `lag_s` key (optional): when the window's end can lie
+   inside it, the observation and the ledger say the end of the window may be incomplete.
+8. **Ledger and audit** name the template and the window only (`<template> earliest=E latest=L`),
+   never a parameter value; the response's `window_days` is null for a site template.
+9. **Qualification (D8).** The release carries scripted rows for the shape (one feed with its lag,
+   a composite over two feeds, a refused value, a hostile row, a cut result), run under an agent
+   whose fixture gateway marks its own templates. The gateway's site probe runs each marked
+   template's example once, paced, and records counts and a verdict in the shared receipt form
+   (names only in the site-private block).
+
+*Not built, pending a later change:* the per-template question of the site qualification command
+(one generated question per template, passing when the action names it with the example's values),
+and a site-template wording of the answer prompt's Splunk extension (it still names SMF records).
+
+*Alternatives considered:* offering every operator template to the agent (rejected: audiences differ,
+and a template written for another caller may have parameters or a description this stage cannot
+bound); templates only in the release (rejected: field names, macros and useful combinations are a
+site's knowledge, and a release per search is the cost this amendment removes); a second action for
+site templates (rejected: two ceilings and two descriptions for one kind of call); a gateway feature
+that caps rows per kind (rejected for now: the template's own pipeline can do it).
+
+### Guarantee and what establishes it
+
+| Guarantee | Established by | Who can change it | Valid for | Required evidence |
+|---|---|---|---|---|
+| G19. The agent is offered a site template only by its operator's mark, and only inside the bounds | The gateway's configuration check at its start-up; the agent's read at its own | The operator, through the gateway's configuration and a restart | Per process | Tests that an unmarked template is not listed for the agent's caller and a call naming it is refused, that a marked template outside the bounds stops the gateway's start, that a listed template outside the bounds is not offered by the agent, and that with no mark every prompt byte is unchanged |
+
+### Clauses relied on, confirmed or amended
+
+| # | Where | Clause | Effect |
+|---|---|---|---|
+| X32 | This record, status note of 2026-12-10, and D3's row for the Splunk template search | "`splunk_search`: four fixed SMF templates through the Splunk gateway" | **Amended**: the fixed templates, and the site templates an operator marked. The row is otherwise confirmed: the model supplies a template name and typed parameters |
+| X33 | ADR-0015, status note of 2026-12-10 | "It is served only the four fixed SMF templates" | **Amended**: also the operator templates marked for it, each under D2, D3 and D9 unchanged |
+| X34 | This record, D3 | "Tool descriptions shown to the model are repository text or operator configuration, never source output." | **Confirmed** and relied on, with bounds added |

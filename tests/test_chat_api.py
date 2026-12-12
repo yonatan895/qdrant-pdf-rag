@@ -2675,6 +2675,119 @@ def test_tool_research_searches_splunk_through_its_gateway_as_an_untrusted_obser
     assert not second.startswith("[z/OS observation]")
 
 
+
+@pytest.fixture
+def site_splunking(tools, monkeypatch, tmp_path, caplog):
+    """`splunking` with the gateway suite's site template marked for the agent, its offers read
+    by the agent's own start-up read (ADR-0017 S13)."""
+    import asyncio
+    import logging
+
+    import httpx2
+
+    from mainframe_rag.agent.splunk_gateway import SplunkGateway
+    from mainframe_rag.gateways import splunk as splunk_gw
+    from tests.fake_splunk_mcp import FakeSplunkMcp
+    from tests.test_gateway_splunk import AGENT_SECRET, _site_env
+
+    fake = FakeSplunkMcp()
+    gateway = splunk_gw.build_gateway(_site_env(tmp_path), transport=fake.transport())
+    client = SplunkGateway("http://gw", AGENT_SECRET, transport=httpx2.ASGITransport(app=gateway.app))
+    app_mod.log.addHandler(caplog.handler)  # the agent's logger does not propagate
+    try:
+        with caplog.at_level(logging.INFO, logger=app_mod.log.name):
+            offers = asyncio.run(app_mod._start_splunk_offers(client))
+    finally:
+        app_mod.log.removeHandler(caplog.handler)
+    started = [json.loads(r.getMessage()) for r in caplog.records
+               if "tool_research_splunk_site_templates" in r.getMessage()]
+    assert [{k: v for k, v in line.items() if k != "request_id"} for line in started] == [
+        {"action": "tool_research_splunk_site_templates", "offered": 1, "not_offered": 0}]
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read,splunk_search")
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "splunk_search"))
+    monkeypatch.setattr(app_mod, "splunk_gateway", client)
+    monkeypatch.setattr(app_mod, "splunk_offers", offers)
+    tools.splunk = fake
+    caplog.clear()
+    return tools
+
+
+def test_a_site_template_search_reaches_splunk_as_rendered_and_lines_name_only_its_template_and_window(
+        site_splunking, caplog):
+    """ADR-0017 S13: the planner names a marked template, its typed parameters and a window through
+    the one Splunk action; the gateway runs exactly that template's search; the ledger, the response
+    and the audit line name the template and the window and never a parameter value or a row."""
+    import logging
+    import re
+
+    from mainframe_rag.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION
+
+    site_splunking.plan(json.dumps({"tool": "splunk_search", "args": {"template": "cics_abends", "parameters": {
+        "tran": "QX01", "severity": "HIGH", "min_count": 5, "earliest": "-4h", "latest": "now"}}}),
+        '{"done": true}')
+    with caplog.at_level(logging.DEBUG):
+        text, final = _ask(site_splunking, "Which regions saw abends of transaction QX01?", True,
+                           tool_research=True)
+    (query,) = site_splunking.splunk.queries
+    assert re.fullmatch(re.escape(
+        'search (index="app_test" OR index="app_other") earliest=-4h latest=now (tran="QX01" severity="HIGH") '
+        f'| stats count BY region, feed | where count >= 5 | head 100 ```mfr sub_hash={_PIPE_TAG[:16]} req=')
+        + "[0-9a-f]{32}```", query), query
+    (observation,) = final["observations"]
+    acquired = observation["acquired_at"]
+    assert observation == {
+        "source": "splunk", "tool": "splunk_search", "target": "cics_abends earliest=-4h latest=now",
+        "acquired_at": acquired, "observed_at": None, "outcome": "complete", "code": None,
+        "truncated": False, "bytes": observation["bytes"], "window_days": None, "rows": 2, "rows_received": 2}
+    assert text.startswith(
+        f"{_TOOL_HEADER}\n1. [Splunk observation] cics_abends earliest=-4h latest=now: searched Splunk over "
+        f"the window from -4h to now, acquired_at {acquired}, outcome: complete (rows: 2). The data can lag "
+        "by up to 300 seconds, so the end of the window may be incomplete.\n\nFollow the")
+    system = _final_prompt(site_splunking, True)[0].content
+    assert system.endswith(SYSTEM_PROMPT_SPLUNK_EXTENSION)
+    audits = [{k: v for k, v in a.items() if k != "request_id"} for a in _tool_audits(caplog)]
+    assert audits == [{"action": "live_fetch", "route": "live", "tools": ["splunk_search"],
+                       "targets": ["cics_abends earliest=-4h latest=now"], "bytes": observation["bytes"],
+                       "degraded": None, "audit_tag": _PIPE_TAG, "step": 1, "source": "splunk"}]
+    # The gateway's own decision line for the call is captured too, and holds no value either.
+    decisions = [json.loads(r.getMessage()) for r in caplog.records if r.name == "gateway"
+                 and '"decision"' in r.getMessage()]
+    assert [(d["tool"], d["decision"]) for d in decisions] == [("cics_abends", "ok")]
+    ledger = text.split("\n\n", 1)[0]
+    for value in ("QX01", "HIGH", "min_count"):
+        assert value not in caplog.text and value not in ledger and value not in json.dumps(final)
+
+
+def test_a_refused_site_template_search_names_only_its_template_and_window_too(site_splunking, caplog):
+    """The failure path (ADR-0017 S13): Splunk refuses the composed search; the ledger, the
+    response, the progress frames, the audit line and the gateway's decision line name the
+    template and window and never a parameter value."""
+    import logging
+
+    site_splunking.splunk.result = lambda query: {"content": [{"type": "text", "text": "refused"}],
+                                                  "isError": True}
+    site_splunking.plan(json.dumps({"tool": "splunk_search", "args": {"template": "cics_abends", "parameters": {
+        "tran": "QX02", "severity": "LOW", "earliest": "-2h", "latest": "-1h"}}}), '{"done": true}')
+    payload = {"messages": [{"role": "user", "content": "Which regions saw abends of transaction QX02?"}],
+               "stream": True, "tool_research": True}
+    with caplog.at_level(logging.DEBUG):
+        res = site_splunking.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
+    assert res.status_code == 200, res.text
+    body = res.text   # every frame, the progress frames included
+    frames = [f for f in answer_frames(body) if f["choices"]]
+    final = frames[-1]["choices"][0]
+    (observation,) = final["observations"]
+    assert (observation["target"], observation["outcome"], observation["window_days"]) == (
+        "cics_abends earliest=-2h latest=-1h", "unavailable", None)
+    assert ("Splunk search cics_abends earliest=-2h latest=-1h: the search gave no answer" in body)
+    audits = _tool_audits(caplog)
+    assert [a["targets"] for a in audits] == [["cics_abends earliest=-2h latest=-1h"]]
+    decisions = [json.loads(r.getMessage()) for r in caplog.records if r.name == "gateway"
+                 and '"decision"' in r.getMessage()]
+    assert [d["tool"] for d in decisions] == ["cics_abends"] and decisions[0]["decision"] != "ok"
+    for value in ("QX02", "LOW", "severity"):
+        assert value not in caplog.text and value not in body and value not in json.dumps(final)
+
 @pytest.fixture
 def gitlabbing(tools, monkeypatch, tmp_path):
     """The `tools` client with read_file and read_job_log listed beside `dataset_read`: the

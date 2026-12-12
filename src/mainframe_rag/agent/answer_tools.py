@@ -47,8 +47,8 @@ from mainframe_rag.agent.prompt_frames import (
     observation_markers,
 )
 from mainframe_rag.agent.splunk_tool import (
-    SmfOffer,
     SplunkObservation,
+    SplunkOffer,
     tool_line,
 )
 from mainframe_rag.agent.splunk_tool import cut_short as splunk_cut_short
@@ -367,7 +367,7 @@ def parse_action(content: str) -> Action:
 
 
 def validated_target(
-    action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SmfOffer] = (),
+    action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[str, str] | Literal["unknown_tool", "invalid_arguments", "path_with_space"]:
     """(tool, its one argument) of a tool action that may be called, else the fixed refusal.
@@ -403,7 +403,7 @@ def validated_target(
 def start_catalogue(
     settings: Settings,
     registered: Sequence[str] | None,
-    splunk_offers: Sequence[SmfOffer] | None = None,
+    splunk_offers: Sequence[SplunkOffer] | None = None,
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[str, ...]:
     """The mode's catalogue, fixed until restart (ADR-0017 D3): the operator's list when every
@@ -447,7 +447,7 @@ def build_plan_messages(
     observations: Sequence[Observation],
     hits: Sequence[SearchHit],
     searches: Sequence[ManualsSearch] = (),
-    splunk_offers: Sequence[SmfOffer] = (),
+    splunk_offers: Sequence[SplunkOffer] = (),
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads and a condensed query included). Excerpt and
@@ -512,7 +512,7 @@ async def run_tool_research(
     clock: Callable[[], float] = time.monotonic,
     span_tracer: trace.Tracer | None = None,
     on_step: Callable[[str, str], None] | None = None,
-    splunk_offers: Sequence[SmfOffer] = (),
+    splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,

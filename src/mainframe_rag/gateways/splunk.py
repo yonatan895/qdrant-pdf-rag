@@ -247,6 +247,12 @@ class Template:
     default_rows: int | None = None
     macros: tuple[MacroCall, ...] = ()
     index_from_macro: bool = False
+    # Offered to the agent's caller too (ADR-0017 S13, proposed): only with the operator's mark,
+    # inside AGENT_* below; `lag_s` is how far its data can lag behind now, `example` one
+    # argument set the site probe runs.
+    offer_to_agent: bool = False
+    lag_s: int | None = None
+    example: tuple[tuple[str, str | int], ...] = ()
 
     def param(self, name: str) -> Param:
         for param in self.params:
@@ -484,8 +490,115 @@ _TEMPLATE_KEYS: Final = frozenset(
         "default_earliest",
         "default_rows",
         "index_from_macro",
+        "offer_to_agent",
+        "lag_s",
+        "example",
     }
 )
+
+# The bounds of a template offered to the agent's caller (ADR-0017 S13, proposed), checked when
+# the configuration loads: its description sits in every planning prompt, so it is short,
+# printable and left unchanged by the agent's frame neutraliser; its parameters are of the three
+# kinds the agent can state and check.
+AGENT_PARAM_TYPES: Final = ("identifier", "enum", "integer")
+AGENT_MAX_TEMPLATES: Final = 12
+AGENT_MAX_PARAMS: Final = 6
+AGENT_MAX_ENUM_VALUES: Final = 16
+AGENT_DESCRIPTION_MAX: Final = 300
+AGENT_PARAM_DESCRIPTION_MAX: Final = 120
+AGENT_MAX_LAG_S: Final = 7 * 86400
+# Printable ASCII without a backtick, an angle bracket or a square bracket.
+_AGENT_TEXT_RE: Final = re.compile(r"[ -;=?-Z\\^_a-~]*")
+# The rows' cap line after a result as long as its row cap (the SMF tools' and a site template's).
+ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
+
+
+def _agent_text_ok(text: str, longest: int, *, empty: bool) -> bool:
+    """Whether `text` may be shown to the agent's planner as it is (ADR-0017 S13)."""
+    from mainframe_rag.agent.prompt_frames import neutralize_frames
+
+    return (
+        (empty or len(text) > 0)
+        and len(text) <= longest
+        and _AGENT_TEXT_RE.fullmatch(text) is not None
+        and neutralize_frames(text) == text
+    )
+
+
+def _agent_offer(template: Template, doc: Mapping[str, Any], where: str, max_rows: int) -> Template:
+    """`template` with its agent keys checked: the mark, and for a marked template the S13 bounds,
+    its freshness and its example. Messages name keys and positions, never a value."""
+    marked = doc.get("offer_to_agent", False)
+    if not isinstance(marked, bool):
+        raise GatewayConfigError(f"{where}.offer_to_agent must be true or false")
+    for key in ("lag_s", "example"):
+        if key in doc and not marked:
+            raise GatewayConfigError(f"{where}.{key} is set only on a template offered to the agent")
+    if not marked:
+        return template
+    from mainframe_rag.gateways import smf
+
+    if template.name in {t.tool for t in smf.load_templates()[1]}:
+        raise GatewayConfigError(f"{where}.name is a repository template's name")
+    if template.index_param is not None or any(p.kind not in AGENT_PARAM_TYPES for p in template.params):
+        raise GatewayConfigError(
+            f"{where} is offered to the agent: parameters must be of type identifier, enum or integer"
+        )
+    if len(template.params) > AGENT_MAX_PARAMS:
+        raise GatewayConfigError(f"{where} is offered to the agent: at most {AGENT_MAX_PARAMS} parameters")
+    if not _agent_text_ok(template.description, AGENT_DESCRIPTION_MAX, empty=False):
+        raise GatewayConfigError(
+            f"{where}.description is offered to the agent: 1 to {AGENT_DESCRIPTION_MAX} printable ASCII"
+            " characters with no backtick, angle or square bracket and no frame delimiter"
+        )
+    for param in template.params:
+        if not _agent_text_ok(param.description, AGENT_PARAM_DESCRIPTION_MAX, empty=True):
+            raise GatewayConfigError(
+                f"{where}.params.{param.name}.description is offered to the agent: at most"
+                f" {AGENT_PARAM_DESCRIPTION_MAX} of the description's characters"
+            )
+        if len(param.values) > AGENT_MAX_ENUM_VALUES:
+            raise GatewayConfigError(
+                f"{where}.params.{param.name} is offered to the agent: at most {AGENT_MAX_ENUM_VALUES} values"
+            )
+    lag = doc.get("lag_s")
+    if lag is not None and (isinstance(lag, bool) or not isinstance(lag, int) or not 1 <= lag <= AGENT_MAX_LAG_S):
+        raise GatewayConfigError(f"{where}.lag_s must be an integer in [1, {AGENT_MAX_LAG_S}]")
+    if "example" not in doc:
+        raise GatewayConfigError(f"{where}.example is required on a template offered to the agent")
+    example = doc["example"]
+    if not _example_ok(template, example, max_rows):
+        raise GatewayConfigError(
+            f"{where}.example must hold valid values for the template's parameters, window and rows"
+        )
+    return dataclasses.replace(
+        template, offer_to_agent=True, lag_s=lag, example=tuple(example.items())
+    )
+
+
+def _example_ok(template: Template, example: object, max_rows: int) -> bool:
+    """Whether `example` is one argument set a call of `template` would accept."""
+    if not isinstance(example, dict) or not set(example) <= {p.name for p in template.params} | set(BUILTIN_PARAMS):
+        return False
+    try:
+        for param in template.params:
+            if param.name in example:
+                param.spl_value(example[param.name])
+            elif param.default is None:
+                return False
+    except GatewayError:
+        return False
+    earliest = example.get("earliest", template.default_earliest)
+    latest = example.get("latest", "now")
+    rows = example.get("rows", template.default_rows or max_rows)
+    return (
+        isinstance(earliest, str)
+        and isinstance(latest, str)
+        and window_fits(earliest, latest, template.max_window_s)
+        and not isinstance(rows, bool)
+        and isinstance(rows, int)
+        and 0 < rows <= max_rows
+    )
 
 
 def template_from_doc(
@@ -558,7 +671,7 @@ def template_from_doc(
         isinstance(rows, bool) or not isinstance(rows, int) or not 0 < rows <= max_rows
     ):
         raise GatewayConfigError(f"{where}.default_rows must be in [1, backend.max_rows]")
-    return Template(
+    built = Template(
         name=name,
         description=description,
         search=doc["search"],
@@ -571,6 +684,7 @@ def template_from_doc(
         macros=calls,
         index_from_macro=from_macro,
     )
+    return _agent_offer(built, doc, where, max_rows)
 
 
 # --- configuration ---------------------------------------------------------------------------
@@ -785,6 +899,18 @@ def backend_from_config(config: GatewayConfig) -> SplunkBackend:
     )
     if len({t.name for t in built}) != len(built):
         raise GatewayConfigError("backend.templates names must be unique")
+    if sum(t.offer_to_agent for t in built) > AGENT_MAX_TEMPLATES:
+        raise GatewayConfigError(f"backend.templates offers at most {AGENT_MAX_TEMPLATES} templates to the agent")
+    # A value the model chose may reach a macro only through a body the start-up check read and
+    # linted (ADR-0015 D9): with unverified macros allowed it may not, so the mark refuses them.
+    # Nested macros need no rule of their own: they are reached only through a template's call.
+    if doc.get("allow_unverified_macros", False):
+        for i, template in enumerate(built):
+            if template.offer_to_agent and template.macros:
+                raise GatewayConfigError(
+                    f"backend.templates[{i}] is offered to the agent: it may call a macro only while"
+                    " backend.allow_unverified_macros is false"
+                )
     doc["templates"] = built
     return SplunkBackend(**doc)
 
@@ -1771,6 +1897,51 @@ def template_tools(client: SplunkMcpClient) -> list[Tool]:
     ]
 
 
+def agent_template_tools(client: SplunkMcpClient) -> list[Tool]:
+    """The operator templates marked for the agent's caller (ADR-0017 S13, proposed), in the
+    configuration's order: the operator's own description, the parameters with their own
+    descriptions (an optional one is not required), the window and rows of every template, and
+    `_meta.site_template` with the window's bound and the declared lag. The search is composed
+    as for any caller; a result as long as its row cap ends with ROW_CAP_LINE."""
+    backend = client.backend
+
+    def handler_for(template: Template) -> Any:
+        async def handler(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
+            spl, rows = compose_spl(backend, template, args, ctx)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + backend.timeout_s
+            try:
+                async with asyncio.timeout_at(deadline):
+                    result = await client.run_query(spl, deadline)
+            except TimeoutError:
+                raise GatewayError("upstream_timeout") from None
+            output = result_output(backend, result, rows)
+            if output.rows is not None and len(output.rows) >= rows:
+                return ToolOutput(rows=output.rows, continuation=lambda _shown: ROW_CAP_LINE)
+            return output
+
+        return handler
+
+    def schema(template: Template) -> dict[str, Any]:
+        built = template_schema(backend, template)
+        for param in template.params:
+            built["properties"][param.name] = dataclasses.replace(param, default=None).schema()
+        return built
+
+    return [
+        Tool(
+            name=t.name,
+            description=t.description,
+            input_schema=schema(t),
+            handler=handler_for(t),
+            meta={"site_template": {"max_window_s": t.max_window_s,
+                                    **({} if t.lag_s is None else {"lag_s": t.lag_s})}},
+        )
+        for t in backend.templates
+        if t.offer_to_agent
+    ]
+
+
 # --- assembly and entry point ---------------------------------------------------------------
 
 
@@ -1837,7 +2008,8 @@ def build_gateway(
 
 def _agent_caller(env: Mapping[str, str], client: SplunkMcpClient, limits: Limits) -> dict[str, Any]:
     """The agent's caller (ADR-0017 D4), or nothing while its secret is unset: its secret, its
-    SMF tools (smf.py) built from the site names file, and its own per-caller limits. The
+    SMF tools (smf.py) built from the site names file, then the operator templates marked for it
+    (ADR-0017 S13, proposed), and its own per-caller limits. The
     secret and the names file come together; neither alone starts."""
     from mainframe_rag.gateways import smf
 
@@ -1856,7 +2028,7 @@ def _agent_caller(env: Mapping[str, str], client: SplunkMcpClient, limits: Limit
     built = smf.build_smf_tools(names, client.backend, templates)
     return {
         "agent_secret": secret,
-        "agent_tools": smf.smf_tools(client, built),
+        "agent_tools": [*smf.smf_tools(client, built), *agent_template_tools(client)],
         "agent_limits": dataclasses.replace(limits, **AGENT_LIMITS),
     }
 

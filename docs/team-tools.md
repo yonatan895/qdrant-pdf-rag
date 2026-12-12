@@ -566,15 +566,17 @@ set (one without the other refuses start-up, as does an agent secret equal to th
 bearer secret), a request whose `Authorization: Bearer` equals the agent secret
 is the caller `service:rag-agent`, in either caller mode and beside it; any other
 request reaches the caller mode unchanged, with an `X-Rag-Audit-Tag` header
-removed. The agent caller is served only the SMF tools (`smf_jobs_by_program`,
-`smf_job_steps`, `smf_failed_steps`, `smf_jobs_by_dataset`) and never the
-configured templates; other callers never see the SMF tools. A tag it sends must
+removed. The agent caller is served the SMF tools (`smf_jobs_by_program`,
+`smf_job_steps`, `smf_failed_steps`, `smf_jobs_by_dataset`) and, of the
+configured templates, only those marked `offer_to_agent`
+([site templates for the agent](#splunk-agent-templates)); other callers never
+see the SMF tools, and see every configured template, marked or not, as before. A tag it sends must
 be exactly one 64-hex value (else `401`), and a tool call without one is refused
 (`an audit tag is required`) before any search; listing needs none. The search's
 `sub_hash` is the tag's first 16 characters, so each search is attributable per
 person. Its limits are its own (3 in flight, 60 a minute) under the shared
 gateway-wide caps, which now count both callers. The start line adds
-`agent_tools` (the SMF tools served) only while the caller is configured.
+`agent_tools` (the tools served to it: the SMF tools and any marked template) only while the caller is configured.
 
 **SMF templates.** `gateways/smf_templates.json` holds the four templates' SPL
 text with slots for site names; `gateways/smf.py` fills them at start-up from
@@ -596,6 +598,37 @@ D3); `days` (1 to the shortest retention of the template's sources, within
 passes the same lint as every template. A result as long as the row cap ends with
 the fixed line "The search reached its row cap: more rows may match than are
 shown." after the frame.
+
+<a id="splunk-agent-templates"></a>
+**Site templates for the agent (ADR-0017 S13, proposed).** Default off: a configured
+template is served to the agent's caller only when its `offer_to_agent` is `true`,
+and the Team-model caller's listing and calls are the same whether it is set or not.
+The mark is the operator's record that every user of tool research may read whatever
+that template can return. A marked template must also hold, when the configuration
+loads (else exit 2, `config_error`, naming the template's position and key, never a
+value):
+
+- parameters of type `identifier`, `enum` or `integer` only, no `index_param`, at most
+  6 parameters, an `enum` of at most 16 values;
+- a `description` of 1 to 300, and parameter descriptions of at most 120, printable
+  ASCII characters with no backtick, `<`, `>`, `[` or `]` and no frame delimiter;
+- a name no repository template has (`smf_*`);
+- a macro call only while `backend.allow_unverified_macros` is false, so the start-up
+  macro check has read and checked every macro the template reaches, nested ones
+  included (an unreadable one stops the start, as for any template);
+- `example`: one argument set (each required parameter, `earliest` and `latest`,
+  optionally `rows`) valid for the template; the site probe runs it;
+- optionally `lag_s` (1 to 604800): how far behind the template's slowest source can
+  be; the agent then says a window ending inside it may be incomplete.
+
+At most 12 templates are marked. `lag_s` and `example` are refused on an unmarked
+template. The agent's listing gives a marked template its own description and
+parameter descriptions (not the Team listing's appended sentence) and
+`_meta.site_template` (`max_window_s`, `lag_s` when set); the search is composed
+exactly as for the Team model, with the same window, row cap and row-cap line. A
+template may read several allowed indexes and return rows of more than one kind with
+a column naming the kind; summarise and cap per kind inside `search`, since the row
+and byte caps are per search.
 
 **Token (E1).** `SPLUNK_MCP_TOKEN` holds the encrypted token the Splunk MCP
 Server app issued for the token user. It must be visible ASCII with no space.
@@ -684,6 +717,8 @@ the site writes its own indexes and templates.
 | `max_window_s` | at most `backend.max_window_s` (its default) |
 | `default_earliest` | a relative time within the window; default `-1h` |
 | `default_rows` | at most `backend.max_rows`; default `backend.max_rows` |
+| `offer_to_agent` | `true` or `false`; default `false` ([site templates for the agent](#splunk-agent-templates)) |
+| `lag_s`, `example` | only on a template with `offer_to_agent` true: the lag in seconds (optional), the probe's argument set (required) |
 
 Parameter types; any value outside its type is `invalid_arguments` and
 nothing is sent:
@@ -828,6 +863,7 @@ an unexpected error) and then one line
 | `splunk.comment` | the same search with the TD5 comment is accepted (fails only when the comment is enabled and refused; `inconclusive` when the control failed or the comment is disabled) | `enabled`, `accepted` |
 | `splunk.search_prefix` | the configured `search_prefix` works: `search <q>` and `<q>` are run over the first allowed index (`earliest=-24h`, `\| head 1 \| stats count`); a form refused, or a count that differs between them, shows which one Splunk reads as intended (`no_events` is `inconclusive`) | `configured`, `with_prefix_ok`, `without_prefix_ok`, `count_with`, `count_without` |
 | `splunk.composed_search` | a search composed as a tool call composes one (the first allowed index, `-15m`, one row, the comment as configured) runs and its rows are found | as `splunk.result_shape` |
+| `splunk.agent_templates` | listed only when a template is marked `offer_to_agent`: each marked template's `example` is composed as the agent's call would be and run once, one second apart; every one runs (`fail` `example_failed` otherwise) | `offered`, `examples_ran`, `with_rows` |
 
 When initialize or the start-up check fails, the later checks are
 `inconclusive` `not_reached`. The detail line holds the server's name and
@@ -835,7 +871,8 @@ version, the listed tool names, the run-query tool's input and output schema
 (strings cleaned and redacted), the knowledge-object tool's input schema
 (`macro_tool_input_schema`), per allowlisted macro `{"readable", "verdict",
 "depth"}` (`verdict` is `ok`, `unused` or a reason above), and the key and
-JSON-type shape of the makeresults result. It holds no row, value, index
+JSON-type shape of the makeresults result, and with a marked template
+`agent_templates`: per marked template's name `{"ran", "rows", "code"}`. It holds no row, value, index
 name, query, macro definition or token, but
 the schema is the server's own text and may carry site names in enums or
 defaults: keep it at the site.
