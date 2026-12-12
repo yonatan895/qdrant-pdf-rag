@@ -2836,6 +2836,37 @@ def test_a_refused_site_template_search_names_only_its_template_and_window_too(s
     for value in ("QX02", "LOW", "severity"):
         assert value not in caplog.text and value not in body and value not in json.dumps(final)
 
+
+def test_a_chat_holding_a_site_template_line_is_refused_a_state_of_play_and_never_recorded(
+        site_splunking, monkeypatch):
+    """ADR-0017 S13, D7: the ledger line a site template's search leaves opens with the Splunk
+    observation marker, as a fixed template's line does. So the chat's next ordinary turn is kept
+    out of the feedback store, and a state of play of that chat is refused with the fixed 422 of
+    an observation chat before any model call."""
+    from mainframe_rag.agent import state_of_play
+    from mainframe_rag.agent.splunk_tool import SPLUNK_OBSERVATION_MARKER
+
+    site_splunking.plan(json.dumps({"tool": "splunk_search", "args": {"template": "cics_abends", "parameters": {
+        "tran": "QX01", "severity": "HIGH", "min_count": 5, "earliest": "-4h", "latest": "now"}}}),
+        '{"done": true}')
+    question = "Which regions saw abends of transaction QX01?"
+    first, _ = _ask(site_splunking, question, True, tool_research=True)
+    (line,) = [row for row in first.splitlines() if "cics_abends earliest=-4h latest=now:" in row]
+    assert line.startswith(f"1. {SPLUNK_OBSERVATION_MARKER} cics_abends earliest=-4h latest=now: ")
+    history = [{"role": "user", "content": question}, {"role": "assistant", "content": first}]
+    # An ordinary turn (no tool research, nothing read): only the line in its history keeps it out.
+    _, final = _ask(site_splunking, "What is IEA500I?", True, history=history)
+    assert final["feedback_suppressed"] is True and site_splunking.feedback.records == []
+    monkeypatch.setattr(app_mod.settings, "state_of_play_enabled", True)
+    calls = (len(site_splunking.fake_llm.stream_calls), len(site_splunking.plans))
+    res = site_splunking.post("/v1/chat", json={
+        "messages": [*history, {"role": "user", "content": "State of play"}],
+        "stream": True, "state_of_play": True})
+    assert res.status_code == 422 and res.json() == dict(
+        zip(("code", "message"), state_of_play.OBSERVATION_CHAT, strict=True))
+    assert (len(site_splunking.fake_llm.stream_calls), len(site_splunking.plans)) == calls
+
+
 @pytest.fixture
 def gitlabbing(tools, monkeypatch, tmp_path):
     """The `tools` client with read_file and read_job_log listed beside `dataset_read`: the
