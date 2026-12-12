@@ -117,7 +117,7 @@ from mainframe_rag.agent.evidence import (
 )
 from mainframe_rag.agent.gitlab_gateway import GitLabGateway, GitLabToolError
 from mainframe_rag.agent.gitlab_gateway import read as gitlab_read
-from mainframe_rag.agent.gitlab_tool import GITLAB_OBSERVATION_MARKER, GitLabObservation
+from mainframe_rag.agent.gitlab_tool import GitLabObservation
 from mainframe_rag.agent.images import (
     IMAGE_ONLY_QUESTION,
     IMAGE_READ_FAILED_MESSAGE,
@@ -149,13 +149,13 @@ from mainframe_rag.agent.metrics import (
     record_request,
     setup_metrics,
 )
+from mainframe_rag.agent.prompt_frames import observation_markers
 from mainframe_rag.agent.request_text import BoundedRequestText
 from mainframe_rag.agent.resources import AgentResources
 from mainframe_rag.agent.serving import ServingGate, ServingGeneration
 from mainframe_rag.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from mainframe_rag.agent.splunk_gateway import search as splunk_search
 from mainframe_rag.agent.splunk_tool import (
-    SPLUNK_OBSERVATION_MARKER,
     SmfOffer,
     SplunkObservation,
     offers_from_registered,
@@ -1210,9 +1210,9 @@ def _record_feedback(
     query = getattr(request.state, "feedback_query", None)
     if client is None or not isinstance(query, str):
         return
-    if getattr(request.state, "feedback_suppressed", False) or ZOS_OBSERVATION_MARKER in output.answer:
-        return
-    if SPLUNK_OBSERVATION_MARKER in output.answer or GITLAB_OBSERVATION_MARKER in output.answer:
+    # Every source's marker, from the one frame table (z/OS's included), read when called.
+    if getattr(request.state, "feedback_suppressed", False) or any(
+            marker in output.answer for marker in observation_markers()):
         return
     request_id = request.state.request_id
     try:

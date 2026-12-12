@@ -26,6 +26,7 @@ from mainframe_rag.agent.prompt_frames import (
     neutralized_cut,
     observation_begin,
     observation_end,
+    observation_marker,
 )
 from mainframe_rag.agent.splunk_tool import utc_now
 from mainframe_rag.agent.user_message import conservative_tokens
@@ -38,7 +39,7 @@ TOOLS: Final = (READ_FILE, READ_JOB_LOG)
 # of a job log), so one read cannot crowd the planning and answer prompts.
 MAX_BYTES: Final = 64 * 1024
 
-GITLAB_OBSERVATION_MARKER: Final = "[GitLab observation]"
+GITLAB_OBSERVATION_MARKER: Final = observation_marker(GITLAB)
 OBS_BEGIN_PREFIX: Final = observation_begin(GITLAB)
 OBS_END_MARKER: Final = observation_end(GITLAB)
 PROMPT_CUT_MARKER: Final = "[... GitLab observation cut to fit the model window ...]"
