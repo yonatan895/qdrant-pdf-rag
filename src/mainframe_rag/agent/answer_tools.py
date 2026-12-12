@@ -55,7 +55,7 @@ from mainframe_rag.agent.splunk_tool import (
 )
 from mainframe_rag.agent.splunk_tool import cut_short as splunk_cut_short
 from mainframe_rag.agent.splunk_tool import validated_target as splunk_target
-from mainframe_rag.config import Settings
+from mainframe_rag.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
 from mainframe_rag.logs import error_type
 from mainframe_rag.ports import ChatMessage
 from mainframe_rag.retrieve.query import NeighbourHit, SearchHit
@@ -82,11 +82,9 @@ SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "sp
 # bounded by research mode's own packed cap, the Setting `research_max_packed_excerpts`
 # (ADR-0013 D4).
 MAX_MANUALS_SEARCHES: Final = 4
-# The closed table of tools and the source each belongs to (ADR-0017 D3).
-SOURCE_TOOLS: Final[Mapping[str, str]] = MappingProxyType(
-    {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-     "read_file": "gitlab", "read_job_log": "gitlab"}
-)
+# The closed table of tools and the source each belongs to (ADR-0017 D3): Settings' own
+# (config.TOOL_RESEARCH_TOOL_SOURCES), so the start-up guards read the table the stage runs on.
+SOURCE_TOOLS: Final[Mapping[str, str]] = TOOL_RESEARCH_TOOL_SOURCES
 # A site-source read of one request: a z/OS read, a Splunk search or a GitLab read.
 type Observation = ZosObservation | SplunkObservation | GitLabObservation
 
@@ -416,7 +414,7 @@ def start_catalogue(
 ) -> tuple[str, ...]:
     """The mode's catalogue, fixed until restart (ADR-0017 D3): the operator's list when every
     name on it is in the source table, every z/OS tool on it is registered by the bridge and,
-    for the Splunk tool, the gateway lists at least one template for the agent; else empty
+    for a Splunk tool, the gateway lists at least one template for the agent; else empty
     (fail closed; a GitLab tool also needs the gateway to list it for the agent, `gitlab_schemas`).
     `registered` is the bridge's own tools/list and `splunk_offers` the templates
     the gateway lists, each None when it could not be read. The manuals search is the agent's
@@ -430,7 +428,7 @@ def start_catalogue(
     bridged = [name for name in listed if SOURCE_TOOLS[name] == "zos"]
     if bridged and (registered is None or any(name not in registered for name in bridged)):
         return ()
-    if "splunk_search" in listed and not splunk_offers:
+    if any(SOURCE_TOOLS[name] == "splunk" for name in listed) and not splunk_offers:
         return ()
     gitlab = [name for name in listed if SOURCE_TOOLS[name] == "gitlab"]
     if gitlab and (gitlab_schemas is None or any(name not in gitlab_schemas for name in gitlab)):
@@ -639,7 +637,7 @@ async def run_tool_research(
         messages = build_plan_messages(
             searched=searched, catalogue=offered, observations=observations, hits=held,
             searches=searches,
-            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
+            splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
         )
         try:
             async with asyncio.timeout(remaining):

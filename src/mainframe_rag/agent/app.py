@@ -1066,7 +1066,7 @@ async def _attach_tool_research(
     async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
         if tool not in catalogue or SOURCE_TOOLS.get(tool) not in ("zos", "splunk", "gitlab"):
             raise RuntimeError("tool is not offered")
-        if tool == "splunk_search":
+        if SOURCE_TOOLS[tool] == "splunk":
             return await _splunk_search(request, target, step, timeout_s, tag)
         if SOURCE_TOOLS[tool] == "gitlab":
             return await _gitlab_read(request, tool, target, step, timeout_s, tag)
@@ -1354,11 +1354,13 @@ async def lifespan(_app: FastAPI):
             probe_error = await asyncio.to_thread(probe_zowe_mcp, zowe_mcp)
             if probe_error is not None:
                 log.warning(json_log("lifespan", "zowe_mcp_unreachable", error=probe_error[:200]))
-        # The Splunk tool (ADR-0017 D4), only when the operator lists it: the agent's own
+        # The Splunk tools (ADR-0017 D4), only when the operator lists one: the agent's own
         # gateway client and the templates the gateway lists for it, read once.
         splunk_gateway, splunk_offers = None, ()
         offers: tuple[SmfOffer, ...] | None = None
-        if settings.tool_research_enabled and "splunk_search" in settings.tool_research_tool_names():
+        if settings.tool_research_enabled and any(
+            SOURCE_TOOLS.get(name) == "splunk" for name in settings.tool_research_tool_names()
+        ):
             splunk_gateway = SplunkGateway(
                 settings.tool_research_splunk_url or "", settings.tool_research_splunk_secret or ""
             )
