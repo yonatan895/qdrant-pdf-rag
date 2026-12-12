@@ -1055,3 +1055,69 @@ prompt, response and log line is unchanged. The rule is proposed as an
 amendment of ADR-0017 (S13) and ADR-0015.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-12 ZOS_BRIDGE_NODES pins the z/OS bridge to named nodes; the bridge rolls once
+
+A new z/OS read key, `ZOS_BRIDGE_NODES` (`zosRead.nodeNames`, a comma list
+of node names, empty by default), gives the bridge pod a required node affinity
+on `kubernetes.io/hostname` for exactly those names. It serves topology B of
+the [source address](deploy.md#zos-source-address), a proposed amendment of
+ADR-0012 that is not in effect until the maintainer accepts it. A name that is
+not a `kubernetes.io/hostname` label value is refused with reads on or off.
+With every named node drained, tainted or removed, the pod stays Pending and
+reads are unavailable until a named node returns or the key changes. Empty, no
+affinity renders and the pod is scheduled as before.
+
+With reads on, the bridge pod rolls once on this upgrade, whether the key is set
+or not: it gains the `MCP_NODE_IP` variable (the node's address, from
+`status.hostIP`), which the bridge's probes print. With reads off nothing about
+the bridge renders.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-12 The agent's connection counts now bound the model client and the shared pools
+
+`HTTP_MAX_CONNECTIONS` and `HTTP_MAX_KEEPALIVE_CONNECTIONS` (200 and 100, the
+defaults unchanged) now bound the reasoning-model client's pools and the
+agent's two shared HTTP pools (the embedder, tokenizer and reranker use the
+sync one). Before, those pools ran on the HTTP library's own limits, 100
+connections and 20 kept alive, whatever the settings said, so with no key set
+the effective caps rise to 200 and 100. The evaluation commands that build the
+model client, the scheduled site evaluation among them, take the same counts.
+A call past the cap waits for a free connection within its own timeout
+([agent](agent.md#6-lifespan-pools-timeouts)). Neither setting is an operator
+key; no action is needed. The Qdrant pools are unchanged.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-12 INGEST_DENSE_REUSE=report measures dense reuse, default fresh
+
+A new operational site tunable of the ingest Job, `INGEST_DENSE_REUSE`:
+`fresh` (the default, the behaviour before) or `report`. `report` embeds and
+stores every chunk exactly as `fresh` does and, in a `--reingest` build
+attempt only, also measures what taking the live generation's stored dense
+vectors would save and logs it (`dense_reuse`, `dense_reuse_doc`,
+`dense_reuse_done`). The key is not part of the manifest, the rules version or
+the generation's name, so setting or unsetting it never starts a build.
+`reuse` is not in this release: validate refuses it, and the ingest pod given
+it directly refuses to start with
+`INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report`
+([deploy](deploy.md#dense-reuse), [ingest](ingest.md#dense-reuse)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-12 Stage counts in answer responses; select_offered with no key set
+
+The terminal response of `/v1/answer` and the chat routes (the JSON body, the
+stream's `final` event, the chat finish chunk) gains up to three integer
+counts, each only on a turn where its stage ran: `select_offered` (candidates
+offered to the selection call, pinned hits excluded), `window_added` (chunks
+the reading window appended) and `read_whole_documents` (documents or members
+read whole) ([agent](agent.md#1-endpoints)). Candidate selection is on by
+default, so with no key set an answer whose selection call was made now
+carries `select_offered`; a turn where selection makes no call does not
+([selection](agent.md#candidate-selection)). The reading window and whole
+reading stay off by default, so their counts appear only when switched on. A
+client that rejects unknown response keys must accept these. No key changes.
+
+Nothing is removed from the extension surface.
