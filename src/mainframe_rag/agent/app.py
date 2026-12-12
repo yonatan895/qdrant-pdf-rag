@@ -1315,22 +1315,23 @@ async def lifespan(_app: FastAPI):
         # A mutable gateway alias is not a model identity: fail fast before any client is built.
         require_attested_revision(settings)
     async with AsyncExitStack() as owned:
+        # On the transports: a client's own limits= is ignored once a transport is given.
         http_limits = httpx2.Limits(
             max_keepalive_connections=settings.http_max_keepalive_connections,
             max_connections=settings.http_max_connections,
         )
         http_client = httpx2.AsyncClient(
             timeout=settings.embed_timeout_s,
-            transport=httpx2.AsyncHTTPTransport(retries=settings.http_connect_retries),
-            limits=http_limits,
+            transport=httpx2.AsyncHTTPTransport(
+                retries=settings.http_connect_retries, limits=http_limits
+            ),
         )
         owned.push_async_callback(_close_client, http_client)
         http = http_client
         # Sync pool: Embedder/Reranker/Tokenizer calls run in asyncio.to_thread off the loop.
         http_sync_client = httpx2.Client(
             timeout=settings.embed_timeout_s,
-            transport=httpx2.HTTPTransport(retries=settings.http_connect_retries),
-            limits=http_limits,
+            transport=httpx2.HTTPTransport(retries=settings.http_connect_retries, limits=http_limits),
         )
         owned.push_async_callback(_close_client, http_sync_client)
         http_sync = http_sync_client

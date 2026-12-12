@@ -1234,9 +1234,13 @@ HTTP pool and one sync HTTP pool (bounded connections/keepalive, embed
 timeout, connect-only retries — retries never resend a request), the
 embedder/tokenizer/reranker sharing the sync pool (they are sync protocols
 called via `asyncio.to_thread`), the reasoning client `HttpxLLMClient` with
-its own pool and the long answer timeout, one async Qdrant client on
-the query timeout, and, when `FEEDBACK_ENABLED`, the feedback client's own
-async pool on `FEEDBACK_TIMEOUT_S` (closed after a bounded drain).
+its own pool (the same connection counts) and the long answer timeout, one
+async Qdrant client on the query timeout, and, when `FEEDBACK_ENABLED`, the
+feedback client's own async pool on `FEEDBACK_TIMEOUT_S` (closed after a
+bounded drain). The connection counts are `HTTP_MAX_CONNECTIONS` and
+`HTTP_MAX_KEEPALIVE_CONNECTIONS`; a call past the cap waits for a free
+connection within that call's timeout, and on the reasoning client that
+expiry is a model timeout (`model_timeout`).
 
 - Startup fail-fast order: reject unknown `embed_mode`; refuse
   hash-without-`ALLOW_HASH_MODE`; in vLLM mode require dim + endpoint. The
@@ -1545,7 +1549,7 @@ readers:
 | `request_max_body_bytes` / `request_body_budget_bytes` | 25165824 (24 MiB, 1 MiB..256 MiB) / 134217728 (128 MiB, 1 MiB..4 GiB, at least the cap); the chart ships the same | request-body cap and per-replica body budget (§6a); operator keys `REQUEST_MAX_BODY_BYTES`, `REQUEST_BODY_BUDGET_BYTES` |
 | `request_max_concurrent` / `request_queue_max` / `request_queue_wait_s` / `request_deadline_s` | 0 (unlimited) / 0 / 5.0 (used only with a queue) / 0.0 (no deadline); the chart ships 4 / 4 / 30 / 270 | request admission and total deadline (§6a); the library default is off, the supported deployment ships admission on and the site overrides by the sizing rule |
 | `embed_max_input_chars` | 0 (unbounded; 0..1000000; operator key 1000..1000000) | refuse an over-bound dense embed input before the call, query path and ingest (§6a, `docs/ingest.md` §7); operator key `EMBED_MAX_INPUT_CHARS` renders one value into the agent and the ingest Job |
-| `http_connect_retries` / `http_max_connections` / `http_max_keepalive_connections` | 2 (connect-only) / 200 / 100 | both pools, embed/context clients; the Qdrant pool's counts. `http_connect_retries` has the operator key `HTTP_CONNECT_RETRIES`, a [site tunable](deploy.md#site-tunables) of the agent and the ingest Job |
+| `http_connect_retries` / `http_max_connections` / `http_max_keepalive_connections` | 2 (connect-only) / 200 / 100 | retries: both pools, embed/context clients; counts: both pools, the reasoning client's pools and the Qdrant pool. `http_connect_retries` has the operator key `HTTP_CONNECT_RETRIES`, a [site tunable](deploy.md#site-tunables) of the agent and the ingest Job |
 | `health_qdrant_timeout_s` / `health_embed_timeout_s` | 5.0 / 10.0 | healthz only |
 | `health_rerank_timeout_s` / `health_rerank_ttl_s` | 5.0 / 15.0 (ttl 0 = probe every scrape) | healthz rerank probe bound and outcome cache; only when `rerank_enabled` |
 | `evidence_max_bytes` / `evidence_timeout_s` | 65536 (1024–1048576) / 10.0 | exact-evidence read: server cap on one whole chunk; total storage deadline of one read or one source-listing page |

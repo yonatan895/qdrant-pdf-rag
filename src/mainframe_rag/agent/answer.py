@@ -2303,8 +2303,9 @@ def _feed_sse_line(state: _SseStreamState, line: str, t0: float) -> str | None:
 
 class HttpxLLMClient:
     """LLMClient for the reasoning model only (architecture.md 4.6). Owns its pool with the long
-    answer timeout (never the embed client's). No retries: answers are not idempotent and a retry
-    re-asks a model that may still be thinking."""
+    answer timeout (never the embed client's) and the agent's connection counts
+    (HTTP_MAX_CONNECTIONS / HTTP_MAX_KEEPALIVE_CONNECTIONS). No retries: answers are not
+    idempotent and a retry re-asks a model that may still be thinking."""
 
     # ModelAdapter forwards max_tokens only to clients declaring this (duck-typed seam).
     supports_max_tokens = True
@@ -2321,13 +2322,21 @@ class HttpxLLMClient:
         self._cached_sync_client: httpx2.Client | None = None
         self._cached_async_client: httpx2.AsyncClient | None = None
 
+    def _pool_limits(self) -> httpx2.Limits:
+        # On the transport: a client's own limits= is ignored once a transport is given. A call
+        # past the cap waits for a free connection within answer_timeout_s.
+        return httpx2.Limits(
+            max_keepalive_connections=self._settings.http_max_keepalive_connections,
+            max_connections=self._settings.http_max_connections,
+        )
+
     def _sync_http(self) -> Any:
         if self._client is not None:
             return self._client
         if self._cached_sync_client is None:
             self._cached_sync_client = httpx2.Client(
                 timeout=self._settings.answer_timeout_s,
-                transport=httpx2.HTTPTransport(retries=0),
+                transport=httpx2.HTTPTransport(retries=0, limits=self._pool_limits()),
             )
         return self._cached_sync_client
 
@@ -2337,7 +2346,7 @@ class HttpxLLMClient:
         if self._cached_async_client is None:
             self._cached_async_client = httpx2.AsyncClient(
                 timeout=self._settings.answer_timeout_s,
-                transport=httpx2.AsyncHTTPTransport(retries=0),
+                transport=httpx2.AsyncHTTPTransport(retries=0, limits=self._pool_limits()),
             )
         return self._cached_async_client
 
