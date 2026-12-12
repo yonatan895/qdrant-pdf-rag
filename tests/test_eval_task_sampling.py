@@ -10,6 +10,8 @@ import sys
 
 import pytest
 
+from mainframe_rag.eval.judge_evidence import JUDGE_EVIDENCE_RULE
+
 
 @pytest.fixture
 def sampling_workspace(tmp_path):
@@ -100,7 +102,9 @@ raise SystemExit(cli.main(args))
                "truncation_rate": 0, "syntax_compliance": 1, "faithfulness.entailed": 1,
                "faithfulness.contradiction": 0, "relevance.relevant": 1, "relevance.irrelevant": 0}
     (evals / "harness-l4-thresholds.json").write_text(json.dumps({"_meta": {
-        "venue": "synthetic", "embed_mode": "hash", "llm_model_reasoning": "fixture-model", "tolerance": 0.15},
+        "venue": "synthetic", "embed_mode": "hash", "llm_model_reasoning": "fixture-model", "tolerance": 0.15,
+        # Recorded under the run's evidence rule, so faithfulness is compared.
+        "judge_evidence_rule": JUDGE_EVIDENCE_RULE},
         "metrics": metrics}))
     def run(operation, *args, ambient=None):
         log = tmp_path / "calls.jsonl"

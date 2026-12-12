@@ -16,8 +16,9 @@ installation. Supply explicit `--golden`, `--out`, and `--summary` paths outside
 a workspace; default datasets remain relative to the working directory and
 missing files fail without acquisition. Venue guards apply before live work.
 
-L2 judge prompts, bounded evidence assembly, citation mapping, label parsing and
-judge-call parameters live in `mainframe_rag.eval.judging`. L2 orchestration and
+L2 judge prompts, citation mapping, label parsing and judge-call parameters live in
+`mainframe_rag.eval.judging`; the judge's evidence (which passages, the window bound, the cut
+marker and the rule's recorded identity) lives in `mainframe_rag.eval.judge_evidence`. L2 orchestration and
 L4 repeated quality gates remain distinct; both consume the canonical labels.
 L2 row enrichment, request-attributed alert capture, aggregation, structural
 verdicts and measured execution live in `mainframe_rag.eval.answer_tier`.
@@ -347,9 +348,9 @@ verdict.
 - **L2 (answer tier):** reuses the answer-eval runner and adds citation
   precision/recall over exact cite-string joins (precision averages cited
   rows, recall counts zero-cite rows at 0; unmapped citations fail the
-  row), a temp-0 NLI faithfulness judge over capped evidence
+  row), a temp-0 NLI faithfulness judge over the cited evidence
   (entailed/neutral/contradiction; unparseable output is a structural
-  fail), truncation joined from `answer_alert` log lines by request id, and
+  fail; the evidence bound is under [Claim-level support](#claim-level-support)), truncation joined from `answer_alert` log lines by request id, and
   syntax-pattern checks. The judge runs at an explicit low reasoning effort:
   with the server-default effort the model put its chain-of-thought
   in the content channel on long answers and the JSON label never appeared,
@@ -1254,7 +1255,7 @@ site: the release default is `expand-on`. `ANSWER_EXPAND_BUDGET` and
 - A same-page neighbour repeats its parent's line, so that citation is
   grounded by the parent in the pool; the judge then reads the parent's
   pool text and every added excerpt carrying the line
-  (`judging.evidence_for_expanded_citations`). A pooled chunk that
+  (`judge_evidence.expanded_cited_passages`). A pooled chunk that
   expansion adds again (selection dropped it, a neighbour walk returned
   it) is read once, as the pool hit.
   On a row with a neighbour hit, `hit_doc_ids` and `gold_retrieved` read
@@ -2049,9 +2050,43 @@ state describes provenance and completion only; neither `accepted` nor
 citation membership claims that a claim follows from the evidence.
 
 - The offline instrument is the L2 NLI judge: for each judged answer with
-  eligible citations it receives the cited hits' text (capped at
-  `JUDGE_MAX_EVIDENCE_CHARS`; unmapped citations fail the row) and returns
-  one temp-0, low-effort label — `entailed`, `neutral`, or `contradiction`.
+  eligible citations it receives the cited hits' text (unmapped citations
+  fail the row) and returns one temp-0, low-effort label — `entailed`,
+  `neutral`, or `contradiction`.
+- The judge is the served reasoning model, so its evidence is bounded by the
+  served window (`LLM_MAX_MODEL_LEN`), counted at one character per token:
+  the window less `judge_evidence.JUDGE_RESERVED_TOKENS` (4,096, the
+  judge's instructions and reply) less the answer's characters. Evidence
+  within the bound is every cited passage, joined as before. Above it no
+  passage is dropped whole: passages within an equal share of the room stay
+  whole, the rest split what is left, and each cut passage ends with
+  `…[truncated for the judge]`. The judge never gets less than rule 1's
+  6,000 characters: when the bound is below that and the evidence does not
+  fit whole, or a cut passage would keep no character, the row is not
+  judged (`judge_unjudged`: "the cited evidence does not fit the judge's
+  window"), stays out of the faithfulness rates and is counted in
+  `metrics.faithfulness.unjudged`. A prompt that still overflows fails the
+  judge call, which gates. Each judged row records
+  `judge_evidence_chars` (before any cut) and `judge_evidence_cut`;
+  `metrics.faithfulness` counts `evidence_n` and `evidence_cut`; every
+  L2 metrics block, L4 summary and new L4 reference `_meta` records
+  `judge_evidence_rule` (`version`, and a `sha256` over the rule and the
+  exact bytes of `judge_evidence.py` and `judging.py`). Rule 1, every
+  record or reference without the field, judged the first 6,000 characters
+  of the joined evidence, so its faithfulness rates are not like for like
+  with rule 2's on answers that cited more. The L4 gate compares
+  `faithfulness.*` only when every repeat and the reference recorded the
+  same rule; otherwise those rates neither pass nor fail (summary cell
+  `not comparable`), the other metrics gate as before, and a verdict that
+  would pass is `hold` with the reason naming both rules. A reference
+  re-recorded under the run's rule compares normally.
+- `python -m mainframe_rag.eval.judge_rule_compare --report REPORT`
+  re-judges the answers of an answer-eval report written with
+  `--keep-evidence-text` under both rules (same answer, same cited
+  excerpts, the judge and window from the environment's settings) and
+  prints counts only: `answers`, `judged_both`, `verdicts_equal`,
+  `verdicts_changed` by direction, `old_rule_cut`, `new_rule_unjudged`,
+  `judge_errors`. It refuses (exit 2) a report without evidence text.
   Citations are validated against the final supplied-evidence manifest,
   so a cited hit is a retained excerpt; prose excerpts may still be
   char-trimmed during packing, so the judge can see marginally more text
