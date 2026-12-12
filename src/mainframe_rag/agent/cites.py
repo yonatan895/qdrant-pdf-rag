@@ -190,9 +190,12 @@ def valid_citations(
 def split_unauthorized_citations(
     text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str] = frozenset()
 ) -> tuple[str, list[str]]:
-    """(kept_text, rejected): standalone citation lines not in the hit set, and fragments.
+    """(kept_text, rejected): the classifier behind the rejection counters. `rejected` holds the
+    standalone citation-shaped lines not in the hit set, and doc-id-led fragments; `kept_text`
+    is the rest, which the body and decline tests read. Nothing is removed from the shown answer
+    (docs/agent.md#5-citation-validation).
 
-    Mid-sentence mentions are left alone: stripping inside prose would corrupt the answer."""
+    Mid-sentence mentions are never rejected."""
     kept: list[str] = []
     rejected: list[str] = []
     for line in text.splitlines():
@@ -207,13 +210,6 @@ def split_unauthorized_citations(
     return "\n".join(kept), rejected
 
 
-def strip_unauthorized_citations(
-    text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str] = frozenset()
-) -> str:
-    """Remove standalone citation-shaped lines not in the retrieved hit set."""
-    return split_unauthorized_citations(text, allowed, doc_ids)[0]
-
-
 __all__ = [
     "CITATION_LINE_RE",
     "extract_body_and_citations",
@@ -222,6 +218,5 @@ __all__ = [
     "is_citation_shaped",
     "normalize_citation_line",
     "split_unauthorized_citations",
-    "strip_unauthorized_citations",
     "valid_citations",
 ]

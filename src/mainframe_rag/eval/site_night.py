@@ -2035,7 +2035,7 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
     stream's terminal object as read (_FinalTap), for the counts that show an arm: neighbour
     hits, hits with a rerank score, research searches. Counts only are kept."""
     from mainframe_rag.agent.answer import is_abstention
-    from mainframe_rag.eval.answers import export_failure_label
+    from mainframe_rag.eval.answers import export_failure_label, supplied_sets
 
     if row.get("verdict") == "error":
         failures = row.get("failures") or ["request error"]
@@ -2090,7 +2090,8 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         "whole": stage("read_whole_documents"),
         "select_timeouts": None if not isinstance(final, dict) else int(final.get("select_fallback") == "timeout"),
         "verdict": row.get("verdict"), "gold_packed": packed, "gold_cited": cited,
-        "refused": bool(isinstance(answer, str) and is_abstention(answer)),
+        "refused": bool(isinstance(answer, str) and is_abstention(
+            answer, doc_ids=supplied_sets(row.get("supplied_evidence_meta"))[1])),
         "finish": row.get("finish_reason"), "state": row.get("verification_state"),
         "prompt_tokens": row.get("prompt_tokens"),
         "completion_tokens": row.get("completion_tokens"),

@@ -17,6 +17,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
+from collections.abc import Set as AbstractSet
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -216,19 +217,23 @@ def judge(
     citations_inferred: bool = False,
     verification_state: str | None = None,
     script: str | None = None,
+    supplied: AbstractSet[str] = frozenset(),
+    doc_ids: AbstractSet[str] = frozenset(),
 ) -> tuple[str, list[str], list[str]]:
     """Judge one /v1/answer response against a golden entry: (verdict, failures, warns). Pure.
     Answer rows grounded only by `citations_inferred` or refused in every clause FAIL; trap rows
-    decline on any marker. judge_gold=False skips the phrasing checks (zero-hits canned text)."""
+    decline on any marker. judge_gold=False skips the phrasing checks (zero-hits canned text).
+    `supplied` and `doc_ids` are the response's supplied citations and doc ids, read by the
+    agent's body and decline tests as the agent reads them."""
     failures: list[str] = []
     warns: list[str] = []
     body = answer.strip()
     refuses = is_refusal(body)
-    abstained = is_abstention(body)
+    abstained = is_abstention(body, supplied=supplied, doc_ids=doc_ids)
     grounded = bool(citations)
 
     if entry["expected_behavior"] == "answer":
-        if not has_answer_body(body, citations):
+        if not has_answer_body(body, citations, supplied=supplied, doc_ids=doc_ids):
             failures.append("empty answer body")
         elif abstained:
             failures.append("explicit refusal on an answer-tier query")
@@ -798,7 +803,9 @@ def judge_restate(row: dict[str, Any], entry: dict[str, Any]) -> None:
     answer = str(row.get("answer") or "")
     missing = missing_gold(entry, gold_text(answer, row.get("script")))
     gold_n = len(entry.get("gold_must_contain") or [])
-    declined = row.get("path") == "zero_hits" or is_abstention(answer, row.get("citations") or [])
+    _, doc_ids = supplied_sets(row.get("supplied_evidence_meta"))
+    declined = row.get("path") == "zero_hits" or is_abstention(
+        answer, row.get("citations") or [], doc_ids=doc_ids)
     row.update(
         verdict="fail" if missing or declined else "pass",
         failures=[*missing, *([RESTATE_DECLINED] if declined else [])],
@@ -1248,6 +1255,7 @@ def _judge_response(
     zero_hits = is_zero_hits_answer(answer)
     # Zero-hits is canned text: gold checks would judge it, not the model, so they are skipped
     # (with the reason recorded); the structural verdict still fires.
+    supplied_cites, supplied_ids = supplied_sets(data.get("supplied_evidence"))
     verdict, failures, warns = judge(
         entry,
         answer,
@@ -1256,6 +1264,8 @@ def _judge_response(
         citations_inferred=citations_inferred,
         verification_state=verification_state,
         script=data.get("script") if isinstance(data.get("script"), str) else None,
+        supplied=supplied_cites,
+        doc_ids=supplied_ids,
     )
     if zero_hits:
         warns.append("zero-hits path: gold substrings not judged (canned agent message)")
@@ -1336,7 +1346,8 @@ def _judge_response(
             else bool(set(hit_ids) & set(gold_ids))
         ),
         # Recomputed with the server's is_abstention: cited-then-zeroed differs from never-cited.
-        abstention_zeroed=bool(is_abstention(answer) and not citations),
+        abstention_zeroed=bool(
+            is_abstention(answer, supplied=supplied_cites, doc_ids=supplied_ids) and not citations),
         # Parse-time citation attempt counters (answer log); None without the capture handler.
         inline_bracket_present=signals.get("inline_bracket_present"),
         cites_rejected_shape_bad=signals.get("cites_rejected_shape_bad"),
@@ -1356,6 +1367,14 @@ def _judge_response(
         data, keep_text=keep_evidence_text,
         citations=RowCitations(citations, citations_inferred, inferred_indices)))
     return row
+
+
+def supplied_sets(supplied: Any) -> tuple[frozenset[str], frozenset[str]]:
+    """(citations, doc ids) of a response's `supplied_evidence` or a row's
+    `supplied_evidence_meta` (which carries doc ids only); malformed items are skipped."""
+    items = [item for item in supplied if isinstance(item, dict)] if isinstance(supplied, list) else []
+    return (frozenset(i["citation"] for i in items if isinstance(i.get("citation"), str)),
+            frozenset(i["doc_id"] for i in items if isinstance(i.get("doc_id"), str) and i["doc_id"]))
 
 
 def _supplied_counts(supplied: Any) -> tuple[int | None, int | None]:
