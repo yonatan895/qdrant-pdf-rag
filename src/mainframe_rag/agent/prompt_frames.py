@@ -9,8 +9,8 @@ research-mode planning prompts and the candidate-selection prompt, each read of 
 between its `--- BEGIN/END UNTRUSTED <SOURCE> OBSERVATION` lines, and the state of play's
 messages between `<<<CHAT START>>>` and `<<<CHAT END>>>`, each under its
 `--- message K, <role> ---` header. Those builders, and the z/OS bridge that frames what it
-reads, take these delimiters from here; a frame line can be built only for a frame listed
-here.
+reads, take these delimiters from here, and each source its reads' marker; a frame line or a
+marker can be built only for a frame listed here.
 
 `neutralize_frames` finds a delimiter by its words under one stated folding, whatever frame
 the text sits in: each character is decomposed (NFKD), mapped through `_FOLD` (the listed
@@ -56,7 +56,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
 from typing import Final
 
 # The answer prompt's excerpt frame. Delimiters carry no attributes, so the only exact
@@ -68,11 +69,16 @@ EXCERPT_CLOSE: Final = "</retrieved-excerpt>"
 EXCERPTS_DATA: Final = "EXCERPTS_DATA"
 DATA_FRAMES: Final = (EXCERPTS_DATA,)
 
-# The observation frames, one per site source, named as their delimiters name them.
+# The observation frames, one per site source: the name its delimiters spell, and the marker that
+# opens each line its source writes about a read in an answer (the read notice, the ledger line).
+# The one table of both: each source module takes its marker from here, and the request path and
+# the state of play recognise every marker listed here (`observation_marker`).
 ZOS: Final = "Z/OS"
 SPLUNK: Final = "SPLUNK"
 GITLAB: Final = "GITLAB"
-OBSERVATION_FRAMES: Final = (ZOS, SPLUNK, GITLAB)
+OBSERVATION_MARKERS: Final[Mapping[str, str]] = MappingProxyType({
+    ZOS: "[z/OS observation]", SPLUNK: "[Splunk observation]", GITLAB: "[GitLab observation]"})
+OBSERVATION_FRAMES: Final = tuple(OBSERVATION_MARKERS)
 
 # The state of play's chat frame (agent/state_of_play.py; its bytes are approved as written):
 # two marker lines around one block per message, each opened by a header line. Its rule runs
@@ -107,6 +113,16 @@ def observation_begin(source: str) -> str:
 
 def observation_end(source: str) -> str:
     return f"--- END UNTRUSTED {_listed(source, OBSERVATION_FRAMES)} OBSERVATION ---"
+
+
+def observation_marker(source: str) -> str:
+    """The marker that opens each line the source writes about a read (`OBSERVATION_MARKERS`)."""
+    return OBSERVATION_MARKERS[_listed(source, OBSERVATION_FRAMES)]
+
+
+def observation_markers() -> tuple[str, ...]:
+    """Every listed frame's marker, in table order, read from the table when called."""
+    return tuple(OBSERVATION_MARKERS.values())
 
 
 def message_header(number: int, role: str) -> str:

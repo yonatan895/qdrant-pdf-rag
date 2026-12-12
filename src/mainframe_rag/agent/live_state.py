@@ -27,6 +27,7 @@ from mainframe_rag.agent.prompt_frames import (
     neutralized_cut,
     observation_begin,
     observation_end,
+    observation_marker,
 )
 from mainframe_rag.agent.user_message import conservative_tokens
 from mainframe_rag.agent.zowe_mcp import ZoweMCPError
@@ -81,7 +82,7 @@ _CLOSERS = {")": "(", "]": "[", "}": "{"}
 _REFUSED_SHOWN_MAX = 64
 
 # Agent-written citation for observations (ADR-0012 D6); marks a chat as observation-bearing.
-ZOS_OBSERVATION_MARKER = "[z/OS observation]"
+ZOS_OBSERVATION_MARKER = observation_marker(ZOS)
 
 # The bridge's strings too: both build them from prompt_frames (pinned by test); the answer core
 # must not import the bridge.
