@@ -4160,7 +4160,13 @@ def test_zos_bridge_workload_contract(zos_chart):
         "MCP_FTP_USER": {"secretKeyRef": {"name": "zos-read", "key": "ftp-user"}},
         "MCP_FTP_PASSWORD": {"secretKeyRef": {"name": "zos-read", "key": "ftp-password"}},
         "MCP_BRIDGE_AUTH_TOKEN": {"secretKeyRef": {"name": "zos-bridge", "key": "bridge-token"}},
+        # The node address for the probes (downward API): the source address without an EgressIP.
+        # apiVersion is rendered as the API server defaults it, so the live object equals the render
+        # (the Kind lane's check_zos_bridge_mock compares the two).
+        "MCP_NODE_IP": {"fieldRef": {"apiVersion": "v1", "fieldPath": "status.hostIP"}},
     }
+    # No node pin unless zosRead.nodeNames is set: the scheduler places the pod as before.
+    assert "affinity" not in pod and "nodeSelector" not in pod
     svc = docs["Service", "rag-mcp-ftp"]
     assert svc["spec"]["type"] == "ClusterIP" and svc["spec"]["selector"] == {"app": "rag-mcp-ftp"}
     assert svc["spec"]["ports"] == [{"name": "http", "port": 8081, "targetPort": "http", "protocol": "TCP"}]
@@ -4220,6 +4226,22 @@ def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
     assert "EMBED_MODE" not in env and "ALLOW_HASH_MODE" not in env
     dry = env_map(_zos(zos_chart, {"dryRun": True})["Deployment", "rag-agent"])
     assert dry["ZOWE_MCP_DRY_RUN"]["value"] == "true"
+
+
+def test_zos_bridge_node_pin_is_a_required_hostname_affinity_and_changes_nothing_else(zos_chart):
+    """zosRead.nodeNames (ZOS_BRIDGE_NODES) adds one required node affinity on
+    kubernetes.io/hostname to the bridge pod; every other object and field renders as unpinned.
+    A name that YAML would read as a number stays a string."""
+    nodes = ["worker-a", "worker-b.example", "10"]
+    unpinned = _zos(zos_chart)
+    pinned = _zos(zos_chart, {"nodeNames": nodes})
+    assert {key for key in pinned if pinned[key] != unpinned[key]} == {("Deployment", "rag-mcp-ftp")}
+    assert set(pinned) == set(unpinned)
+    dep = json.loads(json.dumps(pinned["Deployment", "rag-mcp-ftp"]))
+    affinity = dep["spec"]["template"]["spec"].pop("affinity")
+    assert dep == unpinned["Deployment", "rag-mcp-ftp"]
+    assert affinity == {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+        {"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": nodes}]}]}}}
 
 
 def test_zos_bridge_network_policy_admits_agent_pods_and_reaches_one_host(zos_chart):
@@ -4557,6 +4579,9 @@ def test_zos_reads_refuse_inputs_that_do_not_fit_the_render(zos_chart, zos, ftp,
     ("zosRead.bridgeToken.secretName", "Bad_Name"),
     ("zosRead.pipeSecret.secretName", "Bad_Name"),
     ("zosRead.auditKey.key", "bad key"),
+    ("zosRead.nodeNames", ["worker_a!"]),
+    ("zosRead.nodeNames", ["a" * 64]),
+    ("zosRead.nodeNames", "worker-a"),  # not a list
 ])
 def test_zos_reads_schema_refuses_invalid_values(zos_chart, path, bad):
     values = set_path(_zos_values(), path, bad)
@@ -4887,6 +4912,83 @@ def test_tool_research_chart_catalogue_is_the_agents():
     assert [line for line in entry.splitlines()
             if any(f'"{name}"' in line for name in TOOL_RESEARCH_TOOL_NAMES)] == [
         next(line for line in entry.splitlines() if "$bridged :=" in line)]
+
+
+# Each source's render decisions (ADR-0017 D4, D6, D10): the refusals its tools get with a need
+# taken away, and whether listing one closes the agent's caller paths (no agent ServiceMonitor, no
+# monitoring ingress). The chart cannot read the agent's table, so its guards name tools; a source
+# added to the table needs an entry here, which is its decision. A z/OS tool is refused without
+# zosRead.enabled, whose own rule closes the paths; the manuals search is the agent's own retrieval.
+_METRICS_ON = {"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}
+_SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object]] = {
+    "zos": (((lambda tool: _tools_alone_values({"tools": [tool]}),
+              "toolResearch.tools names dataset_read without zosRead.enabled=true"),), None),
+    "manuals": ((), None),
+    "splunk": (((lambda tool: _tools_alone_values({"tools": [tool]}),
+                 "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true"),
+                (lambda tool: _splunk_tool_values(tools=(tool,), splunk_tool={
+                    "secretName": "rag-tools-splunk", "smf": {"smf30": dict(SPLUNK_SMF30)}, "pacedCheck": False}),
+                 "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds")),
+               lambda tool: _splunk_tool_values(tools=(tool,))),
+    "gitlab": (((lambda tool: _tools_alone_values({"tools": [tool]}),
+                 "toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true"),),
+               lambda tool: _gitlab_tool_values(tools=(tool,))),
+}
+
+
+def _render_misses(chart, table: dict[str, str]) -> list[str]:
+    """Each tool of `table` listed alone in `chart`: its source's refusals, and no agent
+    ServiceMonitor or monitoring ingress while a tool of a source that closes the caller paths is
+    listed. Returns what did not hold."""
+    misses: list[str] = []
+    for tool, source in table.items():
+        if source not in _SOURCE_RENDER_DECISIONS:
+            misses.append(f"chart: no render decision for source {source} ({tool})")
+            continue
+        refusals, closing = _SOURCE_RENDER_DECISIONS[source]
+        for values, refusal in refusals:
+            r = _helm_template_with_values(merge_values(base_values(), values(tool)), chart=chart)
+            if r.returncode == 0:
+                misses.append(f"chart: {tool} is not refused ({refusal[:48]})")
+            elif refusal not in r.stderr:
+                misses.append(f"chart: {tool} is refused otherwise ({refusal[:48]})")
+        if closing is not None:
+            r = _helm_template_with_values(merge_values(merge_values(base_values(), closing(tool)), _METRICS_ON), chart=chart)
+            docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(r.stdout) if d} if not r.returncode else {}
+            policy = yaml.safe_dump(docs.get(("NetworkPolicy", "rag-agent-ingress"), "monitoring"))
+            if r.returncode or ("ServiceMonitor", "rag-agent") in docs or "monitoring" in policy:
+                misses.append(f"chart: {tool} listed leaves the agent's monitoring path open")
+    return misses
+
+
+def test_every_declared_tool_gets_its_sources_render_guards_and_closes_the_monitoring_path(owui_chart):
+    """The chart's source guards, its paced-check rule and the monitoring path follow every tool
+    of the agent's table (eight renders: a refusal each and one monitored render per gateway
+    tool). The monitored path is open with the manuals search alone, so its absence is the tool's."""
+    from mainframe_rag.agent.answer_tools import SOURCE_TOOLS
+
+    assert _render_misses(owui_chart, dict(SOURCE_TOOLS)) == []
+    open_path = run_new_template(merge_values(_tools_alone_values(), _METRICS_ON), chart=owui_chart)
+    assert ("ServiceMonitor", "rag-agent") in open_path
+    assert _render_misses(owui_chart, {"read_memo": "memo"}) == ["chart: no render decision for source memo (read_memo)"]
+
+
+def test_a_second_tool_of_a_source_the_chart_guards_by_name_fails_naming_the_chart(owui_chart, tmp_path):
+    """A Splunk tool added to the chart's catalogue only (what the catalogue test forces) is not
+    covered by guards that name splunk_search: the check above names each guard it misses."""
+    import shutil
+
+    chart = tmp_path / "mainframe-rag"
+    shutil.copytree(owui_chart, chart)
+    helpers = chart / "templates" / "_helpers.tpl"
+    listed = '"splunk_search" "read_file" "read_job_log" -}}'
+    before = helpers.read_text(encoding="utf-8")
+    helpers.write_text(before.replace(listed, listed.replace(" -}}", ' "splunk_stub" -}}'), 1), encoding="utf-8")
+    assert helpers.read_text(encoding="utf-8") != before
+    assert _render_misses(chart, {"splunk_stub": "splunk"}) == [
+        "chart: splunk_stub is not refused (toolResearch.tools names splunk_search without t)",
+        "chart: splunk_stub is not refused (toolResearch.tools names splunk_search before AD)",
+        "chart: splunk_stub listed leaves the agent's monitoring path open"]
 
 
 

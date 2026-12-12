@@ -45,6 +45,7 @@ ZOS_KEYS = (
     "ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_JES_OWNER_PREFIXES", "ZOS_FTP_HOST", "ZOS_FTP_PORT", "ZOS_FTP_HOST_IP", "ZOS_FTP_PASSIVE_PORTS",
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
+    "ZOS_BRIDGE_NODES",
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -3106,6 +3107,9 @@ _ZOS_LIBRARY_SHAPE = ("ZOS_READ_LIBRARY_ALLOWLIST must hold exact library names,
                       "wildcard, quote, relative generation or blank inside a name); names are not shown")
 ZOS_CANONICAL_ALLOWLIST = ["SYS1.PARMLIB(IEASYS00)", "TEAM.A$B.JCL(#RUN@1)", "TEAM.NOTES", "X.$(MCP)"]
 _ZOS_GUARD_C = "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c))"
+_ZOS_NODES_SHAPE = ("ZOS_BRIDGE_NODES must hold node names, comma-separated, each the node's kubernetes.io/hostname "
+                    "label value (1 to 63 letters, digits, '-', '_' or '.', beginning and ending with a letter or "
+                    "digit); names are not shown")
 _ZOS_ROLES = ("ZOS_READ_ENABLED=true refused: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
               "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b)); "
               "role names are not shown")
@@ -3245,6 +3249,8 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_DATASET_ALLOWLIST": "ZQ1.GDG(-1)"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
     ({"ZOS_READ_DATASET_ALLOWLIST": "'ZQ1.PARMLIB'"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
     ({"ZOS_READ_LIBRARY_ALLOWLIST": "ZQ1.PARMLIB(IEASYS00)"}, _ZOS_LIBRARY_SHAPE),
+    ({"ZOS_BRIDGE_NODES": "worker-a,zq_node!"}, _ZOS_NODES_SHAPE),
+    ({"ZOS_BRIDGE_NODES": "zq" + "a" * 62}, _ZOS_NODES_SHAPE),
     # Both lists empty: the message is the one the exact list always had.
     ({"ZOS_READ_DATASET_ALLOWLIST": None, "ZOS_READ_LIBRARY_ALLOWLIST": None},
      ("ZOS_READ_ENABLED=true but required inputs are missing: ZOS_READ_DATASET_ALLOWLIST. Set them, or keep "
@@ -3320,6 +3326,19 @@ def test_zos_reads_shapes_are_checked_while_off(monkeypatch, mapper_env, tmp_pat
     r, out = mapper_env()
     assert r.returncode != 0 and not out.exists()
     assert _ZOS_LIBRARY_SHAPE in r.stderr
+    _zos_env(monkeypatch, tmp_path, ZOS_READ_ENABLED="false", ZOS_BRIDGE_NODES="-zq-node")
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert _ZOS_NODES_SHAPE in r.stderr
+
+
+def test_zos_bridge_nodes_reach_the_values_only_when_set(monkeypatch, mapper_env, tmp_path):
+    """Unset (or blank) writes no nodeNames, so an existing deployment's values are unchanged; set,
+    the names keep their case and order, blanks around a name are dropped and a repeat is kept once."""
+    _zos_env(monkeypatch, tmp_path, ZOS_BRIDGE_NODES="")
+    assert "nodeNames" not in mapped(mapper_env)["zosRead"]
+    _zos_env(monkeypatch, tmp_path, ZOS_BRIDGE_NODES=" worker-a , Worker-B.example,worker-a")
+    assert mapped(mapper_env)["zosRead"]["nodeNames"] == ["worker-a", "Worker-B.example"]
 
 
 def test_zos_reads_library_list_alone_or_beside_the_exact_list(monkeypatch, mapper_env, tmp_path):
@@ -3366,7 +3385,7 @@ def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, 
     the selection reaches the Secret references, agent wiring and egress rule."""
     from mainframe_rag.mcp.bridge import parse_dataset_allowlist, parse_enabled_tools
 
-    _zos_env(monkeypatch, tmp_path)
+    _zos_env(monkeypatch, tmp_path, ZOS_BRIDGE_NODES="worker-a,worker-b.example")
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     # A chart copy whose docs Pipe carries the audit-tag marker (ADR-0012 D3(d)).
@@ -3393,6 +3412,10 @@ def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, 
         "secretKeyRef": {"name": "zos-pipe", "key": "pipe-secret"}}
     egress = docs["NetworkPolicy", "rag-mcp-ftp"]["spec"]["egress"][1]
     assert egress["to"] == [{"ipBlock": {"cidr": "192.0.2.44/32"}}]
+    affinity = docs["Deployment", "rag-mcp-ftp"]["spec"]["template"]["spec"]["affinity"]["nodeAffinity"]
+    assert affinity["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"] == [
+        {"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In",
+                               "values": ["worker-a", "worker-b.example"]}]}]
 
 
 def test_zos_reads_sizing_defaults_mirror_the_chart_values():
@@ -3747,11 +3770,12 @@ def test_tool_research_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_
 
 
 def test_tool_research_mapper_catalogue_is_the_agents():
-    """The mapper's list is the agent's closed tool table."""
+    """The mapper's table, tools and their sources, is the agent's closed tool table."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES
+    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES, TOOL_RESEARCH_TOOL_SOURCES
 
+    assert dict(TOOL_RESEARCH_TOOL_SOURCES) == model_config.TOOL_RESEARCH_TOOL_SOURCES
     assert model_config.TOOL_RESEARCH_TOOLS == TOOL_RESEARCH_TOOL_NAMES
     assert TOOLS_CATALOGUE.startswith(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
 
@@ -4205,6 +4229,86 @@ def _gitlab_tool_config(**env):
 
     values = {**_gitlab_tool_env(), **env}
     return model_config.tool_research_config({k: v for k, v in values.items() if v is not None})
+
+
+# Each source's deploy decisions (ADR-0017 D4, D6, D10): the refusals its tools get with a need
+# taken away, and whether listing one closes the agent's caller paths here (no agent
+# ServiceMonitor). A source added to the table needs an entry here, which is its decision. A z/OS
+# tool is refused without ZOS_READ_ENABLED, whose own rule closes the paths (ADR-0012 D3(c)); the
+# manuals search is the agent's own retrieval.
+def _source_deploy_decisions(tmp_path) -> dict:
+    from scripts.airgap import model_config
+
+    def zos(tool):
+        return model_config.tool_research_config({"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": tool})
+
+    def splunk_off(tool):
+        return _splunk_tool_config(tmp_path, TOOL_RESEARCH_TOOLS=tool, SPLUNK_GATEWAY_ENABLED="false")
+
+    def splunk_unpaced(tool):
+        return _splunk_tool_config(tmp_path, TOOL_RESEARCH_TOOLS=tool, TOOL_RESEARCH_SPLUNK_PACED_CHECK="false")
+
+    def gitlab_off(tool):
+        return _gitlab_tool_config(TOOL_RESEARCH_TOOLS=tool, GITLAB_GATEWAY_ENABLED="false")
+
+    return {
+        "zos": (((zos, TOOLS_NEEDS_ZOS),), False),
+        "manuals": ((), False),
+        "splunk": (((splunk_off, "TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true"),
+                    (splunk_unpaced, SPLUNK_TOOL_D6)), True),
+        "gitlab": (((gitlab_off, ("TOOL_RESEARCH_TOOLS names read_file or read_job_log without "
+                                  "GITLAB_GATEWAY_ENABLED=true")),), True),
+    }
+
+
+def _deploy_misses(monkeypatch, tmp_path, table: dict[str, str]) -> list[str]:
+    """The mapper with `table` as the declared tool table: each tool listed alone gets its source's
+    refusals, and the deploy decision keeps or drops the agent ServiceMonitor as its source
+    decides. Returns what did not hold."""
+    from scripts.airgap import map_values, model_config
+
+    decisions = _source_deploy_decisions(tmp_path)
+    misses: list[str] = []
+    with monkeypatch.context() as patch:
+        for module in (model_config, map_values):
+            patch.setattr(module, "TOOL_RESEARCH_TOOL_SOURCES", dict(table), raising=False)
+        patch.setattr(model_config, "TOOL_RESEARCH_TOOLS", tuple(table))
+        patch.setattr(model_config, "TOOL_RESEARCH_QUALIFIED_TOOLS", tuple(table))
+        for key, value in {"METRICS_ENABLED": "true", "TOOL_RESEARCH_ENABLED": "true", "ZOS_READ_ENABLED": "false",
+                           "SERVICEMONITOR_ENABLED": "", "OTEL_EXPORTER_OTLP_ENDPOINT": ""}.items():
+            patch.setenv(key, value)
+        for tool, source in table.items():
+            if source not in decisions:
+                misses.append(f"mapper: no deploy decision for source {source} ({tool})")
+                continue
+            refusals, closes = decisions[source]
+            for mapped, refusal in refusals:
+                try:
+                    mapped(tool)
+                except ValueError as refused:
+                    if not str(refused).startswith(refusal):
+                        misses.append(f"model_config: {tool} is refused otherwise ({refusal[:40]})")
+                else:
+                    misses.append(f"model_config: {tool} is not refused ({refusal[:40]})")
+            patch.setenv("TOOL_RESEARCH_TOOLS", tool)
+            if map_values.observability()[2] is closes:
+                misses.append(f"map_values: {tool} {'keeps' if closes else 'drops'} the agent ServiceMonitor")
+    return misses
+
+
+def test_every_declared_tool_gets_its_sources_deploy_refusals_and_caller_paths(monkeypatch, tmp_path):
+    """The mapper's source guards, its paced-check rule and the gateway-caller set behind the
+    ServiceMonitor decision follow the source table, not a tool name: a second tool of a source
+    (a stub per source here) is covered with no further edit, and a source without a decision
+    fails, naming it."""
+    from mainframe_rag.agent.answer_tools import SOURCE_TOOLS
+
+    declared = dict(SOURCE_TOOLS)
+    assert _deploy_misses(monkeypatch, tmp_path, declared) == []
+    stubs = {"zos_stub": "zos", "splunk_stub": "splunk", "gitlab_stub": "gitlab"}
+    assert _deploy_misses(monkeypatch, tmp_path, {**declared, **stubs}) == []
+    assert _deploy_misses(monkeypatch, tmp_path, {**declared, "read_memo": "memo"}) == [
+        "mapper: no deploy decision for source memo (read_memo)"]
 
 
 def test_gitlab_reads_write_the_agents_own_secret_whenever_set():

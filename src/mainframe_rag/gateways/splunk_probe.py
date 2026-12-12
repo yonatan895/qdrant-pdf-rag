@@ -40,6 +40,11 @@ CHECKS: tuple[str, ...] = (
     "splunk.search_prefix",
     "splunk.composed_search",
 )
+# Run only when a template is offered to the agent's caller (ADR-0017 S13), so a configuration
+# with none keeps its receipt.
+AGENT_CHECK = "splunk.agent_templates"
+# The pause between two examples: the probe shares the token user's search quota.
+EXAMPLE_PACE_S = 1.0
 CONTROL_QUERY = "| makeresults count=1"
 _PRINCIPAL = Principal(sub="site-probe", groups=frozenset())
 
@@ -327,25 +332,53 @@ class _Probe:
             self.receipt.add(check, "pass", **facts)
 
 
+    async def agent_templates(self) -> None:
+        """Each template offered to the agent runs its example once, paced, inside its caps: the
+        receipt holds the count and verdicts, the site-private line each name's verdict."""
+        offered = [t for t in self.backend.templates if t.offer_to_agent]
+        verdicts: dict[str, dict[str, object]] = {}
+        for position, template in enumerate(offered):
+            if position:
+                await asyncio.sleep(EXAMPLE_PACE_S)
+            spl, _ = compose_spl(self.backend, template, dict(template.example), self.ctx)
+            result, code = await self._query(spl)
+            if result is not None and result.get("isError") not in (None, False):
+                code = "search_refused"
+            rows = find_rows(self.backend, result) if result is not None and code is None else None
+            verdicts[template.name] = {"ran": code is None, "rows": len(rows) if rows is not None else 0,
+                                       "code": code}
+        self.detail["agent_templates"] = verdicts
+        ran = sum(bool(v["ran"]) for v in verdicts.values())
+        facts: dict[str, object] = {"offered": len(offered), "examples_ran": ran,
+                                    "with_rows": sum(bool(v["rows"]) for v in verdicts.values())}
+        if ran == len(offered):
+            self.receipt.add(AGENT_CHECK, "pass", **facts)
+        else:
+            self.receipt.add(AGENT_CHECK, "fail", reason="example_failed", **facts)
+
+
 async def run_splunk_probe(gateway: Gateway) -> tuple[Receipt, dict[str, object]]:
     """The checks in `CHECKS` order on the gateway's own client (closed after).
     Always returns the whole receipt: an unexpected exception is recorded as
     `probe_error` (class name only), never raised."""
     receipt = Receipt(PROBE)
     detail: dict[str, object] = {}
+    checks = CHECKS + ((AGENT_CHECK,) if any(t.offer_to_agent for t in gateway.backend.templates) else ())
     try:
         probe = _Probe(gateway)
         receipt, detail = probe.receipt, probe.detail
         if not await probe.initialize() or not await probe.startup_check():
-            probe._skip(CHECKS, "not_reached")
+            probe._skip(checks, "not_reached")
         else:
             await probe.macros()
             control_ok = await probe.result_shape()
             await probe.comment(control_ok)
             await probe.search_prefix()
             await probe.composed_search()
+            if AGENT_CHECK in checks:
+                await probe.agent_templates()
     except Exception as exc:  # noqa: BLE001 - recorded by class name only
-        receipt.abort(exc, CHECKS)
+        receipt.abort(exc, checks)
     finally:
         with contextlib.suppress(Exception):
             await gateway.client.aclose()

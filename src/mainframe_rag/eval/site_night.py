@@ -157,6 +157,7 @@ UNIT_FIELDS = (
     "night", "comparison", "row", "run", "settings", "verdict", "gold_packed", "gold_cited",
     "refused", "finish", "state", "prompt_tokens", "completion_tokens", "reasoning_tokens",
     "seconds", "error", "calls", "packed", "docs", "neighbours", "reranked", "research",
+    "offered", "window", "whole",
 )
 
 # PROPOSED, PENDING THE MAINTAINER (what evidence makes a recommendation; ADR-0020 decision 8,
@@ -393,6 +394,8 @@ class GoldPart:
 class IdentitySource(Protocol):
     def read(self) -> Identity: ...          # raises Unreachable
     def build(self) -> str | None: ...       # the corpus build now; None when unreadable
+    # Whether a point of the serving generation stores a reading position; None when unreadable.
+    def positions(self) -> bool | None: ...
 
 
 class Generator(Protocol):
@@ -437,6 +440,9 @@ class ArmPlan:
     route: str = "answer"          # "answer", or "chat" for a research arm
     research: tuple[bool, bool] = (False, False)   # research mode in (baseline, candidate)
     kinds: tuple[tuple[str, int], ...] = ()
+    # A reading-window arm: the serving generation must store reading positions, or the arm is
+    # not applicable (asked of the identity source before the arm runs).
+    positions: bool = False
 
     @property
     def label(self) -> str:
@@ -973,7 +979,10 @@ class Night:
         for arm in self.plan.arms:
             if arm.label in done:
                 continue
-            if arm.applicable(ident.settings):
+            if arm.applicable(ident.settings) and not (
+                    arm.positions and self.identity.positions() is False):
+                # A window arm on a generation with no reading position adds nothing: not
+                # applicable. Unreadable, it runs, and its rows decide.
                 return arm
             record = self._open(ident, digest, arm)
             self._log(record)
@@ -1197,6 +1206,10 @@ class Night:
             neighbours=_count(answer.get("neighbours")) if answered else None,
             reranked=_count(answer.get("reranked")) if answered else None,
             research=_count(answer.get("research")) if answered else None,
+            # Candidates offered to selection, reading-window chunks, documents read whole.
+            offered=_count(answer.get("offered")) if answered else None,
+            window=_count(answer.get("window")) if answered else None,
+            whole=_count(answer.get("whole")) if answered else None,
         )
         assert tuple(sorted(unit)) == tuple(sorted(UNIT_FIELDS))
         return unit
@@ -1453,11 +1466,22 @@ _SHOW_FIELD = {site_arms.PACKED: ("packed", "mean"), site_arms.SPREAD: ("docs", 
                # follow-up search (a count above 1) show that research mode planned anything.
                site_arms.RESEARCH: ("research", "followups"),
                site_arms.RESEARCH_LIMIT: ("research", "mean"),
-               site_arms.RESEARCH_PACKED: ("packed", "mean")}
+               site_arms.RESEARCH_PACKED: ("packed", "mean"),
+               site_arms.OFFERED: ("offered", "mean"),
+               site_arms.WINDOW: ("window", "rows"), site_arms.WINDOW_SIZE: ("window", "mean"),
+               site_arms.WHOLE: ("whole", "rows"),
+               # Selection kept on a research turn: rows of a research turn (a search count of
+               # one or more) with candidates offered to selection.
+               site_arms.RESEARCH_SELECT: ("offered", "research_rows")}
 
 
 def _run_stat(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
               run: str, field: str, how: str) -> float | None:
+    if how == "research_rows":
+        units = [have[(r["id"], run)] for r in rows]
+        pairs = [(u.get("research"), u.get(field)) for u in units]
+        both = [(s, n) for s, n in pairs if type(s) is int and type(n) is int]
+        return float(sum(1 for s, n in both if s >= 1 and n > 0)) if both else None
     counts = [have[(r["id"], run)].get(field) for r in rows]
     known = [float(v) for v in counts if type(v) is int]
     if how in ("rows", "followups"):
@@ -1884,6 +1908,34 @@ class SiteIdentity:
             return None
         return str(generation.binding.build_id)
 
+    def positions(self) -> bool | None:
+        """Whether any point of the serving collection stores reading_position (the reading
+        window's field): one read of at most one point, no payload. None when unreadable."""
+        from qdrant_client import AsyncQdrantClient, models
+
+        from mainframe_rag.agent.answer_expand import POSITION_FIELD
+        from mainframe_rag.config import qdrant_pool_limits
+
+        async def read() -> bool:
+            client = AsyncQdrantClient(url=self._settings.qdrant_url,
+                                       api_key=self._settings.qdrant_api_key,
+                                       timeout=self._settings.qdrant_timeout_s,
+                                       limits=qdrant_pool_limits(self._settings.qdrant_url))
+            try:
+                found, _ = await client.scroll(
+                    self._settings.qdrant_collection,
+                    scroll_filter=models.Filter(must_not=[
+                        models.IsEmptyCondition(is_empty=models.PayloadField(key=POSITION_FIELD))]),
+                    limit=1, with_payload=False, with_vectors=False)
+                return bool(found)
+            finally:
+                await client.close()
+
+        try:
+            return asyncio.run(read())
+        except _service_errors():
+            return None
+
 
 class _GatedModel:
     """The generator's model behind the night's gate: each completion admitted, charged, made,
@@ -2014,6 +2066,14 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
     raw_hits = final.get("hits") if isinstance(final, dict) else None
     raw_hits = raw_hits if isinstance(raw_hits, list) else None
     research = final.get("research_searches") if isinstance(final, dict) else None
+
+    def stage(key: str) -> int | None:
+        """A stage count of the terminal frame: 0 when its stage did not run (no key)."""
+        if not isinstance(final, dict):
+            return None
+        value = final.get(key)
+        return value if type(value) is int else 0
+
     return {
         "packed": len(meta) if isinstance(meta, list) else None,
         "docs": len({item.get("doc_id") for item in meta}) if isinstance(meta, list) else None,
@@ -2022,6 +2082,8 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         "reranked": None if raw_hits is None else sum(
             1 for h in raw_hits if isinstance(h, dict) and isinstance(h.get("rerank_score"), int | float)),
         "research": (research if type(research) is int else 0) if isinstance(final, dict) else None,
+        "offered": stage("select_offered"), "window": stage("window_added"),
+        "whole": stage("read_whole_documents"),
         "verdict": row.get("verdict"), "gold_packed": packed, "gold_cited": cited,
         "refused": bool(isinstance(answer, str) and is_abstention(answer)),
         "finish": row.get("finish_reason"), "state": row.get("verification_state"),
@@ -2270,7 +2332,8 @@ def _bounded(env: dict[str, str], name: str, low: float, high: float, default: f
 def _direction(kind: str, serving: Any, value: str) -> int | None:
     """Which way an arm's value moves its kind's row number from the serving value: +1 or -1;
     None when it does not move it (equal)."""
-    if kind in (site_arms.NEIGHBOURS, site_arms.RERANKED, site_arms.RESEARCH):
+    if kind in (site_arms.NEIGHBOURS, site_arms.RERANKED, site_arms.RESEARCH, site_arms.WINDOW,
+                site_arms.WHOLE, site_arms.RESEARCH_SELECT):
         return 1 if value == "true" else -1
     if kind == site_arms.EFFORT:
         order = site_arms.EFFORT_ORDER
@@ -2302,6 +2365,9 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
              research and bool(candidate.research_mode_enabled))
     if research and not flags[1] and site_arms.RESEARCH_SWITCH not in dict(keys):
         expected = None        # a research tunable with research mode off changes no answer
+    named = {site_arms.ARM_KEYS[key] for key, _ in keys}
+    if expected is not None and not _can_act(named, dict(keys), candidate, flags[1]):
+        expected = None
     kinds: dict[str, int] = {}
     switch = dict(keys).get(site_arms.RESEARCH_SWITCH)
     for key, value in keys if candidate is not settings else ():
@@ -2309,6 +2375,11 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
         if kind == site_arms.UNSEEN or (
                 kind in (site_arms.RESEARCH_LIMIT, site_arms.RESEARCH_PACKED) and switch is not None):
             continue                                   # the research switch decides its kind
+        if (kind == site_arms.WINDOW_SIZE and site_arms.WINDOW_SWITCH in dict(keys)) or (
+                kind == site_arms.RESEARCH and site_arms.RESEARCH_SELECT in named):
+            # The window switch decides the sizes' kind; beside research selection, research
+            # turns alone (follow-up searches) would show the arm without selection on them.
+            continue
         direction = _direction(kind, getattr(settings, key.lower(), None), value)
         if direction is not None:
             # Two keys of one kind that move it opposite ways: either way counts.
@@ -2318,7 +2389,29 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
                    base_unit_calls=call_bounds(settings, research=flags[0])[0],
                    start_calls=start_calls(candidate),
                    route="chat" if research else "answer", research=flags,
-                   kinds=tuple(sorted(kinds.items())))
+                   kinds=tuple(sorted(kinds.items())),
+                   positions=bool(named & {site_arms.WINDOW, site_arms.WINDOW_SIZE}))
+
+
+def _can_act(named: set[str], keys: dict[str, str], candidate: Any, research: bool) -> bool:
+    """Whether the candidate's configuration lets the arm's settings act at all: selection's
+    candidate count and research selection need selection on, and the count must exceed the
+    hit limit (at or below it selection is bypassed) and, on research turns, research selection
+    on (research turns bypass selection without it); the reading window lives inside neighbour
+    expansion, and its sizes need the window on; research selection needs research mode on in
+    the candidate."""
+    if named & {site_arms.OFFERED, site_arms.RESEARCH_SELECT} and not candidate.answer_select_enabled:
+        return False
+    if site_arms.OFFERED in named and candidate.answer_select_candidates <= candidate.answer_hit_limit:
+        return False
+    if site_arms.OFFERED in named and research and not candidate.research_select_enabled:
+        return False          # the candidate's research turns bypass selection
+    if named & {site_arms.WINDOW, site_arms.WINDOW_SIZE} and not candidate.answer_expand_enabled:
+        return False
+    if (site_arms.WINDOW_SIZE in named and site_arms.WINDOW_SWITCH not in keys
+            and not candidate.answer_window_enabled):
+        return False
+    return not (site_arms.RESEARCH_SELECT in named and not research)
 
 
 def arm_plans(env: dict[str, str], settings: Any) -> tuple[ArmPlan, ...]:

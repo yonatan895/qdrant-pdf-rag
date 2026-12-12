@@ -30,32 +30,30 @@ from mainframe_rag.agent.answer_research import (
     packed_room,
     screen_followup_query,
 )
-from mainframe_rag.agent.gitlab_tool import GITLAB_OBSERVATION_MARKER, GitLabObservation
 from mainframe_rag.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
+from mainframe_rag.agent.gitlab_tool import GitLabObservation
 from mainframe_rag.agent.gitlab_tool import cut_short as gitlab_cut_short
 from mainframe_rag.agent.gitlab_tool import validated_target as gitlab_target
 from mainframe_rag.agent.live_state import ZosObservation, cut_short_read, exact_dataset_name
 from mainframe_rag.agent.prompt_frames import (
     DELIMITER_TEXT,
     EXCERPTS_DATA,
-    GITLAB,
-    OBSERVATION_FRAMES,
-    SPLUNK,
     ZOS,
     data_close,
     data_open,
     neutralize_frames,
     neutralized_cut,
+    observation_marker,
+    observation_markers,
 )
 from mainframe_rag.agent.splunk_tool import (
-    SPLUNK_OBSERVATION_MARKER,
-    SmfOffer,
     SplunkObservation,
+    SplunkOffer,
     tool_line,
 )
 from mainframe_rag.agent.splunk_tool import cut_short as splunk_cut_short
 from mainframe_rag.agent.splunk_tool import validated_target as splunk_target
-from mainframe_rag.config import Settings
+from mainframe_rag.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
 from mainframe_rag.logs import error_type
 from mainframe_rag.ports import ChatMessage
 from mainframe_rag.retrieve.query import NeighbourHit, SearchHit
@@ -82,11 +80,9 @@ SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "sp
 # bounded by research mode's own packed cap, the Setting `research_max_packed_excerpts`
 # (ADR-0013 D4).
 MAX_MANUALS_SEARCHES: Final = 4
-# The closed table of tools and the source each belongs to (ADR-0017 D3).
-SOURCE_TOOLS: Final[Mapping[str, str]] = MappingProxyType(
-    {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-     "read_file": "gitlab", "read_job_log": "gitlab"}
-)
+# The closed table of tools and the source each belongs to (ADR-0017 D3): Settings' own
+# (config.TOOL_RESEARCH_TOOL_SOURCES), so the start-up guards read the table the stage runs on.
+SOURCE_TOOLS: Final[Mapping[str, str]] = TOOL_RESEARCH_TOOL_SOURCES
 # A site-source read of one request: a z/OS read, a Splunk search or a GitLab read.
 type Observation = ZosObservation | SplunkObservation | GitLabObservation
 
@@ -151,19 +147,15 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "duplicate_query": "the model asked for a manuals search that had already been made",
 })
 LEDGER_HEADER: Final = "Live reads for this answer:"
-# Each observation frame's marker, as its source writes it before a read's line. Every listed frame
-# but z/OS's, whose marker has rules of its own on the request path and in the state of play, is
-# a source whose reads have no strip line; a frame listed without a marker here fails at import.
-_OBSERVATION_MARKERS: Final[Mapping[str, str]] = MappingProxyType({
-    SPLUNK: SPLUNK_OBSERVATION_MARKER, GITLAB: GITLAB_OBSERVATION_MARKER})
-_UNSTRIPPED_MARKERS: Final = tuple(_OBSERVATION_MARKERS[frame] for frame in OBSERVATION_FRAMES if frame != ZOS)
 
 
 def carries_source_observation(messages: Iterable[ChatMessage]) -> bool:
-    """Whether any message, in any role, holds the Splunk or the GitLab observation marker: the
-    one test the request path (feedback suppression) and the state of play share."""
-    return any(marker in (message.content or "") for message in messages
-               for marker in _UNSTRIPPED_MARKERS)
+    """Whether any message, in any role, holds the marker of a source whose reads have no strip
+    line: every frame of the one frame table (`prompt_frames.OBSERVATION_MARKERS`, read when
+    called) but z/OS's, whose marker has rules of its own on the request path and in the state of
+    play. The one test the request path (feedback suppression) and the state of play share."""
+    markers = [marker for marker in observation_markers() if marker != observation_marker(ZOS)]
+    return any(marker in (message.content or "") for message in messages for marker in markers)
 
 _TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
     "dataset_read": (
@@ -375,7 +367,7 @@ def parse_action(content: str) -> Action:
 
 
 def validated_target(
-    action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SmfOffer] = (),
+    action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[str, str] | Literal["unknown_tool", "invalid_arguments", "path_with_space"]:
     """(tool, its one argument) of a tool action that may be called, else the fixed refusal.
@@ -411,12 +403,12 @@ def validated_target(
 def start_catalogue(
     settings: Settings,
     registered: Sequence[str] | None,
-    splunk_offers: Sequence[SmfOffer] | None = None,
+    splunk_offers: Sequence[SplunkOffer] | None = None,
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[str, ...]:
     """The mode's catalogue, fixed until restart (ADR-0017 D3): the operator's list when every
     name on it is in the source table, every z/OS tool on it is registered by the bridge and,
-    for the Splunk tool, the gateway lists at least one template for the agent; else empty
+    for a Splunk tool, the gateway lists at least one template for the agent; else empty
     (fail closed; a GitLab tool also needs the gateway to list it for the agent, `gitlab_schemas`).
     `registered` is the bridge's own tools/list and `splunk_offers` the templates
     the gateway lists, each None when it could not be read. The manuals search is the agent's
@@ -430,7 +422,7 @@ def start_catalogue(
     bridged = [name for name in listed if SOURCE_TOOLS[name] == "zos"]
     if bridged and (registered is None or any(name not in registered for name in bridged)):
         return ()
-    if "splunk_search" in listed and not splunk_offers:
+    if any(SOURCE_TOOLS[name] == "splunk" for name in listed) and not splunk_offers:
         return ()
     gitlab = [name for name in listed if SOURCE_TOOLS[name] == "gitlab"]
     if gitlab and (gitlab_schemas is None or any(name not in gitlab_schemas for name in gitlab)):
@@ -455,7 +447,7 @@ def build_plan_messages(
     observations: Sequence[Observation],
     hits: Sequence[SearchHit],
     searches: Sequence[ManualsSearch] = (),
-    splunk_offers: Sequence[SmfOffer] = (),
+    splunk_offers: Sequence[SplunkOffer] = (),
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads and a condensed query included). Excerpt and
@@ -520,7 +512,7 @@ async def run_tool_research(
     clock: Callable[[], float] = time.monotonic,
     span_tracer: trace.Tracer | None = None,
     on_step: Callable[[str, str], None] | None = None,
-    splunk_offers: Sequence[SmfOffer] = (),
+    splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
@@ -639,7 +631,7 @@ async def run_tool_research(
         messages = build_plan_messages(
             searched=searched, catalogue=offered, observations=observations, hits=held,
             searches=searches,
-            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
+            splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
         )
         try:
             async with asyncio.timeout(remaining):

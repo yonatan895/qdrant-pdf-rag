@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from mainframe_rag.eval.judge_evidence import rule_label
 from mainframe_rag.eval.judging import RELEVANCE_LABELS
 
 # ~2.3 sigma of a 3-repeat mean at N=24; a 0.05 band flagged noise as regressions
@@ -107,6 +108,8 @@ def summarize_l4(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "queries_per_run": runs[0]["metrics"].get("queries", 0),
         # Citation pool depth: report-only, never a gated metric.
         "pool_depth": _pool_depth(runs),
+        # The judge-evidence rule every repeat used: report-only, never a gated metric.
+        "judge_evidence_rule": _judge_evidence_rule(runs),
         "structural_fails": sum(r["metrics"]["structural_fails"] for r in runs),
         "errors": sum(r["metrics"]["errors"] for r in runs),
         "judge_errors": sum(
@@ -129,6 +132,13 @@ def _pool_depth(runs: list[dict[str, Any]]) -> int | None:
         return None
     (depth,) = depths
     return depth if isinstance(depth, int) else None
+
+
+def _judge_evidence_rule(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The judge-evidence rule every repeat recorded; None when unrecorded or mixed."""
+    rules = [r["metrics"].get("judge_evidence_rule") for r in runs]
+    first = rules[0]
+    return first if isinstance(first, dict) and all(rule == first for rule in rules) else None
 
 
 def _sum_state_histograms(runs: list[dict[str, Any]]) -> dict[str, int]:
@@ -154,14 +164,41 @@ def classify(value: float, reference: float, tolerance: float, direction: str) -
     return "fail"
 
 
+def _rule_key(rule: Any) -> tuple[str, str] | None:
+    """A recorded judge-evidence rule; None is rule 1 (a record without the field)."""
+    if isinstance(rule, dict):
+        return str(rule.get("version")), str(rule.get("sha256"))
+    return None
+
+
+def _rule_name(key: tuple[str, str] | None) -> str:
+    return "1 (not recorded; the first 6,000 characters)" if key is None else f"{key[0]} ({key[1][:12]})"
+
+
+def faithfulness_not_compared(summary: dict[str, Any], thresholds: dict[str, Any]) -> str | None:
+    """Why faithfulness rates are not compared with the reference: every repeat and the
+    reference must have judged under one evidence rule. None when they did."""
+    per_run = summary.get("per_run") or [{"judge_evidence_rule": summary.get("judge_evidence_rule")}]
+    runs = {_rule_key(metrics.get("judge_evidence_rule")) for metrics in per_run}
+    reference = _rule_key(thresholds["_meta"].get("judge_evidence_rule"))
+    if runs == {reference}:
+        return None
+    run_name = _rule_name(next(iter(runs))) if len(runs) == 1 else "mixed across repeats"
+    return (f"faithfulness not compared: the run judged under evidence rule {run_name}, the "
+            f"reference under rule {_rule_name(reference)}; record a reference under the run's "
+            "rule to compare")
+
+
 def gate_l4(summary: dict[str, Any], thresholds: dict[str, Any]) -> tuple[str, list[str], list[str]]:
     """Verdict from the repeat summary. Fail-closed: structural faults fail
     even when every rate is healthy; an uncomputed metric fails rather than
-    vanishing from the gate."""
+    vanishing from the gate. Faithfulness rates judged under another evidence rule than the
+    reference's are not compared: they neither pass nor fail, and the verdict cannot pass."""
     tolerance = float(thresholds["_meta"]["tolerance"])
     refs = thresholds["metrics"]
     failures: list[str] = []
     borderline: list[str] = []
+    not_compared = faithfulness_not_compared(summary, thresholds)
     if summary["structural_fails"]:
         failures.append(f"{summary['structural_fails']} structural failure(s)")
     if summary["errors"]:
@@ -169,6 +206,8 @@ def gate_l4(summary: dict[str, Any], thresholds: dict[str, Any]) -> tuple[str, l
     if summary["judge_errors"]:
         failures.append(f"{summary['judge_errors']} judge infra error(s)")
     for name, direction in GATED_METRICS:
+        if not_compared and name.startswith("faithfulness."):
+            continue
         value = summary["metrics"].get(name)
         if value is None:
             failures.append(f"{name}: not computed in every repeat")
@@ -182,9 +221,12 @@ def gate_l4(summary: dict[str, Any], thresholds: dict[str, Any]) -> tuple[str, l
         elif verdict == "borderline":
             borderline.append(name)
     if failures:
-        return "fail", failures, borderline
+        return "fail", failures + ([not_compared] if not_compared else []), borderline
+    held = [f"borderline metric(s): {', '.join(borderline)}"] if borderline else []
+    if not_compared:
+        return "hold", held + [not_compared], borderline
     if borderline:
-        return "hold", [f"borderline metric(s): {', '.join(borderline)}"], borderline
+        return "hold", held, borderline
     return "pass", [], borderline
 
 
@@ -268,16 +310,26 @@ def write_summary(
             f"- citation pool depth: {summary.get('pool_depth')} "
             f"(reference: {thresholds['_meta'].get('pool_depth', 'not recorded; older records used 8')})"
         ),
+        (
+            f"- judge evidence rule: {rule_label(summary.get('judge_evidence_rule'))} (reference: "
+            + (rule_label(thresholds['_meta']['judge_evidence_rule'])
+               if thresholds['_meta'].get('judge_evidence_rule')
+               else "not recorded; older records cut the evidence at 6,000 characters")
+            + ")"
+        ),
         f"- human-review queue: {queue_n} row(s) -> {queue_path.name}",
         f"- VERDICT: {verdict}",
         "",
         "| metric | direction | reference | mean | verdict |",
         "|---|---|---|---|---|",
     ]
+    not_compared = faithfulness_not_compared(summary, thresholds)
     for name, direction in GATED_METRICS:
         value = summary["metrics"].get(name)
         shown = f"{value:.4f}" if value is not None else "—"
-        if value is None:
+        if not_compared and name.startswith("faithfulness."):
+            cell = "not comparable"
+        elif value is None:
             cell = "fail (uncomputed)"
         else:
             cell = classify(float(value), float(refs[name]), tolerance, direction)
@@ -323,6 +375,7 @@ def save_thresholds(path: Path, summary: dict[str, Any], settings: Any, repeats:
             "queries_per_run": summary["queries_per_run"],
             "structural_fails": summary["structural_fails"],
             "pool_depth": summary.get("pool_depth"),
+            "judge_evidence_rule": summary.get("judge_evidence_rule"),
         },
         "metrics": {name: round(float(value), 4) for name, value in summary["metrics"].items()},
     }

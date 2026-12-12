@@ -12,6 +12,7 @@ import httpx2
 import pytest
 
 from mainframe_rag.agent import app as app_mod
+from mainframe_rag.agent import gitlab_tool, splunk_tool
 from mainframe_rag.config import Settings
 from mainframe_rag.feedback.client import FeedbackClient
 from mainframe_rag.feedback.store import REQUEST_ID_RE, AnswerRecord, Rating
@@ -164,7 +165,7 @@ def test_splunk_observation_history_suppresses_feedback_with_the_tool_unlisted(f
     assert app_mod.splunk_gateway is None
     messages = [
         {"role": "user", "content": "Which steps of PAYJOB1 failed?"},
-        {"role": "assistant", "content": f"{app_mod.SPLUNK_OBSERVATION_MARKER} failed-steps days=3: STEP2 S0C7"},
+        {"role": "assistant", "content": f"{splunk_tool.SPLUNK_OBSERVATION_MARKER} failed-steps days=3: STEP2 S0C7"},
         {"role": "user", "content": QUERY},
     ]
     assert feedback_client.post("/v1/chat", json={"messages": messages}).status_code == 200
@@ -177,7 +178,7 @@ def test_gitlab_observation_history_suppresses_feedback_with_the_tools_unlisted(
     assert app_mod.gitlab_gateway is None
     messages = [
         {"role": "user", "content": "What builds the app?"},
-        {"role": "assistant", "content": f"{app_mod.GITLAB_OBSERVATION_MARKER} project=team/app file=ci/build.yml"},
+        {"role": "assistant", "content": f"{gitlab_tool.GITLAB_OBSERVATION_MARKER} project=team/app file=ci/build.yml"},
         {"role": "user", "content": QUERY},
     ]
     assert feedback_client.post("/v1/chat", json={"messages": messages}).status_code == 200

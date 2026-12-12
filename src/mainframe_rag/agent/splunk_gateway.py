@@ -12,8 +12,9 @@ import httpx2
 
 from mainframe_rag.agent.splunk_tool import (
     OUTCOME_CODES,
-    SmfOffer,
+    SiteOffer,
     SplunkObservation,
+    SplunkOffer,
     failed,
     observation_from_result,
     parse_target,
@@ -73,17 +74,18 @@ class SplunkGateway:
             raise SplunkToolError("upstream_error")
         return doc["result"]
 
-    async def list_tools(self, timeout_s: float = 10.0) -> dict[str, Mapping[str, Any]]:
-        """The gateway's tools for this caller, name to input schema."""
+    async def listing(self, timeout_s: float = 10.0) -> dict[str, Mapping[str, Any]]:
+        """The gateway's tools for this caller, name to its whole entry (description, input
+        schema and, for a site template, `_meta`)."""
         result = await self._rpc("tools/list", {}, None, timeout_s)
         tools = result.get("tools") if isinstance(result, dict) else None
         if not isinstance(tools, list):
             raise SplunkToolError("upstream_error")
-        return {
-            t["name"]: t.get("inputSchema") or {}
-            for t in tools
-            if isinstance(t, dict) and isinstance(t.get("name"), str)
-        }
+        return {t["name"]: t for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)}
+
+    async def list_tools(self, timeout_s: float = 10.0) -> dict[str, Mapping[str, Any]]:
+        """The gateway's tools for this caller, name to input schema."""
+        return {name: entry.get("inputSchema") or {} for name, entry in (await self.listing(timeout_s)).items()}
 
     async def call(
         self, tool: str, arguments: Mapping[str, Any], tag: str, timeout_s: float
@@ -107,20 +109,23 @@ class SplunkGateway:
 
 
 async def search(
-    gateway: SplunkGateway | None, offers: Sequence[SmfOffer], target: str, tag: str,
+    gateway: SplunkGateway | None, offers: Sequence[SplunkOffer], target: str, tag: str,
     timeout_s: float,
 ) -> SplunkObservation:
     """One search of a canonical target (`splunk_tool.validated_target`): its template and
     parameters through the gateway with the user's audit tag, as an observation. A target that
     does not parse back, or no client, is `denied` with no call; a failed call is its fixed
-    outcome with no rows."""
+    outcome with no rows. A site template is called by its own name with its parameters, window
+    and rows; its observation names the template and the window only (ADR-0017 S13)."""
     days = target_days(target)
     parsed = parse_target(target, offers)
     if parsed is None or gateway is None:
         return failed(target, days, "invalid_arguments")
     offer, arguments = parsed
+    tool = offer.name if isinstance(offer, SiteOffer) else offer.tool
     try:
-        result = await gateway.call(offer.tool, arguments, tag, timeout_s)
+        result = await gateway.call(tool, arguments, tag, timeout_s)
     except SplunkToolError as exc:
         return failed(target, days, exc.code, utc_now())
-    return observation_from_result(target, days, result)
+    lag = offer.lag_s if isinstance(offer, SiteOffer) and offer.lags_into(arguments["latest"]) else None
+    return observation_from_result(target, days, result, lag)

@@ -1280,6 +1280,22 @@ cannot schedule on one node — proven).
     embedded. TurboQuant at 8 bits and the `turbo8`/`turbo16` datatypes need Qdrant 1.20
     on both server and client (absent from the pinned 1.19.2 schema and client 1.19.0
     models), so an 8-bit value arrives with a later Qdrant pin.
+- <a id="dense-reuse"></a>Dense reuse report (site tunable `INGEST_DENSE_REUSE`, ingest Job,
+  class operational). `fresh` (the default) is today's behaviour: a `--reingest` build
+  across an extraction-rules change embeds every chunk and reads nothing more. `report`
+  embeds and stores every chunk exactly as `fresh` does and, in a `--reingest` attempt,
+  also measures what taking live's stored dense vectors would save: it checks that live is
+  eligible, samples live to check that the embedding endpoint still reproduces its stored
+  vectors, looks each written chunk up in live by point id and input digest, and logs the
+  hit rate and figures (`action: dense_reuse`, `dense_reuse_doc` and `dense_reuse_done`;
+  [ingest](ingest.md#dense-reuse) holds the rules and fields). It costs one scan of live and
+  one embedding request of up to 200 inputs per attempt, and one read of live per document;
+  a failed read is logged and changes nothing else. Use it in a test namespace or the lab;
+  it is not part of the manifest, the rules version or the generation's name, so setting or
+  unsetting it never starts a build. `reuse` (taking the stored vectors) is not in this
+  release: validate refuses it with the registry's text and the ingest pod, given it
+  directly, refuses to start with
+  `INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report`.
 - The agent runs 3 replicas (production patch changes only replica
   count, env, and pull secrets — FastAPI needs no GPU). The ingest Job is
   one-shot with a 24h deadline: caller corpus PVC read-only plus an
@@ -3188,8 +3204,10 @@ release value or script output changes, whatever the keys below hold.
   `RAG_TOOL_RESEARCH_AUDIT_KEY`, only for this entry's calls; the other entries still send no
   header.
 - **The Splunk search (`splunk_search`, ADR-0017 D4).** The agent becomes the Splunk gateway's
-  second caller, `service:rag-agent`, and runs only the gateway's four fixed SMF templates
-  ([team tools](team-tools.md#splunk-agent-caller)). Keys: `TOOL_RESEARCH_SPLUNK_SECRET` (chart
+  second caller, `service:rag-agent`, and runs the gateway's four fixed SMF templates
+  ([team tools](team-tools.md#splunk-agent-caller)) and, when the site marks any, the site's
+  own templates marked `offer_to_agent` in the gateway configuration (step 5 of the
+  [gateway steps](#splunk-gateway-deploy); none by default). Keys: `TOOL_RESEARCH_SPLUNK_SECRET` (chart
   `toolResearch.splunk.secretName`) names an operator-created Secret with data key
   `agent-secret` (at least 32 of A-Z a-z 0-9 _ -), the agent's own bearer at the gateway, read
   by the agent and the gateway pods; it is never `SPLUNK_GATEWAY_SECRET`, the mode's or a z/OS
@@ -3850,6 +3868,37 @@ is the site procedure for the service-account role.
      `macro_source`; and the `templates`, each with `indexes`, `index_param` or
      `index_from_macro`.
 
+   <a id="splunk-agent-site-template"></a>
+   **A site template for tool research (optional).** With `splunk_search` listed for tool
+   research, a template marked `"offer_to_agent": true` is offered to the agent beside the SMF
+   templates, after a gateway and an agent restart; unmarked templates stay the Team model's
+   only ([bounds](team-tools.md#splunk-agent-templates)). Mark only a template whose every result
+   all tool-research users may read. A worked example, with invented index and field names
+   (add `app_batch` and `app_online` to `allowed_indexes`):
+
+   ```json
+   {
+     "name": "abends_by_feed",
+     "description": "Abend counts of one job and one transaction, one row per feed.",
+     "indexes": ["app_batch", "app_online"],
+     "search": "(sourcetype=\"batch:end\" JOBNAME=\"{job}\") OR (sourcetype=\"online:abend\" TRANID=\"{tran}\") | eval feed=if(sourcetype=\"online:abend\", \"online\", \"batch\") | stats count AS abends BY feed",
+     "params": {
+       "job": {"type": "identifier", "description": "The batch job name."},
+       "tran": {"type": "identifier", "description": "The transaction id."}
+     },
+     "max_window_s": 86400,
+     "offer_to_agent": true,
+     "lag_s": 600,
+     "example": {"job": "PAYJOB1", "tran": "TX01", "earliest": "-4h", "latest": "now"}
+   }
+   ```
+
+   The model then chooses `abends_by_feed` and gives `job`, `tran`, `earliest` and `latest`;
+   the gateway composes the search. A marked template outside the bounds stops the gateway at
+   start (exit 2, `config_error`); the agent's start-up line
+   `tool_research_splunk_site_templates` counts the templates it offered and any it could not
+   (a warning). The site probe's `splunk.agent_templates` check runs each example once.
+
    The file is site configuration: keep it at the site and never commit it to this
    repository. Set `SPLUNK_GATEWAY_CONFIG_FILE` to its path.
 6. **Open WebUI group.** In Admin > Users > Groups, create the team group with the
@@ -4319,12 +4368,17 @@ repeats the refusals for a direct `helm` render in
   `/healthz` probes and is hardened like the agent (`restricted-v2`, read-only
   root, no service-account token, `/tmp` emptyDir). Replicas are fixed at 1
   with `Recreate`, because the logon-failure breaker (D9) is per process and
-  the RACF ID is bound to one egress address. Environment: `MCP_FTP_HOST`,
+  the site's security product permits the ID from the bridge's source address
+  ([below](#zos-source-address)). Environment: `MCP_FTP_HOST`,
   `MCP_FTP_PORT`, `MCP_FTP_TRANSPORT_MODE`, `MCP_FTP_PLAIN_ACCEPTED` (plain
   only) or `MCP_FTP_CA_FILE` (ftps only), `MCP_FTP_ENCODING`,
   `MCP_DATASET_ALLOWLIST`, `MCP_LIBRARY_ALLOWLIST` (only when
-  `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS` and the optional JES prefix
-  lists. The credentials are Secret references only: `MCP_FTP_USER` and
+  `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS`, the optional JES prefix
+  lists and `MCP_NODE_IP` (the node's address, from the downward API's
+  `status.hostIP`, which the probes print). With `ZOS_BRIDGE_NODES` set
+  (`zosRead.nodeNames`) the pod also gets a required node affinity on
+  `kubernetes.io/hostname` for exactly those names; empty (the default), no
+  affinity renders and the scheduler places the pod as before. The credentials are Secret references only: `MCP_FTP_USER` and
   `MCP_FTP_PASSWORD` (keys `ftp-user` and `ftp-password`, the dedicated
   READ-only ID, Secret `ZOS_READ_SECRET`) and `MCP_BRIDGE_AUTH_TOKEN` (key
   `bridge-token` of its own Secret, `ZOS_BRIDGE_TOKEN_SECRET`). The chart
@@ -4368,8 +4422,38 @@ repeats the refusals for a direct `helm` render in
   never references the Secret that holds the z/OS ID.
 - The chart does **not** render the `EgressIP` (`k8s.ovn.org/v1`, cluster
   scoped). Cluster-admin creates exactly one, with its `podSelector` scoped to
-  `app: rag-mcp-ftp`, and the site binds the RACF ID to its terminal alias
-  (D4, D8(b)). The label is part of that site contract.
+  `app: rag-mcp-ftp`, and the site binds the ID to that address in its
+  security product (D4, D8(b); RACF example: a terminal alias). The label is
+  part of that site contract.
+
+<a id="zos-source-address"></a>
+**The source address the z/OS side sees: two topologies.** The site's security
+product (RACF, ACF2 or Top Secret) permits the read-only ID's logon from the
+bridge's source address, and the site firewall admits that address to the LPAR.
+Topology A is ADR-0012 D4 as accepted. Topology B is
+[ADR-0012's amendment (proposed 2026-12-11)](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-11-worker-node-addresses-as-a-second-source-address-topology):
+it is not in effect until the maintainer accepts it.
+
+| | A: dedicated egress address (recommended) | B: worker-node addresses |
+|---|---|---|
+| Source address | The one `EgressIP` scoped to `app: rag-mcp-ftp` | Normally the address of the node the pod runs on (OVN-Kubernetes translates pod traffic to it); on a node with several interfaces it may differ from `status.hostIP`, so the site confirms it at the first logon |
+| Platform prerequisite | Cluster-admin creates the `EgressIP` | None |
+| What the site permits | That one address | The address of every worker the bridge may run on: every schedulable worker, or only the nodes in `ZOS_BRIDGE_NODES` |
+| Where a captured password can be used from | Only the bridge's one address | Any workload, in any namespace, on a permitted worker node |
+| What reaches the z/OS FTP ports (TCP 21, `PASSIVEPORTRANGE`) | Only the bridge | Every workload on a permitted node, for a logon with any user ID; the chart's NetworkPolicy limits only this release's pods |
+| A node added later | Not admitted: it has another address | Admitted without any record in this repository when its address falls in a permitted range; the acceptance names the range and who reviews additions |
+| Transport | Plain FTP sends the password and the read text in clear text in both topologies. Plain transport is its own recorded acceptance (`ZOS_FTP_PLAIN_ACCEPTED`, D5), independent of the topology; verified FTPS (`ZOS_FTP_TRANSPORT_MODE=ftps`, pinned, no fallback) protects both in transit | Same as A |
+| Who accepts it | The security owner (D4, D5) | The security owner, in writing, with the permitted addresses, range or pinned nodes, recorded at the site before the first live read; the platform owner re-records them when a node is added, replaced or re-addressed |
+| Cost | A cluster-scoped object from the platform team | With `ZOS_BRIDGE_NODES` set and every named node drained, tainted or removed, the pod stays Pending and reads are unavailable until a named node returns or the key changes |
+
+Without `ZOS_BRIDGE_NODES` a permitted set narrower than every schedulable
+worker fails the first time the pod lands elsewhere. **Symptom of a node missing
+from the permitted set:** the z/OS side refuses the logon (FTP 530), the
+bridge's logon breaker (D9) opens for its cool-down (`MCP_FTP_LOGON_COOLDOWN_S`,
+900 s by default), and every read until then reports the logon failure
+instead of trying again. Compare the node address the probes print (step 4)
+with the permitted set, and fix the set or the pin before the cool-down ends;
+each further refused logon counts towards the ID's revocation threshold.
 
 **What the bridge may read (D2, as amended 2026-12-09).** Two lists, both empty
 by default; reads on need at least one.
@@ -4451,6 +4535,10 @@ addresses and paths are never shown):
   `validate.sh` and `deploy.sh` check that it has `pipe-secret` and that
   the value is at least 32 characters of `A-Z a-z 0-9 _ -` with no newline
   (`E_ZOS_PIPE_SECRET`); the value is never shown.
+- `ZOS_BRIDGE_NODES`: a name that is not a `kubernetes.io/hostname` label
+  value (1 to 63 letters, digits, `-`, `_` or `.`, beginning and ending with
+  a letter or digit); checked reads on or off, and the message never shows the
+  name.
 - A `ZOS_*` name in `airgap.env` or the environment that is not one of the
   keys in `airgap.env.example` (`E_ZOS_UNKNOWN_KEY`, validate and deploy):
   a misspelt `ZOS_READ_DRY_RUN` must not leave a planned dry run live.
@@ -4490,10 +4578,16 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    every sign-in and admin role holder is on the mainframe team and can read
    every allowlisted dataset with their own ID. Repeat it whenever the sign-in
    groups, the allowlists or the team change. JES tools stay out of
-   `ZOS_READ_ENABLED_TOOLS` until the site has recorded D4's JES guardrails. Cluster-admin creates the
-   `EgressIP` scoped to `app: rag-mcp-ftp`. The site registers its terminal
-   alias, binds the READ-only RACF ID to it, and opens the firewall to the LPAR
-   on TCP 21 and `PASSIVEPORTRANGE`.
+   `ZOS_READ_ENABLED_TOOLS` until the site has recorded D4's JES guardrails.
+   Record the [source-address topology](#zos-source-address). A: cluster-admin
+   creates the `EgressIP` scoped to `app: rag-mcp-ftp`, and the site binds
+   the READ-only ID to that address in its security product (RACF example:
+   registering a terminal alias and binding the ID to it). B (proposed, needs
+   the maintainer's acceptance of the amendment first): the security owner's
+   written acceptance names the permitted node addresses; set
+   `ZOS_BRIDGE_NODES` to pin the bridge to those nodes, or permit every
+   schedulable worker. Either way the site opens the firewall from the
+   permitted addresses to the LPAR on TCP 21 and `PASSIVEPORTRANGE`.
 2. Create the Secrets (never in `airgap.env` or git):
    `oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-literal=ftp-password=...`;
    the bridge bearer in its own Secret:
@@ -4515,6 +4609,13 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`).
    The site probe makes one logon per run. Record the receipt (ids, codes and
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
+   Before it connects, each probe prints the pod's node address to stderr, for
+   example `mcp bridge probe: node address 192.0.2.17: the source address the
+   z/OS side normally sees when the bridge has no dedicated egress address`
+   (nothing when `MCP_NODE_IP` is unset). Under topology B check it against
+   the permitted set before the site probe's one logon; under A the z/OS side
+   sees the `EgressIP` instead. Neither the `--probe` JSON line nor the
+   receipt carries it.
 5. With the dry run still on, ask one Docs question that names the member in
    Open WebUI (through the docs Pipe), and check that the agent logs a planned
    read (a `live_fetch` line with `degraded: dry_run` and an `audit_tag`). A
@@ -4550,6 +4651,10 @@ gets the reads-off answer, without the observation marker line; such a turn
 is still kept out of the feedback store while its history holds the marker,
 but if later trimming drops the marked turns, a following turn can be
 recorded, as with reads off. The order does not matter; keep the gap short.
+
+**Upgrade.** With reads on, the bridge pod rolls once on the upgrade that
+adds its `MCP_NODE_IP` variable (the node address the probes print), whether
+`ZOS_BRIDGE_NODES` is set or not; with reads off nothing about the bridge renders.
 
 **Rollback.** `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
 prunes the bridge objects (four with ftps, three with plain; none holds data), the agent's `ZOWE_MCP_*`
@@ -4860,7 +4965,7 @@ a value outside its range with a fixed message that does not show the value. Cha
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
 | `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once, never more than the stop allows; question generation stays one call at a time; above `REQUEST_MAX_CONCURRENT` (when that is set) validate refuses it |
 | `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed calls in a row (generator calls and answers, every step) that end the night as `endpoint_pressure`; no more are started |
-| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/mainframe_rag/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/mainframe_rag/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL`, a research-mode limit while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
+| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual, selection and `ANSWER_SELECT_CANDIDATES`, neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/mainframe_rag/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/mainframe_rag/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL`, a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
 `python -m mainframe_rag.eval.site_night --root /lab` in the agent image, container

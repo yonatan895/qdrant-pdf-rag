@@ -8,7 +8,7 @@ import json
 import httpx2
 import pytest
 
-from mainframe_rag.agent import live_state
+from mainframe_rag.agent import gitlab_tool, live_state
 from mainframe_rag.agent.live_state import LiveResult, classify_live_need, fetch_live
 from mainframe_rag.agent.zowe_mcp import HttpZoweMCP, ZoweMCPError, build_zowe_mcp, probe_zowe_mcp
 from mainframe_rag.config import Settings
@@ -513,7 +513,7 @@ def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypa
     assert submitted == []
     # ... and the GitLab one, with no GitLab tool listed (the marker rule is always on)
     app_mod._record_feedback(_req("000000000004"), "chat",
-                             _output(f"The build runs make {app_mod.GITLAB_OBSERVATION_MARKER}"), {})
+                             _output(f"The build runs make {gitlab_tool.GITLAB_OBSERVATION_MARKER}"), {})
     assert submitted == []
 
     # 3. Prior chat messages carrying the observation marker flag suppression

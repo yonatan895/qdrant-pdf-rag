@@ -34,7 +34,8 @@
   `manuals_search` alone no step 0 is made. *Accepted 2026-12-03:* that record's "Amendment:
   role-tiered capabilities" (T10) lets the bridge serve a capability
   tier while the ordinary read is off, under the tier's guards and secret
-  instead of D3(b) and D3(e); the ordinary read and the one RACF scope are
+  instead of D3(b) and D3(e); the ordinary read and the ID's one scope in the
+  site's security product are
   unchanged. *The build's wording, pending the maintainer's approval
   (2026-12-08), of ADR-0017 D4's entry rule, which he decided that day:* for
   "the Pipe-held secret gates every source read the agent makes (D3(e))"
@@ -46,6 +47,16 @@
   what product code writes; a person may carry a state-of-play
   draft to the site repository (the note under D6 states the strip key and its
   premise).
+  **Amendment PROPOSED 2026-12-11, not accepted:** a second source-address
+  topology, in which the site permits the read-only ID from the addresses of
+  the worker nodes the bridge may run on, for a site that cannot get a
+  dedicated egress address; see "Amendment (proposed 2026-12-11)" at the end.
+  D4, D5, D8(b), E3, G2 and G5 stand as written until the maintainer accepts
+  it. *Wording only, 2026-12-11, no decision changed:* where this record
+  describes what the site does, it names the site's security product
+  generically (RACF, ACF2 or Top Secret); RACF names (`JESSPOOL`, `JESJOBS`,
+  terminal aliases) stay only as examples marked as such. The dated "Decided
+  open points" table keeps the 2026-11-21 decisions as they were worded.
 - **Context:**
   - The maintainer ranks read-only access to the site's z/OS as the most
     useful next capability (2026-11-18), starting with **dataset reads** of
@@ -79,8 +90,8 @@
 1. **D1, approved pilot operations, one route.** Three read-only operations are
    approved for this pilot only, all gated behind the bridge's
    `MCP_ENABLED_TOOLS` allowlist (D7; **default: `dataset_read` only**; opt-in
-   `dataset_read,job_status,jes_spool_read` once z/OS `JESSPOOL` rules and
-   submission blocks are verified). `uss_read` remains unapproved. All pilot
+   `dataset_read,job_status,jes_spool_read` once z/OS spool access rules (RACF
+   example: `JESSPOOL`) and submission blocks are verified). `uss_read` remains unapproved. All pilot
    reads run on the Docs path (the docs Pipe to the agent's chat and answer
    routes), planned by the existing deterministic planner
    (`src/mainframe_rag/agent/live_state.py`). The model never chooses a read,
@@ -118,7 +129,8 @@
      Any off-allowlist job, prefix or DD is `denied` with no `RETR`.
 3. **D3, one dedicated READ-only ID (named exception E3 to ADR-0011), role and
    caller guards, and pseudonymous audit attribution.** The bridge logs on with
-   one dedicated RACF ID, mounted from a Secret, never in git, flags or logs.
+   one dedicated z/OS user ID, defined in the site's security product (RACF,
+   ACF2 or Top Secret) and mounted from a Secret, never in git, flags or logs.
    *Premise* (maintainer, 2026-11-18; extended to opt-in JES scope 2026-11-21):
    every user who can sign in to Open WebUI is on the mainframe team and can
    already read every allowlisted dataset — and, when JES tools are opted in,
@@ -155,7 +167,7 @@
      bundled collector, through the same-namespace rule. Serving metrics on a
      separate port (so the platform scrape could return) is its own follow-up.
    - (d) **Audit attribution on the Docs path (decided 2026-11-21, point 1):**
-     because a shared RACF ID behind a single `EgressIP` cannot distinguish
+     because a shared z/OS ID behind a single `EgressIP` cannot distinguish
      individual users in z/OS SMF logs, the docs Pipe sends a keyed HMAC (with
      a site Secret, as ADR-0010 TD5 does for Splunk) of the Open WebUI user ID
      as a non-authorizing audit field. The agent logs it with the request ID,
@@ -226,31 +238,34 @@
    identity and bridge caller auth (decided 2026-11-21, Option A, point 2 and
    Option 4A).**
    - **z/OS controls own read-only:** the site owns, and records before the
-     pilot, that the dedicated RACF ID has READ access to the allowlisted
+     pilot, that the dedicated ID has READ access to the allowlisted
      datasets and nothing wider, and cannot submit jobs or write over FTP (site
-     FTP and RACF controls). The bridge's pinned verb set (ADR-0003) and
+     FTP and security-product controls). The bridge's pinned verb set (ADR-0003) and
      allowlists are defence in depth.
    - **Mandatory z/OS guardrails before opting in JES tools (Option 4A):**
      (a) hard-block JCL submission on z/OS (`STOR`/`PUT` under `FILETYPE=JES`
-     blocked via RACF `JESJOBS`/`FTCHKCMD`, in addition to the bridge's pinned
-     verb allowlist); (b) `JESINTERFACELEVEL=2` plus scoped RACF `JESSPOOL`
-     READ profiles restricted to the approved team jobname/owner prefixes
-     (never `JESSPOOL *`); (c) DD-scoped `JESMSGLG` and `JESYSMSG` only (D2);
+     blocked by the security product and the FTP server's command exit (RACF
+     example: `JESJOBS` profiles; the `FTCHKCMD` exit), in addition to the
+     bridge's pinned verb allowlist); (b) `JESINTERFACELEVEL=2` plus scoped
+     spool READ rules in the security product restricted to the approved team
+     jobname/owner prefixes (RACF example: `JESSPOOL` profiles, never
+     `JESSPOOL *`); (c) DD-scoped `JESMSGLG` and `JESYSMSG` only (D2);
      (d) bridge-side prefix allowlist verified via `LIST` before `RETR`,
      explicit `TYPE A`, and D6 screening.
    - **Standalone in-cluster Deployment (Option A):** the FTP bridge runs as a
      standalone in-cluster Deployment (`ClusterIP`-only, `restricted-v2`, label
      `app: rag-mcp-ftp`).
-   - **Stable egress IP & RACF terminal-alias binding (Option A):** as a
+   - **Stable egress IP & the ID's binding to it (Option A):** as a
      one-time cluster-admin / platform prerequisite, the site allocates **1
      OpenShift `EgressIP`** (`k8s.ovn.org/v1`) scoped via `podSelector`
      strictly to the FTP bridge Deployment (`app: rag-mcp-ftp`) — **not**
      `rag-agent` and **not** namespace-wide. The Helm chart does **not** render
      the cluster-scoped `EgressIP` CR; the namespace admin and chart own the
-     bridge Deployment, RACF Secret and `NetworkPolicy` day-to-day. z/OS RACF
-     binds the dedicated READ-only pilot RACF ID exclusively to the registered
-     Rosetta terminal alias mapped to that single `EgressIP`, strengthening E3
-     as defence in depth.
+     bridge Deployment, z/OS ID Secret and `NetworkPolicy` day-to-day. The
+     site's security product binds the dedicated READ-only pilot ID
+     exclusively to that single `EgressIP` (RACF example: the registered
+     Rosetta terminal alias mapped to it), strengthening E3 as defence in
+     depth.
    - **Explicit passive mode and egress firewall (Option A):** the bridge sets
      explicit passive mode (`ftp.set_pasv(True)`), mandatory behind `EgressIP`
      SNAT. The bridge egress `NetworkPolicy` and site firewall allow egress
@@ -267,13 +282,13 @@
      read. Residual risk, stated plainly: the dedicated ID's password and the
      returned dataset or spool text cross the network unencrypted between the
      cluster and z/OS. Mitigations: the ID is READ-only on the allowlisted
-     scope only and RACF-bound to the bridge's single `EgressIP` terminal alias
-     (D3, D4), so a captured password cannot log on from outside that
-     `EgressIP` and reaches only data every team member can already read; job
-     submission and writes are blocked by site controls (`JESJOBS`/`FTCHKCMD`
-     and RACF); egress goes only to one LPAR IP on TCP 21 and
-     `PASSIVEPORTRANGE`; the password is rotated by the site and held only in a
-     Secret. Team members already use plain FTP with their own, broader IDs;
+     scope only and bound in the security product to the bridge's single
+     `EgressIP` (D3, D4), so a captured password cannot log on from outside
+     that `EgressIP` and reaches only data every team member can already read;
+     job submission and writes are blocked by site controls (the security
+     product and the FTP command exit; RACF example: `JESJOBS`, `FTCHKCMD`);
+     egress goes only to one LPAR IP on TCP 21 and `PASSIVEPORTRANGE`; the
+     password is rotated by the site and held only in a Secret. Team members already use plain FTP with their own, broader IDs;
      that is context, not justification.
    - **FTPS, when the site enables TLS:** the bridge verifies the server
      against the site CA and checks the host name, fails closed, and never
@@ -365,8 +380,8 @@
 7. **D7, the bridge registers only approved tools (decided 2026-11-21, Option
    4A).** The registered tool set is configured by `MCP_ENABLED_TOOLS`, a
    subset of the closed four: **default `dataset_read` only**; opt-in
-   `dataset_read,job_status,jes_spool_read` once z/OS `JESSPOOL` rules and the
-   submission hard-block are verified (D4, D8). `uss_read` remains unapproved
+   `dataset_read,job_status,jes_spool_read` once z/OS spool access rules (RACF
+   example: `JESSPOOL`) and the submission hard-block are verified (D4, D8). `uss_read` remains unapproved
    and is refused even if named. The setting can only select within the
    approved pilot subset; a tool outside the closed four is still a new ADR.
    Calls to unregistered tools fail closed.
@@ -378,9 +393,10 @@
    - (b) **Site prerequisites and written approvals:** before any live read,
      the source owner approves the read capability, the allowlist(s) and the
      transport in writing; platform/cluster-admin allocates the single
-     `EgressIP` scoped to `app: rag-mcp-ftp`, registers its Rosetta terminal
-     alias, binds the dedicated READ-only RACF ID to that alias, and opens the
-     firewall to the LPAR IP on TCP 21 and `FTP.DATA` `PASSIVEPORTRANGE`;
+     `EgressIP` scoped to `app: rag-mcp-ftp`, registers that address in the
+     site's security product and binds the dedicated READ-only ID to it (RACF
+     example: its Rosetta terminal alias), and opens the firewall to the LPAR
+     IP on TCP 21 and `FTP.DATA` `PASSIVEPORTRANGE`;
    - (c) **Phased validation:** first the logon-free transport probe
      (`--probe`), then the read-only site probe (below) in the bridge pod,
      then a `dry_run` plan without FTP calls, then one live `dataset_read` of
@@ -416,8 +432,9 @@
      the exception class). Record the receipt with the dry run. Opting in
      `job_status,jes_spool_read` in `MCP_ENABLED_TOOLS` waits until
      `zos.jes_interface_level2` and `zos.jes_spool_mapping` pass, and scoped
-     `JESSPOOL` READ profiles (never `JESSPOOL *`) and `JESJOBS`/`FTCHKCMD`
-     submission blocks are verified and recorded (a site check).
+     spool READ rules and submission blocks are verified and recorded (a site
+     check; RACF example: `JESSPOOL` profiles, never `JESSPOOL *`, and
+     `JESJOBS`/`FTCHKCMD`).
    - (d) **Dry-run checklist.** The probe's checks answer:
      - `zos.tls` (verified `AUTH TLS` with `MCP_FTP_CA_FILE`, `PROT P`;
        `inconclusive` in owner-accepted plain mode), `zos.logon`,
@@ -455,17 +472,17 @@
 
 | Credential | Class | What it reaches, and the premise |
 |---|---|---|
-| E3. z/OS bridge's dedicated READ-only RACF ID (this ADR, D3, D4) | Named exception, pilot only | The allowlisted datasets via `dataset_read` (default), and — when opted in via `MCP_ENABLED_TOOLS` — `job_status` and `JESMSGLG`/`JESYSMSG` spool reads for the approved team jobname/owner prefixes only; read-only, RACF-bound exclusively to the Rosetta terminal alias of the bridge's single `EgressIP` (D4). Premise: every user who can reach reads through the product (every Open WebUI sign-in and admin role; `AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false` and extra `allowedNamespaces` are refused, and admins are bound by this premise and the pilot no-share runbook rule) is on the mainframe team and can already read every allowlisted dataset and opted-in JES prefix. If a wider group signs in, or a dataset or job prefix some team member cannot read joins the list, this needs a new decision first |
+| E3. z/OS bridge's dedicated READ-only ID (this ADR, D3, D4) | Named exception, pilot only | The allowlisted datasets via `dataset_read` (default), and — when opted in via `MCP_ENABLED_TOOLS` — `job_status` and `JESMSGLG`/`JESYSMSG` spool reads for the approved team jobname/owner prefixes only; read-only, bound in the site's security product exclusively to the bridge's single `EgressIP` (D4; RACF example: its Rosetta terminal alias). Premise: every user who can reach reads through the product (every Open WebUI sign-in and admin role; `AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false` and extra `allowedNamespaces` are refused, and admins are bound by this premise and the pilot no-share runbook rule) is on the mainframe team and can already read every allowlisted dataset and opted-in JES prefix. If a wider group signs in, or a dataset or job prefix some team member cannot read joins the list, this needs a new decision first |
 
 ## Guarantees and what establishes them
 
 | Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
 |---|---|---|---|---|
 | G1. Only allowlisted exact targets (exact names, or exact members of listed libraries, and allowed JES prefixes/DDs) are read | The operator dataset allowlist, the library list (one named member of an exactly named library; amended 2026-12-09) and exact-name validation (no PDS-without-member `NLST`), plus for opt-in JES tools the jobname/owner prefix allowlist verified via `LIST` and `JESMSGLG`/`JESYSMSG` DD filter before `RETR` (D2) | The operator, through a deployed release; for a listed library, also whoever can add, rename or alias members in it on z/OS | Until an allowlist changes, or for a listed library until its member set changes | **Required of the build:** bypass tests (case, quotes, PDS-without-member, GDG, wildcard, `PAY*` prefix, `JESJCL`/`SYSPRINT`/`SYSOUT` DD rejection, and for the library list: a library that is a prefix of another name, a name one qualifier longer or shorter, a member of a dataset listed only by exact name, a library entry naming a member or a wildcard) against a fake FTP proving no forbidden command or `RETR` was sent |
-| G2. No sign-in holder or unapproved caller reads data they could not read themselves | The premise (D3), the approved-roles guard (`OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`), render refusals (`AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false`, extra `allowedNamespaces`), the docs Pipe's read secret on every read (D3(e)) (*The build's wording, pending the maintainer's approval (2026-12-08):* on every ordinary read (D3(e)) and the mode's own on a read made in tool research (ADR-0017 D4)), bridge bearer auth + `app: rag-agent`-only ingress NetworkPolicy (D4), and site RACF scope + `EgressIP` terminal-alias binding (D4) | The identity team (who holds a role); the operator (role lists, chart values, Secrets); cluster-admin (`EgressIP`); the site (RACF scope, terminal binding, team membership) | Until a role list, group, allowlist or binding changes. A person removed from the group keeps an open session up to its expiry (8 hours) and their API keys keep the old role until the account is demoted or deleted in Open WebUI ("Revocation window" in [deploy](../deploy.md#docs-front-end)) | **Required of the build:** render refusal tests for roles, `AGENT_ROUTE`, `AGENT_NETWORK_POLICY`, extra `allowedNamespaces`, and missing bridge auth/NetworkPolicy; bridge 401/403 tests without bearer token; the site premise and RACF binding record. Group membership in the IdP is not checked by this repository. **D3(e):** a request without the Pipe's secret and a tag is byte-identical to reads off on every Docs route (`tests/test_chat_api.py`), the gate's unit tests (`tests/test_mcp_agent.py`), the Pipe's header tests (`tests/test_openwebui_docs_pipe.py`), render and preflight refusals, and the Kind lane's bypass turns |
-| G3. Nothing is written or submitted | Site controls on the ID (D4: dataset READ-only, plus `STOR`/`PUT` under `FILETYPE=JES` hard-blocked via RACF `JESJOBS`/`FTCHKCMD` before JES opt-in); the bridge's pinned verbs and `MCP_ENABLED_TOOLS` default | The site security owner; bridge code and config, through a release | Standing | Pinned verb test (`tests/test_mcp_ftp_bridge.py`); `MCP_ENABLED_TOOLS` refusal tests; the site's RACF/`FTCHKCMD` verification record. The verb pin alone is not the control |
+| G2. No sign-in holder or unapproved caller reads data they could not read themselves | The premise (D3), the approved-roles guard (`OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`), render refusals (`AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false`, extra `allowedNamespaces`), the docs Pipe's read secret on every read (D3(e)) (*The build's wording, pending the maintainer's approval (2026-12-08):* on every ordinary read (D3(e)) and the mode's own on a read made in tool research (ADR-0017 D4)), bridge bearer auth + `app: rag-agent`-only ingress NetworkPolicy (D4), and the ID's scope in the site's security product + its binding to the `EgressIP` (D4) | The identity team (who holds a role); the operator (role lists, chart values, Secrets); cluster-admin (`EgressIP`); the site (security-product scope, address binding, team membership) | Until a role list, group, allowlist or binding changes. A person removed from the group keeps an open session up to its expiry (8 hours) and their API keys keep the old role until the account is demoted or deleted in Open WebUI ("Revocation window" in [deploy](../deploy.md#docs-front-end)) | **Required of the build:** render refusal tests for roles, `AGENT_ROUTE`, `AGENT_NETWORK_POLICY`, extra `allowedNamespaces`, and missing bridge auth/NetworkPolicy; bridge 401/403 tests without bearer token; the site premise and security-product binding record. Group membership in the IdP is not checked by this repository. **D3(e):** a request without the Pipe's secret and a tag is byte-identical to reads off on every Docs route (`tests/test_chat_api.py`), the gate's unit tests (`tests/test_mcp_agent.py`), the Pipe's header tests (`tests/test_openwebui_docs_pipe.py`), render and preflight refusals, and the Kind lane's bypass turns |
+| G3. Nothing is written or submitted | Site controls on the ID (D4: dataset READ-only, plus `STOR`/`PUT` under `FILETYPE=JES` hard-blocked by the security product and the FTP command exit before JES opt-in; RACF example: `JESJOBS`/`FTCHKCMD`); the bridge's pinned verbs and `MCP_ENABLED_TOOLS` default | The site security owner; bridge code and config, through a release | Standing | Pinned verb test (`tests/test_mcp_ftp_bridge.py`); `MCP_ENABLED_TOOLS` refusal tests; the site's security-product/`FTCHKCMD` verification record. The verb pin alone is not the control |
 | G4. Content stays out of logs, telemetry, Qdrant, feedback DB and agent-VM exports, as far as product code writes them (amended 2026-12-10, D6: a person may commit a draft that quotes an earlier answer) | D6: the bridge and agent log ids, HMAC audit tag, counts and codes only; `_record_feedback` in `src/mainframe_rag/agent/app.py` is suppressed and `Answer reference:` is omitted when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker (Option 7A) | Product code, through a release | Standing | **Required of the build:** tests proving logs/telemetry carry no observation text, `_record_feedback` and `Answer reference:` are suppressed on both live-fetch turns and observation-history follow-ups (never reaching `rag-feedback` SQLite or `src/mainframe_rag/feedback/exchange.py`), while manual-only turns still record feedback normally when `FEEDBACK_ENABLED=true` |
-| G5. Bridge egress uses one stable IP and explicit passive mode | Cluster-admin `EgressIP` (`k8s.ovn.org/v1`) scoped via `podSelector` to `app: rag-mcp-ftp` only; `ftp.set_pasv(True)` in bridge `connect()`; bridge egress `NetworkPolicy` and site firewall restricted to DNS + LPAR IP on TCP 21 and `PASSIVEPORTRANGE`; RACF terminal-alias binding (D4) | Cluster-admin (`EgressIP`); namespace admin (Deployment label, `NetworkPolicy`); site network/security owners (firewall, RACF binding) | Standing, until `EgressIP`, label or firewall changes | **Required of the build:** unit test pinning `set_pasv(True)` in `mcp/bridge.py`; chart render test proving no `EgressIP` CR is emitted and egress `NetworkPolicy` targets `app: rag-mcp-ftp` on TCP 21 + `PASSIVEPORTRANGE` only; site test-LPAR verification of Rosetta alias binding |
+| G5. Bridge egress uses one stable IP and explicit passive mode | Cluster-admin `EgressIP` (`k8s.ovn.org/v1`) scoped via `podSelector` to `app: rag-mcp-ftp` only; `ftp.set_pasv(True)` in bridge `connect()`; bridge egress `NetworkPolicy` and site firewall restricted to DNS + LPAR IP on TCP 21 and `PASSIVEPORTRANGE`; the ID's binding to that address in the security product (D4) | Cluster-admin (`EgressIP`); namespace admin (Deployment label, `NetworkPolicy`); site network/security owners (firewall, address binding) | Standing, until `EgressIP`, label or firewall changes | **Required of the build:** unit test pinning `set_pasv(True)` in `mcp/bridge.py`; chart render test proving no `EgressIP` CR is emitted and egress `NetworkPolicy` targets `app: rag-mcp-ftp` on TCP 21 + `PASSIVEPORTRANGE` only; site test-LPAR verification of the address binding (RACF example: the Rosetta terminal alias) |
 
 ## Amendments and unchanged clauses
 
@@ -478,9 +495,9 @@
 | ADR-0003 security boundary, audit-record clause | Request id, route, tool names, byte counts and a fixed degradation code only | Adds a non-authorizing keyed HMAC of the Open WebUI user ID on the Docs path (D3(d), point 1) plus target name/outcome |
 | ADR-0003 security boundary, "the client allowlist equals the bridge registry" | Client allowlist and bridge registry are the same four | The bridge registers `MCP_ENABLED_TOOLS` (default `dataset_read` only; opt-in adds `job_status,jes_spool_read`; D7); the client allowlist and closed four stay as pinned; calls to unregistered tools fail closed |
 | ADR-0003 "Required of the answer-path wiring" list | Includes the per-caller `denied` check | For the pilot, replaced by D2, D3 and D4; screening, delimiting, distinct citation and fixed errors stay required (D6), built in Follow-up 5 |
-| ADR-0003 reactivation gate | One implementation (the first live-state observation in the answer flow) wires `job_status` | D8 states the pilot investigation, site prereqs (`EgressIP`, RACF terminal binding, `JESSPOOL`/`FTCHKCMD` for JES opt-in) and approvals; Follow-up 5 builds it |
+| ADR-0003 reactivation gate | One implementation (the first live-state observation in the answer flow) wires `job_status` | D8 states the pilot investigation, site prereqs (`EgressIP`, the ID's binding to it, spool rules and submission blocks for JES opt-in; RACF example: `JESSPOOL`/`FTCHKCMD`) and approvals; Follow-up 5 builds it |
 | ADR-0011 policy matrix, z/OS, user class | ADR-0003; shared credential does not qualify | `dataset_read` (default) and opt-in `job_status` / DD-scoped `jes_spool_read` through E3, pilot only. Agent class: still none; rated-case export boundary preserved by Option 7A (D6) |
-| ADR-0011 shared credentials, z/OS row | Does not qualify | Named exception E3 (table above), pilot only, strengthened by `EgressIP` RACF terminal-alias binding (D4). Per-user access stays the target (follow-up 1) |
+| ADR-0011 shared credentials, z/OS row | Does not qualify | Named exception E3 (table above), pilot only, strengthened by the ID's binding to the `EgressIP` in the security product (D4). Per-user access stays the target (follow-up 1) |
 | ADR-0005 decision scope & answer-record rule (as amended by ADR-0007 and ADR-0010) | Chat history may hold question, answer, excerpt and Team-model tool output; every finalized answer sends an answer record when `FEEDBACK_ENABLED` | Chat history may also hold z/OS pilot observations from Docs-model chats under ADR-0007 S1 to S4. Observation-bearing turns (current `fetch_live` or prior observation citation marker in `messages`) are suppressed from `_record_feedback` and omit `Answer reference:`, so the feedback store and `feedback/exchange.py` never hold them while manual-only turns keep recording normally (D6, Option 7A) |
 | ADR-0007 V2 (Pipe parameters and answer reference) | Pipe declares no `__user__` without a recorded decision; ends every completed answer with `Answer reference:` when ratings are on | Records `__user__` on the docs Pipe solely to compute the keyed-HMAC audit field (`__oauth_token__` and `__request__` stay forbidden, D3(d), point 1); omits `Answer reference:` on observation-bearing turns (D6, Option 7A). Status pointer in ADR-0007 updates with Follow-up 5 |
 | ADR-0007 R3, the agent anonymous to users | Safe because every user may read every manual | Amended to pseudonymous audit attribution (keyed HMAC of Open WebUI user ID, non-authorizing, D3(d), point 1); safe for z/OS reads only while E3's premise holds |
@@ -507,8 +524,8 @@ above with no open point remaining. The maintainer accepted this record on
 
 ## Follow-up
 
-1. **Per-user access** in a z/OS Team model with RACF PassTickets: needs identity-team
-   group claims and per-gateway token audiences, site RACF setup, and an ADR-0003 amendment for model-chosen
+1. **Per-user access** in a z/OS Team model with PassTickets: needs identity-team
+   group claims and per-gateway token audiences, site security-product setup, and an ADR-0003 amendment for model-chosen
    calls. PassTickets would also shorten the useful life of a captured
    credential (**VERIFY** the site's replay and expiry behaviour before relying
    on it).
@@ -533,17 +550,18 @@ above with no open point remaining. The maintainer accepted this record on
   once opted in, `JESMSGLG`/`JESYSMSG` job logs) next to the manuals, with
   every non-`complete` outcome stated.
 - The pilot rests on a premise the repository cannot check (team membership and
-  the ID's RACF scope and terminal binding); the role and render guards catch
+  the ID's scope and address binding in the site's security product); the role and render guards catch
   only widened role lists or unapproved caller paths.
 - Plain FTP exposes the ID's password and the read text on the network path,
-  accepted by the site owner in writing and bounded by D3, D4 (`EgressIP`
-  Rosetta terminal binding, `JESJOBS`/`FTCHKCMD`, `JESSPOOL` scope) and D5.
+  accepted by the site owner in writing and bounded by D3, D4 (the ID's
+  binding to the `EgressIP`, submission blocks and spool scope; RACF example:
+  terminal alias, `JESJOBS`/`FTCHKCMD`, `JESSPOOL`) and D5.
 - Normal manual-only Docs turns keep `FEEDBACK_ENABLED=true` and ratings
   working unchanged; observation-bearing turns stay completely out of
   `rag-feedback` SQLite and `feedback/exchange.py`.
 - New site inputs: the one-time cluster-admin `EgressIP` CR (scoped to
-  `app: rag-mcp-ftp`) and its Rosetta terminal alias binding, the RACF ID
-  Secret, the bridge bearer Secret, the Pipe HMAC Secret, the Pipe read-secret
+  `app: rag-mcp-ftp`) and the ID's binding to it (RACF example: the Rosetta
+  terminal alias), the z/OS ID Secret, the bridge bearer Secret, the Pipe HMAC Secret, the Pipe read-secret
   Secret (D3(e)), the dataset allowlist
   (and optional JES jobname/owner prefix allowlist + `MCP_ENABLED_TOOLS`), the
   approved roles, the z/OS LPAR IP and `FTP.DATA` `PASSIVEPORTRANGE`, the code
@@ -552,3 +570,99 @@ above with no open point remaining. The maintainer accepted this record on
 - Verification: the prose row of
   [live-stack](../live-stack.md#verification-minimums) for this record; Follow-up 5
   carries the HTTP/lifecycle, Open WebUI helper and packaging/deploy rows.
+
+## Amendment (proposed 2026-12-11): worker-node addresses as a second source-address topology
+
+- **Status:** PROPOSED. Not accepted; the maintainer accepts or rejects it.
+  D4, D5, D8(b), E3, G2 and G5 stand as written until he does. What is built
+  with it is off by default: the node pin key is empty (no node affinity
+  renders), and the probes' node-address line goes only to the operator's
+  terminal. The one change every deployment with reads on gets is the bridge
+  container's `MCP_NODE_IP` variable (a downward-API field reference), which
+  rolls the bridge pod once on upgrade.
+- **Context:** D4 makes one cluster-scoped `EgressIP`, scoped to
+  `app: rag-mcp-ftp`, a prerequisite, and the site binds the read-only ID to
+  that address. Some platform teams cannot allocate one. Nothing in the chart,
+  the scripts or the bridge checks for it, so a deployment without one works,
+  but this record does not allow it and the operator gets no help. Without an
+  `EgressIP`, OVN-Kubernetes normally translates a pod's traffic to a host
+  outside the cluster to the address of the node the pod runs on. On a node
+  with several interfaces the address the LPAR sees may differ from the
+  node's address in `status.hostIP`; the site confirms it at the first
+  logon.
+- **Rule change (would read, on acceptance):** D4 accepts two source-address
+  topologies; the platform and security owners pick one and record it at the
+  site before the first live read (D8(b)).
+  - **A, recommended (unchanged):** the dedicated `EgressIP` of D4, and the
+    ID bound to that one address in the site's security product (RACF, ACF2
+    or Top Secret).
+  - **B, worker-node addresses:** the site permits the read-only ID's logon
+    from the addresses of the worker nodes the bridge may run on, and the
+    site firewall admits those addresses to the LPAR on TCP 21 and
+    `PASSIVEPORTRANGE`. By default the bridge may run on any schedulable
+    worker, so every worker's address is permitted. The optional operator key
+    `ZOS_BRIDGE_NODES` (`zosRead.nodeNames`, a comma list of node names)
+    pins the bridge to the named nodes with a required node affinity on
+    `kubernetes.io/hostname`, so the site permits a few addresses instead of
+    the whole range.
+- **What B gives up:** the source address no longer identifies the bridge.
+  Every workload on a permitted node, in any namespace, leaves the cluster
+  from the same address. With plain FTP the password and the read text cross
+  the network in clear text in both topologies: a dedicated egress address
+  does not protect them in transit. B differs from A in three ways: (a) a
+  captured password can be used from any workload on the permitted worker
+  nodes, not only from the bridge's one address; (b) the site's network
+  permit lets every workload on the permitted nodes reach the z/OS FTP ports
+  (TCP 21 and `PASSIVEPORTRANGE`) and attempt a logon with any user ID, not
+  only the bridge with its ID, because this repository's NetworkPolicy limits
+  only this release's pods; (c) when the permit names an address range, a
+  node added to that range later is admitted with no record in this
+  repository and no new acceptance. The remaining
+  controls are the same in both: the password (held only in a Secret, rotated
+  by the site), the ID's read-only scope on the allowlisted data, the
+  submission blocks (D4), the bridge's verbs and allowlists, and the logon
+  breaker (D9). Plain transport stays its own recorded acceptance (D5,
+  `ZOS_FTP_PLAIN_ACCEPTED`), independent of the topology; verified FTPS,
+  already supported, pinned by configuration and never downgraded (D5), is
+  what protects the password and the data in transit.
+- **Who accepts B:** the site's security owner, in writing, recorded at the
+  site with the permitted addresses (or the pinned nodes and their
+  addresses) before the first live read. When the permit is a range, the
+  acceptance names the range and who reviews nodes added to it. The
+  platform owner confirms the addresses and re-records them when a node is
+  added, replaced or re-addressed.
+- **Operator help (built, default off):** the logon-free probe and the site
+  probe print the pod's node address, from the downward API
+  (`status.hostIP`, `MCP_NODE_IP`), to stderr before they connect, as the
+  source address the z/OS side normally sees when no dedicated egress
+  address exists. On a multi-homed node the site confirms the address the
+  z/OS side records at the first logon. A node missing from the permitted
+  set shows as one refused logon, which opens the bridge's logon breaker
+  (D9) for its cool-down; every read until then reports the logon failure.
+  With `ZOS_BRIDGE_NODES` set and every named node drained, tainted or
+  removed, the bridge pod stays Pending and reads are unavailable until a
+  named node returns or the key changes.
+- **Unchanged:** what the bridge may read and its verbs (D1, D2, D7); no
+  host-network pod, no Route, no privilege change; the chart renders no
+  cluster-scoped object; the agent, Open WebUI and every other object render
+  as before. With the key empty the only render change is the bridge
+  container's `MCP_NODE_IP` variable (a downward-API field reference).
+- **Clauses that would read differently on acceptance:** D4's "Stable egress
+  IP" bullet (either topology); D5's mitigation sentence ("cannot log on from
+  outside that `EgressIP`": under B, from outside the permitted node
+  addresses); D8(b) (the `EgressIP` or the recorded node addresses); E3
+  ("bound to the bridge's single `EgressIP`": or to the permitted node
+  addresses); G2's state and G5's title, state and owners ("one stable IP":
+  or the permitted node addresses, with the pinned nodes as namespace-admin
+  state); Consequences (new site inputs); and the rows for ADR-0003 decision
+  8 and ADR-0011's shared-credentials z/OS row in "Amendments and unchanged
+  clauses".
+- **Alternatives considered:** a namespace-wide egress address (rejected in
+  D4, and it needs the same platform allocation that a site choosing B cannot
+  get); a
+  bridge outside the cluster (rejected as Option A's alternative); a
+  host-network pod with a fixed node address (a privilege change, refused).
+- **Owners:** `templates/zos-bridge.yaml` (affinity, `MCP_NODE_IP`),
+  `model_config.zos_bridge_nodes` (the key's refusal),
+  `mainframe_rag.mcp.__main__` (the probe line);
+  [docs/deploy.md](../deploy.md#zos-read-deploy) (site procedure).

@@ -3010,6 +3010,59 @@ def test_site_probe_cli_refuses_bad_targets_before_any_connection(monkeypatch, c
     assert "MRKDSQ" not in err and "PAY*" not in err
 
 
+NODE_ADDRESS_TAIL = ("the source address the z/OS side normally sees when the bridge has no dedicated "
+                     "egress address")
+
+
+@pytest.mark.parametrize(("argv", "prefix", "node_ip", "shown"), [
+    (["--probe"], "mcp bridge probe", "192.0.2.17", "192.0.2.17"),
+    (["--site-probe", "--dataset", PROBE_DATASET], "mcp bridge site probe", "2001:db8:0:0::7", "2001:db8::7"),
+    (["--probe"], "mcp bridge probe", None, None),
+    (["--site-probe", "--dataset", PROBE_DATASET], "mcp bridge site probe", "mrknode-a; x", None),
+], ids=["probe", "site-probe", "unset", "not-an-address"])
+def test_probes_print_the_pods_node_address_before_connecting(
+    monkeypatch, capsys, argv: list[str], prefix: str, node_ip: str | None, shown: str | None
+) -> None:
+    """The node address from the downward API (MCP_NODE_IP, status.hostIP) goes to stderr before
+    the first connection, so a refused logon still leaves it on screen; the probe's JSON line and
+    the receipt stay as they were. Unset or not an address: no line."""
+    for name, value in {
+        "MCP_FTP_HOST": "mrkhostq.example", "MCP_FTP_USER": "MRKUSRQ",
+        "MCP_FTP_PASSWORD": "MRKPWDQ9", "MCP_FTP_TRANSPORT_MODE": "plain",
+        "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_DATASET_ALLOWLIST": PROBE_DATASET,
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("MCP_MOCK_DIR", raising=False)
+    if node_ip is None:
+        monkeypatch.delenv("MCP_NODE_IP", raising=False)
+    else:
+        monkeypatch.setenv("MCP_NODE_IP", node_ip)
+    before: list[str] = []
+
+    def fake_transport(host: str, port: int, **_kw: object) -> bridge.TransportProbeResult:
+        before.append(capsys.readouterr().err)
+        return bridge.TransportProbeResult(host=host, port=port, outcome="plain_only", recommended_mode="plain")
+
+    def fake_site(cfg: bridge.FTPConfig, targets: object) -> object:
+        before.append(capsys.readouterr().err)
+        return site_probe.run_zos_probe(cfg, targets, factory=lambda: ProbeFTP())  # type: ignore[arg-type]
+
+    monkeypatch.setattr(mcp_main, "probe_transport", fake_transport)
+    monkeypatch.setattr(mcp_main, "run_zos_probe", fake_site)
+    mcp_main.main(argv)
+    after = capsys.readouterr()
+    (err_before_connecting,) = before
+    if shown is None:
+        assert "node address" not in err_before_connecting + after.err
+    else:
+        assert err_before_connecting == f"{prefix}: node address {shown}: {NODE_ADDRESS_TAIL}\n"
+        assert "node address" not in after.err
+    assert "node address" not in after.out and (node_ip or "mrknode") not in after.out
+    if argv == ["--probe"]:
+        assert json.loads(after.out) == {"host": "mrkhostq.example", "port": 21, "outcome": "plain_only",
+                                         "recommended_mode": "plain"}
+
+
 def test_probe_receipt_refuses_text_and_counts_statuses() -> None:
     receipt = Receipt("zos")
     receipt.add("zos.a", "pass", reply_code="200", ok=True, n=3, none=None)

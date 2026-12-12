@@ -39,6 +39,8 @@
   the agent's own per-caller limits are 3 in flight and 60 a minute. With
   the agent's Secret unset the gateway is unchanged. The other decisions
   stand.
+  **Proposed amendment (pending the maintainer):** see "Proposed amendment:
+  site templates for the agent's caller" below.
 - **Context:**
   - The original build plan was a gateway that calls Splunk REST (`/services/search/jobs`)
     with a read-only service token and no Splunk-side install.
@@ -353,3 +355,18 @@ defaults: keep it at the site.
 - Verification: the prose row for this record; the HTTP/lifecycle row for the
   gateway ([live-stack](../live-stack.md#verification-minimums)). Real
   Splunk MCP compatibility is the site probe.
+
+## Proposed amendment: site templates for the agent's caller
+
+- **Status:** proposed, pending the maintainer; decided in
+  [ADR-0017](0017-tool-directed-research.md#amendment-site-search-templates-offered-to-the-agent)
+  (S13, X33). Accepting it enables nothing.
+- The status note of 2026-12-10 reads "It is served only the four fixed SMF
+  templates". With this amendment the agent's caller is also served each
+  operator template whose `offer_to_agent` is true, under D2, D3, D6, D8, D9
+  and D10 unchanged: the gateway composes the search from the template and
+  its typed parameters, and the model writes none of it. A marked template is
+  checked at configuration load against ADR-0017 S13's bounds, and one
+  outside them stops the gateway (exit 2, `config_error`). Without a mark,
+  the agent's listing and every Team-model listing and call are byte-identical
+  to the build before it.

@@ -420,6 +420,15 @@ TUNABLES: tuple[Tunable, ...] = (
             "namespace sets it (docs/deploy.md#dense-quantization). An 8-bit TurboQuant value "
             "arrives with a later Qdrant pin.",
             choices=("scalar_int8", "turboquant_bits4")),
+    # Read at the start of a --reingest build attempt; never part of the manifest, the rules
+    # version or the generation's name.
+    Tunable("INGEST_DENSE_REUSE", "enum", "fresh", ("ingest",), "operational",
+            "What a --reingest build across an extraction-rules change does with the live "
+            "generation's stored dense vectors: fresh embeds every chunk; report embeds every "
+            "chunk too, and also looks each chunk's stored vector up by point id and input digest, "
+            "checks that the embedding endpoint reproduces a sample of them and logs what reuse "
+            "would take. Nothing stored differs (docs/ingest.md#dense-reuse).",
+            choices=("fresh", "report")),
     # Query-side search fixes for Hebrew questions and named data sets (docs/retrieval.md
     # sections 7b and 7c): deterministic, model-free, each off by default.
     Tunable("QUERY_HEBREW_PREFIX_VARIANTS_ENABLED", "bool", False, _AGENT, "measured",

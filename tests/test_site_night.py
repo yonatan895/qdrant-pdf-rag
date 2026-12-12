@@ -89,6 +89,7 @@ class World:
     ask_s: float = 12.0                               # seconds one answer takes
     ask_calls: int = 3                                # model calls one ok answer makes
     start_calls: int = 0                              # model calls one agent start makes
+    positions: bool | None = True                     # the generation stores reading positions
     # Every call the fakes make: (start, end, failed, step), the arrival-recording endpoint.
     log: list[tuple[float, float, bool, str]] = field(default_factory=list)
 
@@ -109,6 +110,9 @@ class FakeIdentity:
 
     def build(self) -> str | None:
         return self.w.build
+
+    def positions(self) -> bool | None:
+        return self.w.positions
 
 
 class GenFailed(Exception):
@@ -1724,6 +1728,75 @@ def test_the_real_agent_shows_each_arm_kind_in_its_final_frame_within_its_charge
             assert llm.calls <= sn.call_bounds(app_mod.settings, research=research)[0], (route, llm.calls)
 
 
+def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_final_frame(
+        monkeypatch: pytest.MonkeyPatch, servable_representation_gate: Any) -> None:
+    """Producer to row over the real app: the terminal frame of /v1/answer carries the
+    candidates offered to the selection call, and of a research turn over /v1/chat the same
+    count (selection kept on the research turn); the window chunks added and the documents read
+    whole reach the row from the retrieval result. A frame without a count reads as 0."""
+    import dataclasses as dc
+
+    from mainframe_rag.agent import app as app_mod
+    from mainframe_rag.agent.answer_research import PLAN_SYSTEM_PROMPT
+    from mainframe_rag.agent.answer_whole import WholeOutcome
+    from mainframe_rag.ports import ChatResult
+    from tests.helpers_agent_local import agent_client, agent_hit
+
+    gold = agent_hit(text=f"IEA500I gold passage {CANARY}", chunk_id="gold-chunk", doc_id="SA22-0000-00")
+    other = agent_hit(text=f"IEA501I other passage {CANARY}", chunk_id="other-chunk",
+                      doc_id="SA22-1111-11", heading="Chapter 3 > IEA501I")
+    row = {"id": "GEN-0123456789ab", "query": f"how is the widget restarted {CANARY}",
+           "query_class": "procedural", "expected_behavior": "answer",
+           "expected_doc_ids": ["SA22-0000-00"], "gold_chunk_ids": ["gold-chunk"]}
+
+    class StagedLLM:
+        def __init__(self) -> None:
+            self.selections = 0
+
+        def chat(self, messages: Any, *args: Any, **kwargs: Any) -> Any:
+            system = messages[0].content
+            if system.startswith("You choose which manual excerpts"):
+                self.selections += 1
+                return ChatResult(content="[1]", finish_reason="stop")
+            if system == PLAN_SYSTEM_PROMPT:
+                return ChatResult(content='{"done": true}', finish_reason="stop")
+            return ChatResult(content=f"Answer {CANARY}.\n\nCitations:\n- {gold.cite}\n", finish_reason="stop")
+
+    def asker(client: Any, route: str) -> Any:
+        agent = object.__new__(sn.SiteAgent)
+        agent._client, agent._route, agent._cut, agent.settings = client, route, None, ()
+        return agent
+
+    real = app_mod.retrieve_for_answer
+
+    async def window_and_whole(*args: Any, **kwargs: Any) -> Any:
+        found = await real(*args, **kwargs)
+        return dc.replace(found, window_added=3,
+                          read_whole=WholeOutcome("read", found=1, units=(("gold-chunk",),)))
+
+    with agent_client(monkeypatch, search=lambda *a, **k: ([gold, other], "nl", {}),
+                      env={"ANSWER_SELECT_ENABLED": "true", "ANSWER_HIT_LIMIT": "1",
+                           "ANSWER_SELECT_CANDIDATES": "2", "ANSWER_EXPAND_ENABLED": "false"}) as c:
+        llm = StagedLLM()
+        monkeypatch.setattr(app_mod, "llm", llm)
+        plain = asker(c, "answer").ask(row)
+        monkeypatch.setattr(app_mod, "retrieve_for_answer", window_and_whole)
+        staged = asker(c, "answer").ask(row)
+        monkeypatch.setattr(app_mod, "retrieve_for_answer", real)
+        monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
+        monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0)
+        bypassed = asker(c, "research").ask(row)
+        monkeypatch.setattr(app_mod.settings, "research_select_enabled", True)
+        kept = asker(c, "research").ask(row)
+    for got in (plain, staged, bypassed, kept):
+        assert got.get("error") is None and CANARY not in json.dumps(got), got
+    assert (plain["offered"], plain["window"], plain["whole"]) == (2, 0, 0)
+    assert (staged["offered"], staged["window"], staged["whole"]) == (2, 3, 1)
+    assert (bypassed["research"], bypassed["offered"]) == (1, 0)     # research turns bypass selection
+    assert (kept["research"], kept["offered"]) == (1, 2)
+    assert llm.selections == 3
+
+
 _FAKE_AGENT = """
 import http.server, json, sys
 port = int(sys.argv[sys.argv.index("--port") + 1])
@@ -2477,7 +2550,8 @@ def make_arm(*pairs: tuple[str, str], kinds: tuple[tuple[str, int], ...] = (),
 
 
 # The row counts every run of the fakes reports; an arm's effect replaces some of them.
-BASE_COUNTS = {"packed": 16, "docs": 4, "neighbours": 0, "reranked": 0, "research": 0}
+BASE_COUNTS = {"packed": 16, "docs": 4, "neighbours": 0, "reranked": 0, "research": 0, "offered": 0,
+               "window": 0, "whole": 0}
 
 
 class ArmAgent(FakeAgent):
@@ -2982,3 +3056,119 @@ def test_an_arm_whose_candidate_answers_nothing_on_three_nights_is_not_runnable_
     assert (stalled["state"], stalled["reason"], stalled["arm"]) == ("void", "arm_not_runnable", "ANSWER_HIT_LIMIT:32")
     assert (moved_on["reason"], moved_on["arm"]) == ("complete", "RETRIEVE_MAX_CHUNKS_PER_DOC:3")
     assert json.loads(sn.receipt(tmp_path))["arms_not_runnable"] == 1
+
+
+# ---- the arms for selection's candidates, the reading window, whole reading, research selection ----
+
+def _site_plans(arms: str, **site: str) -> tuple[Any, ...]:
+    """The arms as a pod with these serving keys plans them."""
+    from mainframe_rag.config import Settings
+
+    env = {"PATH": os.environ.get("PATH", ""), "LLM_BASE_URL": "http://gateway.invalid/v1",
+           "LLM_MODEL_REASONING": "m", "REQUEST_DEADLINE_S": "270", **site}
+    with sn._environ(sn.child_env(env)):
+        serving = Settings()
+    return sn.arm_plans({**env, "SITE_EVAL_ARMS": arms}, serving)
+
+
+_RESEARCH_ON = {"RESEARCH_MODE_ENABLED": "true"}
+
+
+@pytest.mark.parametrize(("arms", "site", "kinds", "route", "positions"), [
+    ("ANSWER_SELECT_CANDIDATES:64", {}, (("offered", 1),), "answer", False),
+    ("ANSWER_SELECT_CANDIDATES:24", {}, (("offered", -1),), "answer", False),
+    ("ANSWER_WINDOW_ENABLED:true", {}, (("window", 1),), "answer", True),
+    ("ANSWER_WINDOW_PER_SIDE:16", {"ANSWER_WINDOW_ENABLED": "true"}, (("window_size", 1),), "answer", True),
+    ("ANSWER_WINDOW_BUDGET:64+ANSWER_WINDOW_HITS:16", {"ANSWER_WINDOW_ENABLED": "true"},
+     (("window_size", 0),), "answer", True),
+    ("ANSWER_WINDOW_BUDGET:512+ANSWER_WINDOW_ENABLED:true+ANSWER_WINDOW_HITS:16+ANSWER_WINDOW_PER_SIDE:16", {},
+     (("window", 1),), "answer", True),
+    ("READ_WHOLE_ENABLED:true", {}, (("whole", 1),), "answer", False),
+    ("RESEARCH_SELECT_ENABLED:true", _RESEARCH_ON, (("research_select", 1),), "chat", False),
+    ("RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true", {}, (("research_select", 1),), "chat", False),
+    ("ANSWER_SELECT_CANDIDATES:64+RESEARCH_MAX_ROUNDS:1", {**_RESEARCH_ON, "RESEARCH_SELECT_ENABLED": "true"},
+     (("offered", 1), ("research_limit", -1)), "chat", False),
+], ids=["more candidates", "fewer candidates", "window on", "window wider", "window opposite ways",
+        "window on with its sizes", "whole reading", "research keeps selection",
+        "research on keeping selection", "candidates on research turns that keep selection"])
+def test_each_new_arm_key_is_shown_by_its_own_kind(
+        arms: str, site: dict[str, str], kinds: tuple[tuple[str, int], ...], route: str, positions: bool) -> None:
+    """The kind that shows each key, in the arm's direction; a window size beside the window
+    switch, and the research switch beside research selection, leave the showing to the other
+    key's kind (an arm on both is shown only by what the second key adds)."""
+    [plan] = _site_plans(arms, **site)
+    assert plan.expected is not None
+    assert (plan.kinds, plan.route, plan.positions) == (kinds, route, positions)
+
+
+@pytest.mark.parametrize(("arms", "site"), [
+    ("ANSWER_SELECT_CANDIDATES:64", {"ANSWER_SELECT_ENABLED": "false"}),
+    ("ANSWER_SELECT_CANDIDATES:12", {}),                                  # at or below the hit limit
+    ("ANSWER_WINDOW_ENABLED:true", {"ANSWER_EXPAND_ENABLED": "false"}),
+    ("ANSWER_WINDOW_PER_SIDE:16", {}),                                    # the window stays off
+    ("RESEARCH_SELECT_ENABLED:true", {}),                                 # research mode stays off
+    ("RESEARCH_SELECT_ENABLED:true", {**_RESEARCH_ON, "ANSWER_SELECT_ENABLED": "false"}),
+    ("RESEARCH_MODE_ENABLED:false+RESEARCH_SELECT_ENABLED:true", _RESEARCH_ON),
+    ("ANSWER_SELECT_CANDIDATES:64+RESEARCH_MAX_ROUNDS:1", _RESEARCH_ON),   # research turns bypass selection
+    ("ANSWER_SELECT_CANDIDATES:64+RESEARCH_MODE_ENABLED:true", {}),
+], ids=["selection off", "candidates within the hit limit", "expansion off", "window off",
+        "research off", "selection off on research", "research turned off",
+        "candidates on research turns", "candidates with research turned on"])
+def test_an_arm_whose_setting_cannot_act_at_this_site_is_not_applicable(arms: str, site: dict[str, str]) -> None:
+    [plan] = _site_plans(arms, **site)
+    assert plan.expected is None and not plan.applicable(())
+
+
+def _shown(arms: str, site: dict[str, str], base: dict[str, int], cand: dict[str, int]) -> bool | None:
+    [plan] = _site_plans(arms, **site)
+    rows, have, _ = _verdict_rows(200, (19, 19), (4, 4))
+    for (_, run), unit in have.items():
+        unit.update(cand if run == sn.CANDIDATE else base)
+    return sn.arm_numbers(rows, have, plan)["shown"]
+
+
+@pytest.mark.parametrize(("arms", "site", "base", "moved"), [
+    ("ANSWER_SELECT_CANDIDATES:64", {}, {"offered": 40}, {"offered": 64}),
+    ("ANSWER_WINDOW_ENABLED:true", {}, {"window": 0}, {"window": 12}),
+    ("ANSWER_WINDOW_HITS:16", {"ANSWER_WINDOW_ENABLED": "true"}, {"window": 40}, {"window": 70}),
+    ("READ_WHOLE_ENABLED:true", {}, {"whole": 0}, {"whole": 1}),
+    ("RESEARCH_SELECT_ENABLED:true", _RESEARCH_ON, {"research": 2, "offered": 0}, {"research": 2, "offered": 40}),
+    ("RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true", {},
+     {"research": 0, "offered": 40}, {"research": 2, "offered": 40}),
+], ids=["candidates", "window", "window hits", "whole", "research selection", "research on with selection"])
+def test_a_new_arm_is_shown_when_its_count_moves_and_void_when_it_does_not(
+        arms: str, site: dict[str, str], base: dict[str, int], moved: dict[str, int]) -> None:
+    assert _shown(arms, site, base, moved) is True
+    assert _shown(arms, site, base, base) is False
+
+
+def test_research_on_with_selection_is_not_shown_by_follow_up_searches_alone() -> None:
+    """The baseline of this arm is an ordinary chat turn, where selection runs: the candidate's
+    research turns searched again, but selection never ran on them."""
+    assert _shown("RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true", {},
+                  {"research": 0, "offered": 40}, {"research": 3, "offered": 0}) is False
+
+
+def test_a_window_arm_on_a_generation_without_reading_positions_is_not_applicable(tmp_path: Path) -> None:
+    """Asked of the serving generation before any question: none of its points stores a reading
+    position, so the window arm closes as not applicable and the next arm runs; a site whose
+    generation cannot be read for it runs the arm (its rows decide)."""
+    window = dataclasses.replace(make_arm(("ANSWER_WINDOW_ENABLED", "true"), kinds=(("window", 1),)),
+                                 positions=True)
+    plan = dataclasses.replace(PLAN, arms=(window, ARM_PLAN.arms[0]))
+    world = World()
+    world.positions = False
+    agents = ArmAgents(world, plan, {"ANSWER_HIT_LIMIT:32": {"counts": {"packed": 32}}})
+    assert arm_run(tmp_path, world, job(0), plan, agents) == 0
+    assert arm_run(tmp_path, world, job(1), plan, agents) == 0
+    assert [(c["reason"], c["arm"]) for c in comparisons(tmp_path)] == [
+        ("arm_not_applicable", "ANSWER_WINDOW_ENABLED:true"), ("complete", "ANSWER_HIT_LIMIT:32")]
+    assert all(arm != window.keys for _, arm, _ in agents.with_arm)
+    unknown = World()
+    unknown.positions = None
+    other = tmp_path / "unknown"
+    agents = ArmAgents(unknown, plan, {"ANSWER_WINDOW_ENABLED:true": {"counts": {"window": 9}}})
+    assert arm_run(other, unknown, job(0), plan, agents) == 0
+    assert arm_run(other, unknown, job(1), plan, agents) == 0
+    assert (comparisons(other)[0]["reason"], comparisons(other)[0]["arm"]) == ("complete", "ANSWER_WINDOW_ENABLED:true")
+

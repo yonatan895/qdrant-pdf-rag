@@ -907,11 +907,19 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
          "SITE_EVAL_ARMS arm 1 turns RESEARCH_MODE_ENABLED on, but REQUEST_DEADLINE_S is not set above 0 at the site"),
         ("LLM_REASONING_EFFORT_SIMPLE:high", {},
          "SITE_EVAL_ARMS arm 1: LLM_REASONING_EFFORT_SIMPLE is an effort LLM_REASONING_EFFORTS does not list"),
+        ("RESEARCH_SELECT_ENABLED:true", {},
+         "SITE_EVAL_ARMS arm 1 sets a research-mode key while RESEARCH_MODE_ENABLED stays off"),
+        ("ANSWER_WINDOW_PER_SIDE:33", {}, "SITE_EVAL_ARMS arm 1: ANSWER_WINDOW_PER_SIDE must be an integer from 1 to 32"),
     ):
         errors = site_errors({"SITE_EVAL_ARMS": arms, **extra})
         assert errors == [rule], (arms, errors)
         assert "CANARY" not in errors[0] and "99999" not in errors[0]
     assert site_errors({"SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false"}) == []
+    assert site_errors({"SITE_EVAL_ARMS": "ANSWER_SELECT_CANDIDATES:64,READ_WHOLE_ENABLED:true,"
+                                          "ANSWER_WINDOW_ENABLED:true+ANSWER_WINDOW_BUDGET:512+"
+                                          "ANSWER_WINDOW_HITS:16+ANSWER_WINDOW_PER_SIDE:4"}) == []
+    assert site_errors({"SITE_EVAL_ARMS": "RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true",
+                        "REQUEST_DEADLINE_S": "270"}) == []
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false"}) == {
         "arms": "ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false"}
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "none"}) == {"arms": "none"}
@@ -1079,6 +1087,7 @@ def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
         "ZOS_READ_JES_JOBNAME_PREFIXES",
         "ZOS_READ_JES_OWNER_PREFIXES",
         "ZOS_FTP_PASSIVE_PORTS",
+        "ZOS_BRIDGE_NODES",
         "TOOL_RESEARCH_TOOLS",
         # name=value strings in airgap.env, objects under toolResearch.splunk.smf (no default).
         "TOOL_RESEARCH_SPLUNK_SMF30",
@@ -1158,3 +1167,25 @@ def test_config_check_matches_map_values_for_metrics_enabled_spelling(tmp_path):
     assert r_good.returncode == 0, r_good.stdout + r_good.stderr
 
 
+def _copies_not_naming(names: tuple[str, ...]) -> list[str]:
+    """The operator-facing copies of the agent's tool table that do not name exactly `names`, in order."""
+    from scripts.airgap import operator_keys
+
+    listed = ", ".join(names)
+    missing = []
+    if f"a subset of {listed} (ADR-0017 D10)" not in operator_keys.OPERATOR_KEYS_BY_NAME["TOOL_RESEARCH_TOOLS"].description:
+        missing.append("operator_keys: TOOL_RESEARCH_TOOLS help")
+    example = (REPO / "airgap.env.example").read_text(encoding="utf-8").splitlines()
+    if f"(catalogue: {listed})" not in " ".join(line.removeprefix("#").strip() for line in example if line.startswith("#")):
+        missing.append("airgap.env.example: the tool-research catalogue comment")
+    return missing
+
+
+def test_the_tool_list_help_and_the_example_catalogue_name_every_declared_tool():
+    """TOOL_RESEARCH_TOOLS's help and the example file's catalogue comment copy the agent's tool
+    table for the operator: a tool added to the table (a stub here) fails here, naming each copy."""
+    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES
+
+    assert _copies_not_naming(TOOL_RESEARCH_TOOL_NAMES) == []
+    assert _copies_not_naming((*TOOL_RESEARCH_TOOL_NAMES, "splunk_stub")) == [
+        "operator_keys: TOOL_RESEARCH_TOOLS help", "airgap.env.example: the tool-research catalogue comment"]

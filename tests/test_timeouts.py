@@ -3,6 +3,9 @@
 No live Qdrant/vLLM: clients dial only in-process loopback recorders.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
@@ -107,6 +110,253 @@ def test_answer_chat_retries_nothing_on_connect_error():
     with pytest.raises(httpx2.ConnectError):
         llm.chat([ChatMessage(role="user", content="q")])
     assert rc.posts == 1
+
+
+class _ModelServer:
+    """Loopback HTTP/1.1 keep-alive chat endpoint answering SSE. While armed it holds requests
+    until `hold_for` are in flight or a short grace passes; `held` counts the requests that
+    arrived while holding, so a pool cap of N shows as at most N."""
+
+    GRACE_S = 0.6
+    FRAMES = (
+        b'data: {"choices": [{"delta": {"content": "pooled"}}]}\n\n'
+        b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+
+    def __init__(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        self.lock = threading.Lock()
+        self.open = self.held = self.in_flight = self.posts = 0
+        self.hold_for = 0
+        self.released = threading.Event()
+        self.hang = False  # answer one frame, then keep the stream open until the client leaves
+        self.stop = threading.Event()
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                with owner.lock:
+                    owner.open += 1
+
+            def finish(self):
+                try:
+                    super().finish()
+                finally:
+                    with owner.lock:
+                        owner.open -= 1
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                with owner.lock:
+                    owner.posts += 1
+                    owner.in_flight += 1
+                    if not owner.released.is_set():
+                        owner.held += 1
+                    if owner.in_flight >= owner.hold_for:
+                        owner.released.set()
+                owner.released.wait(owner.GRACE_S)
+                owner.released.set()
+                try:
+                    if owner.hang:
+                        self._hang()
+                    else:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.send_header("Content-Length", str(len(owner.FRAMES)))
+                        self.end_headers()
+                        self.wfile.write(owner.FRAMES)
+                finally:
+                    with owner.lock:
+                        owner.in_flight -= 1
+
+            def _hang(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                first = owner.FRAMES.split(b"\n\n")[0] + b"\n\n"
+                ping = b": ping\n\n"
+                try:
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(first), first))
+                    self.wfile.flush()
+                    while not owner.stop.wait(0.05):
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(ping), ping))
+                        self.wfile.flush()
+                except OSError:
+                    pass  # the client closed its end
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        class Server(ThreadingHTTPServer):
+            daemon_threads = True
+            request_queue_size = 64  # the default backlog of 5 drops SYNs from a burst of 11
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def arm(self, hold_for: int) -> None:
+        with self.lock:
+            self.held, self.hold_for = 0, hold_for
+            self.released.clear()
+
+    def settings(self, **kw) -> Settings:
+        return Settings(
+            qdrant_url="http://localhost:6333",
+            llm_base_url=f"http://127.0.0.1:{self.server.server_address[1]}/v1",
+            llm_model_reasoning="test-reasoning-model",
+            _env_file=None,
+            **kw,
+        )
+
+    def server_address_port(self) -> int:
+        return self.server.server_address[1]
+
+    def close(self) -> None:
+        self.stop.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+# The setting's floor: one call more than the pool admits must wait for a free connection.
+_POOL = {"http_max_connections": 10, "http_max_keepalive_connections": 5, "answer_timeout_s": 3.0}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("sync", [False, True], ids=["achat", "chat"])
+async def test_model_client_queues_calls_beyond_the_configured_connection_limit(sync):
+    """The reasoning client's own pools follow HTTP_MAX_CONNECTIONS: N+1 concurrent calls hold
+    at most N connections and every call completes (the extra one waits, never fails)."""
+    import asyncio
+
+    server = _ModelServer()
+    llm = HttpxLLMClient(server.settings(**_POOL))
+    question = [ChatMessage(role="user", content="q")]
+    try:
+        if sync:
+            # The sync pool is built lazily and unlocked: one call first, as its sequential callers do.
+            await asyncio.to_thread(llm.chat, question)
+            server.posts = 0
+            server.arm(hold_for=11)
+            loop = asyncio.get_running_loop()
+            with ThreadPoolExecutor(max_workers=11) as threads:  # the default pool can be smaller
+                results = await asyncio.gather(
+                    *(loop.run_in_executor(threads, llm.chat, question) for _ in range(11))
+                )
+        else:
+            server.arm(hold_for=11)
+            results = await asyncio.gather(*(llm.achat(question) for _ in range(11)))
+    finally:
+        llm.close()
+        await llm.aclose()
+        server.close()
+    assert [r.content for r in results] == ["pooled"] * 11
+    assert server.posts == 11
+    assert server.held <= 10
+
+
+@pytest.mark.anyio
+async def test_abandoned_model_streams_release_their_connections():
+    """A token stream the caller closes early or cancels gives its connection back: after N such
+    streams, N+1 concurrent calls still complete inside the same N-connection pool."""
+    import asyncio
+
+    server = _ModelServer()
+    llm = HttpxLLMClient(server.settings(**_POOL))
+    question = [ChatMessage(role="user", content="q")]
+
+    async def close_after_first_token():
+        stream = llm.chat_stream(question)
+        assert (await stream.__anext__())["delta"] == "pooled"
+        await stream.aclose()
+
+    async def cancel_after_first_token():
+        got_token = asyncio.Event()
+
+        async def consume():
+            async for _ in llm.chat_stream(question):
+                got_token.set()
+
+        task = asyncio.create_task(consume())
+        await asyncio.wait_for(got_token.wait(), 3.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    try:
+        server.hang = True
+        await asyncio.gather(*(close_after_first_token() for _ in range(5)),
+                             *(cancel_after_first_token() for _ in range(5)))
+        for _ in range(60):  # the server sees every abandoned connection closed by the client
+            if server.open == 0:
+                break
+            await asyncio.sleep(0.05)
+        assert server.open == 0
+        server.hang = False
+        server.arm(hold_for=11)
+        results = await asyncio.gather(*(llm.achat(question) for _ in range(11)))
+    finally:
+        await llm.aclose()
+        server.close()
+    assert [r.content for r in results] == ["pooled"] * 11
+    assert server.held <= 10
+
+
+
+@pytest.mark.anyio
+async def test_agent_lifespan_pools_queue_calls_beyond_the_configured_connection_limit(monkeypatch):
+    """HTTP_MAX_CONNECTIONS bounds every HTTP pool the lifespan builds (shared async, shared sync,
+    reasoning client): N+1 concurrent calls on each hold at most N connections and complete."""
+    import asyncio
+
+    server = _ModelServer()
+    url = f"http://127.0.0.1:{server.server_address_port()}/v1"
+    for key, value in {
+        "QDRANT_URL": "http://localhost:6333", "EMBED_MODE": "hash", "ALLOW_HASH_MODE": "true",
+        "LLM_BASE_URL": url, "LLM_MODEL_REASONING": "test-reasoning-model",
+        "LLM_TOKEN_COUNT_SOURCE": "estimate", "ANSWER_TIMEOUT_S": "3", "EMBED_TIMEOUT_S": "3",
+        "HTTP_MAX_CONNECTIONS": "10", "HTTP_MAX_KEEPALIVE_CONNECTIONS": "5",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    class FakeAsyncQdrantClient:
+        def __init__(self, **kw):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("qdrant_client.AsyncQdrantClient", FakeAsyncQdrantClient)
+    question = [ChatMessage(role="user", content="q")]
+    body = {"model": "test-reasoning-model", "messages": [{"role": "user", "content": "q"}]}
+    held: dict[str, tuple[int, int]] = {}
+
+    threads = ThreadPoolExecutor(max_workers=11)  # the default pool can be smaller than 11
+
+    async def burst(name, call):
+        server.posts = 0
+        server.arm(hold_for=11)
+        await asyncio.gather(*(call() for _ in range(11)))
+        held[name] = (server.posts, server.held)
+
+    try:
+        async with app_mod.lifespan(app_mod.app):
+            await burst("async", lambda: app_mod.http.post(f"{url}/chat/completions", json=body))
+            await burst("sync", lambda: asyncio.get_running_loop().run_in_executor(
+                threads, partial(app_mod.http_sync.post, f"{url}/chat/completions", json=body)))
+            await burst("model", lambda: app_mod.llm.achat(question))
+    finally:
+        threads.shutdown()
+        server.close()
+    assert {name: posts for name, (posts, _) in held.items()} == {"async": 11, "sync": 11, "model": 11}
+    assert {name: count <= 10 for name, (_, count) in held.items()} == {"async": True, "sync": True, "model": True}
 
 
 def test_agent_lifespan_timeouts_and_retries(monkeypatch):

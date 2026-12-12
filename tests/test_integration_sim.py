@@ -1837,7 +1837,7 @@ def test_forced_migration_retry_retains_verified_document_on_real_qdrant(qdrant_
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
     monkeypatch.setenv("INGEST_UPSERT_STREAMS", "1")
-    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers))
     corpus = tmp_path / "corpus"
     corpus.mkdir()
     build(corpus / "a.pdf", doc_id="SA22-7000-00")
@@ -1892,6 +1892,117 @@ def test_forced_migration_retry_retains_verified_document_on_real_qdrant(qdrant_
             if collection.name.startswith(alias + "__gen"):
                 client.delete_collection(collection.name)
         client.close()
+
+def _dense_reuse_corpus(root: Path) -> Path:
+    """Three text documents of 90 sections each: more chunks than the drift guard samples."""
+    root.mkdir()
+    for n in (1, 2, 3):
+        sections = [f"## Step {n}.{k}\n\nRun job QZR{n}{k:03d} after window {k}. " + "Check the log. " * (k % 23)
+                    for k in range(90)]
+        (root / f"SITE-REUSE-{n}.md").write_text(f"# Reuse notes {n}\n\n" + "\n\n".join(sections) + "\n")
+    return root
+
+
+def _reuse_lines(err: str) -> list[dict]:
+    rows = []
+    for line in err.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and str(row.get("action", "")).startswith("dense_reuse"):
+            rows.append(row)
+    return rows
+
+
+def test_dense_reuse_report_stores_what_fresh_stores_on_the_pinned_server(qdrant_url, tmp_path, monkeypatch, capsys):
+    """On the pinned server, across an extraction-rules change: a --reingest build with
+    INGEST_DENSE_REUSE=report stores the same points (ids, payloads, dense and sparse vectors)
+    as one with fresh; it logs a passing guard and a hit for every chunk, whose fresh vector
+    matches the stored float32 one; a --reingest repair over a live of the same rules logs
+    rules_equal and reads no stored vector of live."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from qdrant_client import QdrantClient
+
+    from mainframe_rag.ingest import qdrant_io, rules_version, run_ingest
+
+    monkeypatch.setenv("ALLOW_HASH_MODE", "true")
+    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers))
+    corpus = _dense_reuse_corpus(tmp_path / "corpus")
+    current = rules_version.extraction_rules_version
+
+    def rules(version):
+        for module in (run_ingest, qdrant_io):
+            monkeypatch.setattr(module, "extraction_rules_version", current if version is None else (lambda: version))
+
+    vector_reads: list[str] = []
+    real_retrieve = QdrantClient.retrieve
+
+    def retrieve(self, collection_name, ids, *args, **kwargs):
+        if kwargs.get("with_vectors"):
+            vector_reads.append(collection_name)
+        return real_retrieve(self, collection_name, ids, *args, **kwargs)
+
+    monkeypatch.setattr(QdrantClient, "retrieve", retrieve)
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    stored, lives, evidence = {}, {}, {}
+    try:
+        for key in ("fresh", "report"):
+            alias = f"sim-reuse-{key}"
+            _drop_publish_fixture(qdrant_url, alias)
+            progress = tmp_path / key / "inventory.jsonl"
+            progress.parent.mkdir()
+            monkeypatch.delenv("INGEST_DENSE_REUSE", raising=False)
+            rules("0123456789abcdef")
+            _ingest(monkeypatch, qdrant_url, alias, corpus, progress)
+            lives[key] = next(a.collection_name for a in client.get_aliases().aliases if a.alias_name == alias)
+            rules(None)
+            monkeypatch.setenv("INGEST_DENSE_REUSE", key)
+            capsys.readouterr()
+            vector_reads.clear()
+            _ingest(monkeypatch, qdrant_url, alias, corpus, progress, extra=("--reingest",))
+            built = next(a.collection_name for a in client.get_aliases().aliases if a.alias_name == alias)
+            assert built != lives[key]
+            stored[key] = _stored(qdrant_url, built)
+            lines = _reuse_lines(capsys.readouterr().err)
+            if key == "fresh":
+                assert lines == [] and lives[key] not in vector_reads
+                continue
+            chunks = len(stored[key])
+            start, *docs, done = lines
+            guard = start["guard"]
+            assert (start["result"], start["reason"], start["live"]) == ("report", None, lives[key])
+            assert (guard["sampled"], guard["admitted"]) == (200, 200)
+            assert guard["median"] >= 0.9999 and guard["minimum"] >= 0.9999
+            assert sorted(d["doc_id"] for d in docs) == ["SITE-REUSE-1", "SITE-REUSE-2", "SITE-REUSE-3"]
+            assert (done["documents"], done["chunks"], done["hits"], done["hit_rate"], done["errors"]) == (
+                3, chunks, chunks, 1.0, 0)
+            assert done["cosine"]["min"] >= 0.9999
+            evidence = {"start": start, "done": done}
+        assert chunks > 200 and stored["report"] == stored["fresh"]
+
+        # A live of these rules: a --reingest repair with report names the reason and reads no
+        # stored vector of live.
+        _drop_publish_fixture(qdrant_url, "sim-reuse-same")
+        progress = tmp_path / "same" / "inventory.jsonl"
+        progress.parent.mkdir()
+        _ingest(monkeypatch, qdrant_url, "sim-reuse-same", corpus, progress)
+        live = next(a.collection_name for a in client.get_aliases().aliases if a.alias_name == "sim-reuse-same")
+        capsys.readouterr()
+        vector_reads.clear()
+        _ingest(monkeypatch, qdrant_url, "sim-reuse-same", corpus, progress, extra=("--reingest",))
+        lines = _reuse_lines(capsys.readouterr().err)
+        assert [(r["result"], r["reason"], r["live"], r["guard"]) for r in lines] == [("fresh", "rules_equal", live, None)]
+        assert live not in vector_reads
+        # The logged figures, shown with -rP.
+        sys.stderr.write(json.dumps({**evidence, "ineligible": lines[0], "live_vector_reads": vector_reads.count(live)}) + "\n")
+    finally:
+        client.close()
+        for key in ("fresh", "report", "same"):
+            _drop_publish_fixture(qdrant_url, f"sim-reuse-{key}")
+
 
 
 @pytest.mark.parametrize(
@@ -2100,7 +2211,7 @@ def test_document_completion_conforms_to_the_model_on_real_server(qdrant_url, tm
     monkeypatch.setenv("QDRANT_URL", qdrant_url)
     # Parse in threads, as the unit lane does, so the recorder sees one process.
     monkeypatch.setattr(run_ingest, "ProcessPoolExecutor",
-                        lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+                        lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers))
     client = QdrantClient(url=qdrant_url, timeout=30)
     world = World(tmp_path, monkeypatch, client=client, alias=PUBLISH_ALIAS)
     try:
@@ -2390,7 +2501,7 @@ def test_interrupted_first_build_resumes_on_real_qdrant_only_under_reingest(
                         ("EMBED_MODEL_REVISION", ""), ("INGEST_ALIAS_PUBLISH", "true")):
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(run_ingest, "ProcessPoolExecutor",
-                        lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+                        lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers))
     original_parse, original_upsert = run_ingest._parse_one, run_ingest._upsert_one
     parsed: list[str] = []
     fail = {"beta": True}

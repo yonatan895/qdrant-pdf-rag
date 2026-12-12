@@ -117,7 +117,7 @@ from mainframe_rag.agent.evidence import (
 )
 from mainframe_rag.agent.gitlab_gateway import GitLabGateway, GitLabToolError
 from mainframe_rag.agent.gitlab_gateway import read as gitlab_read
-from mainframe_rag.agent.gitlab_tool import GITLAB_OBSERVATION_MARKER, GitLabObservation
+from mainframe_rag.agent.gitlab_tool import GitLabObservation
 from mainframe_rag.agent.images import (
     IMAGE_ONLY_QUESTION,
     IMAGE_READ_FAILED_MESSAGE,
@@ -149,16 +149,18 @@ from mainframe_rag.agent.metrics import (
     record_request,
     setup_metrics,
 )
+from mainframe_rag.agent.prompt_frames import observation_markers
 from mainframe_rag.agent.request_text import BoundedRequestText
 from mainframe_rag.agent.resources import AgentResources
 from mainframe_rag.agent.serving import ServingGate, ServingGeneration
 from mainframe_rag.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from mainframe_rag.agent.splunk_gateway import search as splunk_search
 from mainframe_rag.agent.splunk_tool import (
-    SPLUNK_OBSERVATION_MARKER,
-    SmfOffer,
+    SiteOffer,
     SplunkObservation,
-    offers_from_registered,
+    SplunkOffer,
+    audit_name,
+    offers_from_listing,
 )
 from mainframe_rag.agent.sse import (
     KEEPALIVE_FRAME,
@@ -243,7 +245,7 @@ tool_catalogue: tuple[str, ...] = ()
 # templates the gateway lists for it, fixed in lifespan; None and empty while the tool is not
 # listed.
 splunk_gateway: SplunkGateway | None = None
-splunk_offers: tuple[SmfOffer, ...] = ()
+splunk_offers: tuple[SplunkOffer, ...] = ()
 # The GitLab tools (ADR-0017 D3, D4): the agent's client of the GitLab gateway and the input
 # schemas the gateway lists for it, fixed in lifespan; None while no GitLab tool is listed.
 gitlab_gateway: GitLabGateway | None = None
@@ -891,7 +893,7 @@ def _output_log_fields(
 
 
 def _start_tool_catalogue(
-    bridge: ZoweMCP | None, offers: tuple[SmfOffer, ...] | None = None,
+    bridge: ZoweMCP | None, offers: tuple[SplunkOffer, ...] | None = None,
     schemas: dict | None = None,
 ) -> tuple[str, ...]:
     """The tool-research catalogue for this process (ADR-0017 D3): the operator's list checked
@@ -953,14 +955,22 @@ async def _start_gitlab_schemas(gateway: GitLabGateway) -> dict | None:
         return None
 
 
-async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SmfOffer, ...] | None:
-    """The SMF templates the gateway lists for the agent, None when they could not be read
-    (the catalogue then fails closed until restart; the agent still starts)."""
+async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SplunkOffer, ...] | None:
+    """The templates the gateway lists for the agent, the SMF ones and the site templates its
+    operator marked (ADR-0017 S13), None when they could not be read (the catalogue then fails
+    closed until restart; the agent still starts). When the gateway lists a site template, one
+    line counts those offered and those this agent cannot represent, which are not offered."""
     try:
-        return offers_from_registered(await gateway.list_tools())
+        listing = await gateway.listing()
     except SplunkToolError as exc:
         log.warning(json_log("lifespan", "tool_research_splunk", error=exc.code))
         return None
+    offers, refused = offers_from_listing(listing)
+    sites = sum(isinstance(offer, SiteOffer) for offer in offers)
+    if sites or refused:
+        (log.warning if refused else log.info)(json_log(
+            "lifespan", "tool_research_splunk_site_templates", offered=sites, not_offered=refused))
+    return offers
 
 
 def _zos_read_tag(request: Request) -> str | None:
@@ -1066,7 +1076,7 @@ async def _attach_tool_research(
     async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
         if tool not in catalogue or SOURCE_TOOLS.get(tool) not in ("zos", "splunk", "gitlab"):
             raise RuntimeError("tool is not offered")
-        if tool == "splunk_search":
+        if SOURCE_TOOLS[tool] == "splunk":
             return await _splunk_search(request, target, step, timeout_s, tag)
         if SOURCE_TOOLS[tool] == "gitlab":
             return await _gitlab_read(request, tool, target, step, timeout_s, tag)
@@ -1137,7 +1147,7 @@ async def _splunk_search(
     finally:
         # A search the stage stopped waiting for is audited as the timeout it is stated as.
         audit_splunk_search(
-            request.state.request_id, tag, step=step, template=target.partition(" ")[0],
+            request.state.request_id, tag, step=step, template=audit_name(target),
             byte_count=0 if observation is None else observation.byte_count,
             degraded="timeout" if observation is None
             else None if observation.has_content else observation.code,
@@ -1190,6 +1200,24 @@ def _research_fields(request: Request) -> dict:
     return {"research_searches": searches} if isinstance(searches, int) else {}
 
 
+def _keep_stage_counts(request: Request, found: RetrievalResult) -> None:
+    """The retrieval stages' counts for the terminal frame (_stage_fields)."""
+    request.state.stage_counts = {
+        "select_offered": found.select_offered,
+        "window_added": found.window_added,
+        "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
+    }
+
+
+def _stage_fields(request: Request) -> dict:
+    """Counts of what the answer path's optional stages did on this turn (docs/agent.md
+    "Stage counts"; the scheduled site evaluation reads them): the candidates offered to the
+    selection call, the chunks the reading window added, the documents read whole. Each key
+    only when its stage ran, so a turn where none did keeps its response keys."""
+    counts = getattr(request.state, "stage_counts", None) or {}
+    return {key: value for key, value in counts.items() if isinstance(value, int)}
+
+
 def _json_with(response: Response | None, body: BaseModel, extra: dict):
     """`body` unchanged, or with `extra` merged into its JSON when there is
     any (the injected response's Server-Timing header is kept)."""
@@ -1210,9 +1238,9 @@ def _record_feedback(
     query = getattr(request.state, "feedback_query", None)
     if client is None or not isinstance(query, str):
         return
-    if getattr(request.state, "feedback_suppressed", False) or ZOS_OBSERVATION_MARKER in output.answer:
-        return
-    if SPLUNK_OBSERVATION_MARKER in output.answer or GITLAB_OBSERVATION_MARKER in output.answer:
+    # Every source's marker, from the one frame table (z/OS's included), read when called.
+    if getattr(request.state, "feedback_suppressed", False) or any(
+            marker in output.answer for marker in observation_markers()):
         return
     request_id = request.state.request_id
     try:
@@ -1315,22 +1343,23 @@ async def lifespan(_app: FastAPI):
         # A mutable gateway alias is not a model identity: fail fast before any client is built.
         require_attested_revision(settings)
     async with AsyncExitStack() as owned:
+        # On the transports: a client's own limits= is ignored once a transport is given.
         http_limits = httpx2.Limits(
             max_keepalive_connections=settings.http_max_keepalive_connections,
             max_connections=settings.http_max_connections,
         )
         http_client = httpx2.AsyncClient(
             timeout=settings.embed_timeout_s,
-            transport=httpx2.AsyncHTTPTransport(retries=settings.http_connect_retries),
-            limits=http_limits,
+            transport=httpx2.AsyncHTTPTransport(
+                retries=settings.http_connect_retries, limits=http_limits
+            ),
         )
         owned.push_async_callback(_close_client, http_client)
         http = http_client
         # Sync pool: Embedder/Reranker/Tokenizer calls run in asyncio.to_thread off the loop.
         http_sync_client = httpx2.Client(
             timeout=settings.embed_timeout_s,
-            transport=httpx2.HTTPTransport(retries=settings.http_connect_retries),
-            limits=http_limits,
+            transport=httpx2.HTTPTransport(retries=settings.http_connect_retries, limits=http_limits),
         )
         owned.push_async_callback(_close_client, http_sync_client)
         http_sync = http_sync_client
@@ -1354,11 +1383,13 @@ async def lifespan(_app: FastAPI):
             probe_error = await asyncio.to_thread(probe_zowe_mcp, zowe_mcp)
             if probe_error is not None:
                 log.warning(json_log("lifespan", "zowe_mcp_unreachable", error=probe_error[:200]))
-        # The Splunk tool (ADR-0017 D4), only when the operator lists it: the agent's own
+        # The Splunk tools (ADR-0017 D4), only when the operator lists one: the agent's own
         # gateway client and the templates the gateway lists for it, read once.
         splunk_gateway, splunk_offers = None, ()
-        offers: tuple[SmfOffer, ...] | None = None
-        if settings.tool_research_enabled and "splunk_search" in settings.tool_research_tool_names():
+        offers: tuple[SplunkOffer, ...] | None = None
+        if settings.tool_research_enabled and any(
+            SOURCE_TOOLS.get(name) == "splunk" for name in settings.tool_research_tool_names()
+        ):
             splunk_gateway = SplunkGateway(
                 settings.tool_research_splunk_url or "", settings.tool_research_splunk_secret or ""
             )
@@ -2816,7 +2847,7 @@ def _answer_final_frames(
     _record_feedback(owner.request, "answer_stream", output, fields)
 
     final = {**output_final_payload(request_id, output, kind),
-             **_zos_fields(owner.request, output)}
+             **_zos_fields(owner.request, output), **_stage_fields(owner.request)}
     root_span.set_attributes(
         _answer_span_attrs(
             kind,
@@ -2881,6 +2912,7 @@ async def _answer_response(req, response, is_stream, owner):
     except Exception as exc:
         raise _retrieval_failed(owner, "answer", "answer", exc) from exc
 
+    _keep_stage_counts(owner.request, found)
     owner.request.state.feedback_query = req.query
     core_input = AnswerCoreInput(
         query=req.query,
@@ -2946,7 +2978,7 @@ async def _answer_response(req, response, is_stream, owner):
             request_id=request_id,
             answer=output.answer,
             **_answer_metadata(output),
-        ), _zos_fields(request, output))
+        ), {**_zos_fields(request, output), **_stage_fields(request)})
 
     headers = {
         "Cache-Control": "no-cache",
@@ -3121,7 +3153,7 @@ def _chat_final_frames(
     if not output.hits:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
         extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner.request, output),
-                      **_research_fields(owner.request)}
+                      **_research_fields(owner.request), **_stage_fields(owner.request)}
         if images is not None:
             extra_meta.update(images.final_fields())
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
@@ -3143,7 +3175,8 @@ def _chat_final_frames(
 
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
-                  **_zos_fields(owner.request, output), **_research_fields(owner.request)}
+                  **_zos_fields(owner.request, output), **_research_fields(owner.request),
+                  **_stage_fields(owner.request)}
     if images is not None:
         extra_meta.update(images.final_fields())
     _record_answered(owner, "chat", kind, output, llm_model)
@@ -3281,6 +3314,7 @@ async def _prepare_chat_remote(
     core_input.search_query = plan.search_text
     core_input.identifier_lookups = found.identifier_lookups
     core_input.read_whole = found.read_whole
+    _keep_stage_counts(owner.request, found)
     if found.research_searches is not None:
         owner.request.state.research_searches = found.research_searches
     if tool_research:
@@ -3600,7 +3634,7 @@ async def _chat_response(req, response, owner):
             usage=TokenUsage(),
             hits=[],
             **_answer_metadata(output),
-        ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
+        ), {**_zos_fields(owner.request, output), **_research_fields(owner.request), **_stage_fields(owner.request)})
 
     content = output.answer
     # parse_answer moves script fences into `script`; buffered chat clients read only content,
@@ -3633,7 +3667,7 @@ async def _chat_response(req, response, owner):
         usage=output.usage,
         hits=output.hits,
         **_answer_metadata(output),
-    ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
+    ), {**_zos_fields(owner.request, output), **_research_fields(owner.request), **_stage_fields(owner.request)})
 
 
 def require_state_of_play(req: ChatRequest) -> bool:

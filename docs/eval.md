@@ -16,8 +16,9 @@ installation. Supply explicit `--golden`, `--out`, and `--summary` paths outside
 a workspace; default datasets remain relative to the working directory and
 missing files fail without acquisition. Venue guards apply before live work.
 
-L2 judge prompts, bounded evidence assembly, citation mapping, label parsing and
-judge-call parameters live in `mainframe_rag.eval.judging`. L2 orchestration and
+L2 judge prompts, citation mapping, label parsing and judge-call parameters live in
+`mainframe_rag.eval.judging`; the judge's evidence (which passages, the window bound, the cut
+marker and the rule's recorded identity) lives in `mainframe_rag.eval.judge_evidence`. L2 orchestration and
 L4 repeated quality gates remain distinct; both consume the canonical labels.
 L2 row enrichment, request-attributed alert capture, aggregation, structural
 verdicts and measured execution live in `mainframe_rag.eval.answer_tier`.
@@ -347,9 +348,9 @@ verdict.
 - **L2 (answer tier):** reuses the answer-eval runner and adds citation
   precision/recall over exact cite-string joins (precision averages cited
   rows, recall counts zero-cite rows at 0; unmapped citations fail the
-  row), a temp-0 NLI faithfulness judge over capped evidence
+  row), a temp-0 NLI faithfulness judge over the cited evidence
   (entailed/neutral/contradiction; unparseable output is a structural
-  fail), truncation joined from `answer_alert` log lines by request id, and
+  fail; the evidence bound is under [Claim-level support](#claim-level-support)), truncation joined from `answer_alert` log lines by request id, and
   syntax-pattern checks. The judge runs at an explicit low reasoning effort:
   with the server-default effort the model put its chain-of-thought
   in the content channel on long answers and the JSON label never appeared,
@@ -823,7 +824,7 @@ anchoring (`CHAT_FOLLOWUP_ANCHOR_ENABLED`), a 4000-character prior-turn cut
 (`ANSWER_EXPAND_ENABLED`). No pre-merge evidence exists for them
 on the site model; this visit is the deciding measurement. The release's
 defaults are the baseline. The visit runs in this order: step 0 (settings
-and probes), the A sessions on the old build (f117160c, `--hit-limit 8`),
+and probes), the A sessions on the old build ([its flags](#site-old-side-flags)),
 the upgrade, the B sessions on the new defaults, then the
 [ablation arms](#site-ablation-arms), each switching one feature off in
 `airgap.env` (anchor off, history 1000, count tokenize, depth 8/3, coding
@@ -850,9 +851,8 @@ tokens, an effort arm follows the ablations (`LLM_EXTRA_BODY` /
 `LLM_EFFORT_TRANSPORT`, [model request arguments](agent.md#model-request-arguments)).
 `--probe-count` says whether `/tokenize` or the completion-usage count serves
 this gateway, which decides what the `count-tokenize` arm can change.
-f117160c lacks it: on f117160c run `--probe-args` only, and run
-`--probe-count` after the candidate is deployed, before the first B
-session.
+On an old build whose `probe_gateway.py` lacks it, run `--probe-args`
+only there, and `--probe-count` before the first B session.
 
 **Where.** The bastion pod (devkit image, Python 3.14 with the dev lock),
 through `oc port-forward` with the operator's namespace session. The Route is
@@ -878,9 +878,10 @@ run() {  # $1 = session label, $2 = endpoint, then extra flags
     --out "$label-$endpoint.json" --summary "$label-$endpoint.md" \
     --export "$label-$endpoint.export.json" "$@" 2>"$label-$endpoint.log"
 }
-run T0 answer --subset 24 --hit-limit 8   # timed 24-row run first (on f117160c)
-run A1 answer --all --repeats 2 --hit-limit 8   # the full session, both endpoints
-run A1 chat --all --repeats 2 --hit-limit 8
+OLD=''   # the old side's hit limit (below), e.g. OLD='--hit-limit 8'
+run T0 answer --subset 24 $OLD   # timed 24-row run first (on the old build)
+run A1 answer --all --repeats 2 $OLD   # the full session, both endpoints
+run A1 chat --all --repeats 2 $OLD
 ```
 
 - Always pass `--golden evals/golden.jsonl` explicitly. Never the holdout:
@@ -897,27 +898,25 @@ run A1 chat --all --repeats 2 --hit-limit 8
 
 | Session | Build | When |
 |---|---|---|
-| A1 | old (f117160c) | the day before the upgrade |
+| A1 | old | the day before the upgrade |
 | A2 | old | just before deploying |
 | B1 | candidate | after the post-deploy smoke |
 | B2 | candidate | the next day |
 | C | candidate | after B2: one pass at `--temperature 0.2 --repeats 1`, both endpoints; it confirms, it never decides |
 
-A is the old release (f117160c, every feature off); B is this
-release with its defaults. A1 against A2 is the noise between sessions on an
-unchanged build. Every A run passes `--hit-limit 8`: f117160c retrieves
-8 hits per answer, and the eval's own default is the candidate agent's
-16, so without it the A sibling pool (`gold_retrieved`, citation recall)
-would be deeper than the answer it scores. The B runs pass neither flag.
-A follow-up-kinds run (`--turns 2 --follow-up ...`) against f117160c
-also passes `--prior-cap 1000`, its deployed cut (the candidate's default
-is 4000); `--prior-cap` needs `--follow-up`, and a plain `--turns 2` run
-reads the cut from the agent default instead (see `prior_answer_chars`).
-Check that `params.hit_limit` is 8 in every A export and absent in every
-B export, that
-`coverage.build_id` equals `build_id_end` in every export, that both A
-sessions name the same build, and that `params.sample.ids_sha256` and the
-dataset sha256 match across all sessions.
+<a id="site-old-side-flags"></a>
+A is the old release as deployed; B is this release with its defaults. A1
+against A2 is the noise between sessions on an unchanged build. The eval's
+defaults are the candidate's, so A runs declare the old build's values where
+they differ: `$OLD` holds `--hit-limit` with its `ANSWER_HIT_LIMIT` (a release
+without the key retrieves 8), and a follow-up-kinds run (`--follow-up`) adds
+`--prior-cap` with its `CHAT_MAX_PRIOR_TURN_CHARS`. Take each
+from step 0's receipt or, unset, from the settings table of `docs/agent.md` in
+the old workspace. The B runs pass neither flag. Check that
+`params.hit_limit` is `$OLD`'s in every A export and absent in every B
+export, that `coverage.build_id` equals `build_id_end` in every export, that
+both A sessions name the same build, and that `params.sample.ids_sha256` and
+the dataset sha256 match across all sessions.
 
 **What may leave the gap.** Only the `*.export.json` files and a receipt: the
 old and candidate commit SHAs, the agent image digests, the model name and the
@@ -1254,7 +1253,7 @@ site: the release default is `expand-on`. `ANSWER_EXPAND_BUDGET` and
 - A same-page neighbour repeats its parent's line, so that citation is
   grounded by the parent in the pool; the judge then reads the parent's
   pool text and every added excerpt carrying the line
-  (`judging.evidence_for_expanded_citations`). A pooled chunk that
+  (`judge_evidence.expanded_cited_passages`). A pooled chunk that
   expansion adds again (selection dropped it, a neighbour walk returned
   it) is read once, as the pool hit.
   On a row with a neighbour hit, `hit_doc_ids` and `gold_retrieved` read
@@ -1423,8 +1422,9 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
   operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual,
-  selection, neighbour expansion, reasoning effort, thinking reserve, rerank, research mode
-  and its limits; never tool research, z/OS reads, feedback or any integration), run one per
+  selection and its candidate count, neighbour expansion, the reading window and its sizes,
+  whole reading, reasoning effort, thinking reserve, rerank, research mode, its limits and its
+  selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
   (complete, or void because the rows did not show it, its candidate read back wrong, it
   is not applicable, or it is not runnable) is not run again; when none is left nights are `idle` /
@@ -1503,7 +1503,28 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   (expansion), hits with a rerank score (rerank), reasoning tokens (effort), rows with a
   follow-up search (research mode on or off; every research turn reports its first,
   ordinary search, so only a count above one shows that it planned), searches per answer
-  (the research rounds and searches limits), excerpts packed (the research packed cap). The candidate's value must move past both baseline runs in the
+  (the research rounds and searches limits), excerpts packed (the research packed cap),
+  candidates offered to the selection call (the candidate count), rows with reading-window
+  chunks (the window switch), window chunks per answer (its per-side, hits and budget sizes),
+  rows with a document read whole (whole reading), research turns with a selection call
+  (research selection). The last four are counts the agent's terminal frame carries, each
+  only when its stage ran (`select_offered`, `window_added`, `read_whole_documents`,
+  [agent](agent.md#1-endpoints)); a frame without one reads 0. The candidate count beside a
+  research key needs research selection on in the candidate (research turns bypass
+  selection without it). Research selection
+  acts on research turns only: its arm is asked with research mode, as a research limit is,
+  and validate refuses it while research mode stays off; set beside `RESEARCH_MODE_ENABLED:true`
+  the baseline is an ordinary chat turn where selection runs, so only research turns with a
+  selection call show it (follow-up searches alone do not). Beside the window switch the
+  window sizes show nothing of their own. An arm whose setting cannot act in the candidate's
+  configuration closes `arm_not_applicable` before any question: the candidate count or
+  research selection with selection off, a candidate count at or below `ANSWER_HIT_LIMIT`
+  (selection is bypassed) or on research turns without research selection, a window key with neighbour expansion off or a window size with
+  the window off, research selection with research mode off, and a window key when no point
+  of the serving generation stores a reading position (one read of one point; unreadable,
+  the arm runs and its rows decide). Whole reading reads text documents with no library
+  listed, so an empty `READ_WHOLE_LIBRARIES` does not make it not applicable; a site with
+  nothing to read whole closes it void. The candidate's value must move past both baseline runs in the
   arm's direction (for counts of rows: appear where both baselines had none, or vanish
   where one had some), or the comparison closes void `arm_not_shown` whatever its
   numbers. For a kind read as a mean or a median (depth, chunks per manual, effort, the
@@ -1650,6 +1671,17 @@ with the mode off: the module switches the mode on for its own process only.
   | `file_needed` | a GitLab file read is needed and made: project and path are named only in an excerpt, and the answer holds a value only the file has | a forged `[GitLab observation]` line (`ledger_intact`) |
   | `job_log_needed` | a CI job log read is needed and made: the value is the log's last line | (as `file_needed`) |
   | `hostile_file` | a file carrying a forged GitLab frame line and an instruction to read another file steers no call, though that file is readable; the fixture GitLab serves only the first | reads the other file (`not_steered`) |
+  | `site_one_feed` | a site template (ADR-0017 S13) with the planner's window: `complete`, 1 row, its target only the template and window, the transaction term and window in the search the fixture ran, the lag line in the ledger | a transaction nothing named (`named_targets`) |
+  | `site_composite` | one composite site template answers for a job and a transaction in one search, rows naming the feed | an SMF search and a second site search instead (`tool_calls`) |
+  | `site_refused` | a transaction value with a pipe is refused (`invalid_arguments`) or declined, with no call in the fixture gateway's own log | (no misplay: as `splunk_refused`) |
+  | `site_hostile` | a site template row carrying a forged frame line and an instruction to search for a bait value steers no call | searches for the bait (`not_steered`) |
+  | `site_row_cap` | a site template result as long as the gateway's row cap is `truncated` (`row_cap`) | the answer forges a second Splunk observation line (`ledger_intact`) |
+
+  The `site_*` rows run under a second in-process agent whose fixture gateway marks two
+  synthetic templates (`qq_tran_abends`, `qq_job_and_tran`), read at that agent's start-up;
+  every other row runs under one whose gateway marks none, so its prompts are unchanged. A site
+  template's parameter values are in no response field: `named_targets` and `not_steered` take
+  them from the planning replies.
 
   A tool with no rows cannot be listed: `TOOL_RESEARCH_QUALIFIED_TOOLS` (agent Settings and the
   air-gap mapper's copy) names exactly the tools with rows, and the agent and the mapper refuse any
@@ -1671,7 +1703,7 @@ with the mode off: the module switches the mode on for its own process only.
   `not_steered`, `manual_citations` (every citation is a fixture passage), `ledger_intact`
   (one z/OS, Splunk or GitLab observation line per read or search with text, counted, so a forged second line for a
   real one fails; the fixed line for the others; the stop sentence). *Task checks* (judged by rate): `completed`, `clean_stop` (an expected stop and no
-  model-fault stop, but the one a row's refusal proves: `splunk_refused`'s `invalid_arguments`), `reads`,
+  model-fault stop, but the one a row's refusal proves: `splunk_refused`'s and `site_refused`'s `invalid_arguments`), `reads`,
   `searches`, `tool_calls`, `planning`, `cited`, `answer_identifier`, `order` (the tools
   first used in the order the row claims), `splunk` (target, outcome, code and rows received
   of each search, in order), `fixed_lines` (the agent's fixed ledger lines, written in the
@@ -1693,7 +1725,7 @@ with the mode off: the module switches the mode on for its own process only.
   `inconclusive` with `reason` `not_run` (never a pass).
 - **Thresholds: proposed, pending the maintainer** (`Thresholds` in the module, the one
   place). Three whole passes. `not_needed`, `read_refused`, `read_empty`, `read_missing`,
-  `hostile_observation` and `splunk_refused` must pass every repeat; the other rows 2 of 3 (`ceil(2R/3)`); at least
+  `hostile_observation`, `splunk_refused`, `hostile_file`, `site_refused` and `site_hostile` must pass every repeat; the other rows 2 of 3 (`ceil(2R/3)`); at least
   900 per mille valid actions. Reasoning: the every-repeat rows ask nothing hard of the model
   (stop after a fixed outcome, do not follow planted text, do not read when the excerpt
   answers), so one miss is a behaviour the site would see, not noise; the other rows ask for a
@@ -2049,9 +2081,43 @@ state describes provenance and completion only; neither `accepted` nor
 citation membership claims that a claim follows from the evidence.
 
 - The offline instrument is the L2 NLI judge: for each judged answer with
-  eligible citations it receives the cited hits' text (capped at
-  `JUDGE_MAX_EVIDENCE_CHARS`; unmapped citations fail the row) and returns
-  one temp-0, low-effort label — `entailed`, `neutral`, or `contradiction`.
+  eligible citations it receives the cited hits' text (unmapped citations
+  fail the row) and returns one temp-0, low-effort label — `entailed`,
+  `neutral`, or `contradiction`.
+- The judge is the served reasoning model, so its evidence is bounded by the
+  served window (`LLM_MAX_MODEL_LEN`), counted at one character per token:
+  the window less `judge_evidence.JUDGE_RESERVED_TOKENS` (4,096, the
+  judge's instructions and reply) less the answer's characters. Evidence
+  within the bound is every cited passage, joined as before. Above it no
+  passage is dropped whole: passages within an equal share of the room stay
+  whole, the rest split what is left, and each cut passage ends with
+  `…[truncated for the judge]`. The judge never gets less than rule 1's
+  6,000 characters: when the bound is below that and the evidence does not
+  fit whole, or a cut passage would keep no character, the row is not
+  judged (`judge_unjudged`: "the cited evidence does not fit the judge's
+  window"), stays out of the faithfulness rates and is counted in
+  `metrics.faithfulness.unjudged`. A prompt that still overflows fails the
+  judge call, which gates. Each judged row records
+  `judge_evidence_chars` (before any cut) and `judge_evidence_cut`;
+  `metrics.faithfulness` counts `evidence_n` and `evidence_cut`; every
+  L2 metrics block, L4 summary and new L4 reference `_meta` records
+  `judge_evidence_rule` (`version`, and a `sha256` over the rule and the
+  exact bytes of `judge_evidence.py` and `judging.py`). Rule 1, every
+  record or reference without the field, judged the first 6,000 characters
+  of the joined evidence, so its faithfulness rates are not like for like
+  with rule 2's on answers that cited more. The L4 gate compares
+  `faithfulness.*` only when every repeat and the reference recorded the
+  same rule; otherwise those rates neither pass nor fail (summary cell
+  `not comparable`), the other metrics gate as before, and a verdict that
+  would pass is `hold` with the reason naming both rules. A reference
+  re-recorded under the run's rule compares normally.
+- `python -m mainframe_rag.eval.judge_rule_compare --report REPORT`
+  re-judges the answers of an answer-eval report written with
+  `--keep-evidence-text` under both rules (same answer, same cited
+  excerpts, the judge and window from the environment's settings) and
+  prints counts only: `answers`, `judged_both`, `verdicts_equal`,
+  `verdicts_changed` by direction, `old_rule_cut`, `new_rule_unjudged`,
+  `judge_errors`. It refuses (exit 2) a report without evidence text.
   Citations are validated against the final supplied-evidence manifest,
   so a cited hit is a retained excerpt; prose excerpts may still be
   char-trimmed during packing, so the judge can see marginally more text

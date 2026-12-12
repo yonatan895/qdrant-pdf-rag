@@ -1016,6 +1016,9 @@ async def test_only_the_first_hits_in_packing_order_get_a_window():
     assert windowed == [True, True, True, True, False, False]
     assert [h.model_dump() for h in found.hits[7:]] == [h.model_dump() for h in today.hits[7:]]
     assert attributes["rag.expand_window_added"] == 4
+    # The count the terminal frame carries: the window's chunks only, never Z's walk; none
+    # with the window off.
+    assert (found.window_added, today.window_added) == (4, None)
     position_reads = [call for call in reader.calls if call["op"] == "scroll" and any(
         getattr(cond, "key", None) == "reading_position" or isinstance(cond, models.IsEmptyCondition)
         for cond in call["filter"].must)]

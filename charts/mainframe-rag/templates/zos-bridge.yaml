@@ -2,8 +2,12 @@
 Read-only z/OS FTP bridge (ADR-0012). No Route and no EgressIP: cluster-admin
 scopes the EgressIP to the label app: rag-mcp-ftp (D4), so the label is site
 contract. One replica, Recreate: the logon breaker (D9) is per process and the
-RACF ID is bound to one egress address. The NetworkPolicy always renders with
-the bridge; needs an enforcing CNI.
+site's security product permits the ID from one source address. Without an
+EgressIP that address is normally the node's (ADR-0012's proposed node-address
+topology): MCP_NODE_IP (status.hostIP) lets the probes print it, and
+zosRead.nodeNames, when set, pins the pod to the named nodes with a required
+node affinity (nothing renders while it is empty). The NetworkPolicy always
+renders with the bridge; needs an enforcing CNI.
 */ -}}
 {{- if include "mainframe-rag.zosReadEnabled" . }}
 {{- $z := .Values.zosRead }}
@@ -49,6 +53,19 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      {{- with $z.nodeNames }}
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      {{- range . }}
+                      - {{ . | quote }}
+                      {{- end }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -121,6 +138,11 @@ spec:
                 secretKeyRef:
                   name: {{ $z.bridgeToken.secretName }}
                   key: bridge-token
+            - name: MCP_NODE_IP
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: status.hostIP
           readinessProbe:
             httpGet:
               path: /healthz
