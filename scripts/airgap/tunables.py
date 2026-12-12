@@ -206,6 +206,13 @@ TUNABLES: tuple[Tunable, ...] = (
             "Hits one retrieval offers candidate selection; at or below ANSWER_HIT_LIMIT selection "
             "makes no call.",
             minimum=2, maximum=100),
+    Tunable("ANSWER_SELECT_TIMEOUT_S", "int", 0, _AGENT, "operational",
+            "Seconds an ordinary turn's candidate-selection call may take; then the call is "
+            "cancelled and the turn packs the retrieval order, as when selection fails. A research "
+            "turn's call takes the smaller of this and RESEARCH_STAGE_BUDGET_S.",
+            minimum=1, maximum=299,
+            unset_means="keeps no bound of its own (the model client's timeout and the request "
+                        "deadline, as before)"),
     Tunable("ANSWER_EXPAND_BUDGET", "int", 16, _AGENT, "measured",
             "Reading-order neighbours neighbour expansion adds per turn; ANSWER_EXPAND_ENABLED=false "
             "adds none.",

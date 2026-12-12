@@ -1611,6 +1611,11 @@ def test_the_answer_fields_join_packed_excerpts_to_gold_chunks_by_index() -> Non
     assert sn.answer_fields(row, entry)["gold_cited"] is None
     row["supplied_evidence_meta"][1]["doc_id"] = "OTHER"     # the index names another hit
     assert sn.answer_fields(row, entry)["gold_packed"] is False
+    # A selection call the bound cut: its terminal frame names the reason (only while the key
+    # is set); any other reason, or none, counts 0.
+    timeouts = [sn.answer_fields(row, entry, final)["select_timeouts"] for final in (
+        {"select_fallback": "timeout"}, {"select_fallback": "model_error"}, {})]
+    assert timeouts == [1, 0, 0]
     error = sn.answer_fields({"verdict": "error", "failures": ["HTTP 503 (overloaded)"],
                               "elapsed_ms": 10}, entry)
     assert error["error"] == "overloaded"
@@ -2551,7 +2556,7 @@ def make_arm(*pairs: tuple[str, str], kinds: tuple[tuple[str, int], ...] = (),
 
 # The row counts every run of the fakes reports; an arm's effect replaces some of them.
 BASE_COUNTS = {"packed": 16, "docs": 4, "neighbours": 0, "reranked": 0, "research": 0, "offered": 0,
-               "window": 0, "whole": 0}
+               "window": 0, "whole": 0, "select_timeouts": 0}
 
 
 class ArmAgent(FakeAgent):
@@ -3088,9 +3093,12 @@ _RESEARCH_ON = {"RESEARCH_MODE_ENABLED": "true"}
     ("RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true", {}, (("research_select", 1),), "chat", False),
     ("ANSWER_SELECT_CANDIDATES:64+RESEARCH_MAX_ROUNDS:1", {**_RESEARCH_ON, "RESEARCH_SELECT_ENABLED": "true"},
      (("offered", 1), ("research_limit", -1)), "chat", False),
+    ("ANSWER_SELECT_TIMEOUT_S:5", {}, (("select_timeout", 1),), "answer", False),
+    ("ANSWER_SELECT_TIMEOUT_S:60", {"ANSWER_SELECT_TIMEOUT_S": "30"}, (("select_timeout", -1),), "answer", False),
 ], ids=["more candidates", "fewer candidates", "window on", "window wider", "window opposite ways",
         "window on with its sizes", "whole reading", "research keeps selection",
-        "research on keeping selection", "candidates on research turns that keep selection"])
+        "research on keeping selection", "candidates on research turns that keep selection",
+        "a selection bound where none was", "a looser selection bound"])
 def test_each_new_arm_key_is_shown_by_its_own_kind(
         arms: str, site: dict[str, str], kinds: tuple[tuple[str, int], ...], route: str, positions: bool) -> None:
     """The kind that shows each key, in the arm's direction; a window size beside the window
@@ -3111,9 +3119,13 @@ def test_each_new_arm_key_is_shown_by_its_own_kind(
     ("RESEARCH_MODE_ENABLED:false+RESEARCH_SELECT_ENABLED:true", _RESEARCH_ON),
     ("ANSWER_SELECT_CANDIDATES:64+RESEARCH_MAX_ROUNDS:1", _RESEARCH_ON),   # research turns bypass selection
     ("ANSWER_SELECT_CANDIDATES:64+RESEARCH_MODE_ENABLED:true", {}),
+    ("ANSWER_SELECT_TIMEOUT_S:5", {"ANSWER_SELECT_ENABLED": "false"}),
+    ("ANSWER_SELECT_TIMEOUT_S:5", {"ANSWER_SELECT_CANDIDATES": "12"}),   # at or below the hit limit
+    ("ANSWER_SELECT_TIMEOUT_S:5+RESEARCH_MAX_ROUNDS:1", _RESEARCH_ON),    # research turns bypass selection
 ], ids=["selection off", "candidates within the hit limit", "expansion off", "window off",
         "research off", "selection off on research", "research turned off",
-        "candidates on research turns", "candidates with research turned on"])
+        "candidates on research turns", "candidates with research turned on",
+        "bound with selection off", "bound with candidates within the hit limit", "bound on research turns"])
 def test_an_arm_whose_setting_cannot_act_at_this_site_is_not_applicable(arms: str, site: dict[str, str]) -> None:
     [plan] = _site_plans(arms, **site)
     assert plan.expected is None and not plan.applicable(())
@@ -3135,7 +3147,9 @@ def _shown(arms: str, site: dict[str, str], base: dict[str, int], cand: dict[str
     ("RESEARCH_SELECT_ENABLED:true", _RESEARCH_ON, {"research": 2, "offered": 0}, {"research": 2, "offered": 40}),
     ("RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true", {},
      {"research": 0, "offered": 40}, {"research": 2, "offered": 40}),
-], ids=["candidates", "window", "window hits", "whole", "research selection", "research on with selection"])
+    ("ANSWER_SELECT_TIMEOUT_S:5", {}, {"select_timeouts": 0}, {"select_timeouts": 1}),
+], ids=["candidates", "window", "window hits", "whole", "research selection", "research on with selection",
+        "selection bound"])
 def test_a_new_arm_is_shown_when_its_count_moves_and_void_when_it_does_not(
         arms: str, site: dict[str, str], base: dict[str, int], moved: dict[str, int]) -> None:
     assert _shown(arms, site, base, moved) is True
@@ -3147,6 +3161,24 @@ def test_research_on_with_selection_is_not_shown_by_follow_up_searches_alone() -
     research turns searched again, but selection never ran on them."""
     assert _shown("RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true", {},
                   {"research": 0, "offered": 40}, {"research": 3, "offered": 0}) is False
+
+
+@pytest.mark.parametrize(("effect", "reason"), [
+    ({"counts": {"select_timeouts": 1}}, "complete"),
+    ({}, "arm_not_shown"),
+], ids=["calls cut", "no call reached the bound"])
+def test_a_selection_bound_arm_is_void_when_no_call_reached_the_bound(
+        tmp_path: Path, effect: dict[str, Any], reason: str) -> None:
+    """The kept units carry the turns whose selection call the bound cut: a night where none
+    was cut closes the arm void, as a window arm that added nothing does."""
+    arm = make_arm(("ANSWER_SELECT_TIMEOUT_S", "5"), kinds=(("select_timeout", 1),))
+    plan = dataclasses.replace(PLAN, arms=(arm,))
+    world = World()
+    agents = ArmAgents(world, plan, {"ANSWER_SELECT_TIMEOUT_S:5": effect})
+    assert arm_run(tmp_path, world, job(0), plan, agents) == 0
+    assert arm_run(tmp_path, world, job(1), plan, agents) == 0
+    assert (comparisons(tmp_path)[0]["reason"], comparisons(tmp_path)[0]["arm"]) == (
+        reason, "ANSWER_SELECT_TIMEOUT_S:5")
 
 
 def test_a_window_arm_on_a_generation_without_reading_positions_is_not_applicable(tmp_path: Path) -> None:

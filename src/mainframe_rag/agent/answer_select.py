@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 type SelectMode = Literal["selected", "bypass", "fallback"]
 type SelectReason = Literal[
     "identifier", "trap", "few_candidates", "model_error", "invalid_output", "research_mode",
-    "tool_research", "stage_budget",
+    "tool_research", "stage_budget", "timeout",
 ]
 
 # Per-candidate text prefix; bounds the prompt near 40 x 1,000 characters at the widest list.
@@ -181,8 +181,10 @@ async def select_candidates(
 ) -> tuple[list[SearchHit], SelectOutcome]:
     """Pack `answer_hit_limit` hits: `pinned` first, then the model's choice among the rest. No
     call when no slot or choice is left. Any failure of the call packs the pinned hits plus the
-    retrieval order of the rest; cancellation propagates. `budget_s` (a research turn's stage
-    budget) cuts the call when it runs out: the same fallback order, reason `stage_budget`."""
+    retrieval order of the rest; cancellation propagates. One window bounds the call: the
+    smaller of `answer_select_timeout_s` (when set; reason `timeout`) and `budget_s` (a
+    research turn's stage budget; reason `stage_budget`, also on a tie). Its expiry cancels the
+    call and packs the same fallback order."""
     limit = settings.answer_hit_limit
     count = len(candidates)
     held = {hit.chunk_id for hit in pinned}
@@ -192,7 +194,9 @@ async def select_candidates(
     if free <= 0 or len(offered) <= free:
         return unselected, SelectOutcome(
             "bypass", count, reason="few_candidates", pinned=len(pinned))
-    window = asyncio.timeout(budget_s)
+    bound_s = settings.answer_select_timeout_s or None
+    cut_by_bound = bound_s is not None and (budget_s is None or bound_s < budget_s)
+    window = asyncio.timeout(bound_s if cut_by_bound else budget_s)
     try:
         async with window:
             result = await llm.chat(
@@ -202,12 +206,13 @@ async def select_candidates(
             )
         content = result.content
     except Exception as exc:  # noqa: BLE001 — an optional stage must not fail the answer
-        if isinstance(exc, TimeoutError) and window.expired():
+        if isinstance(exc, TimeoutError) and window.expired() and not cut_by_bound:
             return unselected, SelectOutcome(
                 "fallback", count, reason="stage_budget", pinned=len(pinned))
         log.warning("candidate selection failed (%s); packing the retrieval order", error_type(exc))
+        timed_out = isinstance(exc, TimeoutError) and window.expired()
         return unselected, SelectOutcome(
-            "fallback", count, reason="model_error", pinned=len(pinned))
+            "fallback", count, reason="timeout" if timed_out else "model_error", pinned=len(pinned))
     picked = parse_selection(content, len(offered)) if isinstance(content, str) else []
     if not picked:
         return unselected, SelectOutcome(

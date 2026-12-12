@@ -1181,6 +1181,37 @@ async def test_the_selection_call_spends_the_research_stage_budget(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(("bound_s", "stage_s", "reason", "plans", "stop"), [
+    (1, 3.0, "timeout", 1, "model_done"),       # the key is smaller: it cuts the call, planning
+                                                # still runs on what is left of the stage budget
+    (3, 1.0, "stage_budget", 0, "stage_budget"),  # the stage budget is smaller: as without the key
+])
+async def test_a_research_turn_bounds_its_selection_call_by_the_smaller_of_the_key_and_its_budget(
+        trace_capture, bound_s, stage_s, reason, plans, stop):
+    """ANSWER_SELECT_TIMEOUT_S on a research turn that keeps selection: one window, the smaller
+    of the two bounds, named by the reason; the stage budget itself is never shortened."""
+    tracer, exporter = trace_capture
+    settings = _research_settings(answer_select_enabled=True, answer_select_candidates=8,
+                                  answer_hit_limit=4, research_select_enabled=True,
+                                  research_stage_budget_s=stage_s, answer_select_timeout_s=bound_s)
+    llm = FakeLLM([lambda _m: _slow(30.0, "[5, 2]"), '{"done": true}'])
+    deps = AnswerCoreDeps(settings=settings, llm=llm, retrieve=_PoolRetriever(4),
+                          tokenizer=FallbackTokenizer())
+    plan = answer_core.SearchPlan("literal", "Explain paging behavior")
+    started = asyncio.get_running_loop().time()
+    with tracer.start_as_current_span("v1.chat") as root:
+        found = await answer_core.retrieve_for_answer(
+            plan, AnswerCoreInput(query=plan.query, is_chat=True, research_mode=True), deps, root)
+    assert 0.9 < asyncio.get_running_loop().time() - started < 1.5
+    assert [h.chunk_id for h in found.hits] == ["c1", "c2", "c3", "c4"]
+    assert len(llm.calls) == 1 + plans
+    attrs = next(s for s in exporter.get_finished_spans() if s.name == "v1.chat").attributes
+    assert (attrs["rag.select_mode"], attrs["rag.select_reason"]) == ("fallback", reason)
+    assert attrs["rag.research_stop_reason"] == stop
+    assert found.select_fallback == reason        # kept through the research stage for the response
+
+
+@pytest.mark.anyio
 async def test_research_mode_streaming_and_d2_prompt_decision_isolation():
     """D2: a follow-up query with coding keywords never activates coding mode or
     changes the prompt's search_query; the streaming executor shares the core."""

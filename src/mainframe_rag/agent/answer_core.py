@@ -360,12 +360,13 @@ async def retrieve_for_answer(
     seconds) bounds read whole."""
     found, stage_deadline = await _retrieve_selected(plan, source, deps, parent_span)
     if deps.settings.research_mode_enabled and source.research_mode:
-        offered = found.select_offered
+        offered, fallback = found.select_offered, found.select_fallback
         found, research = await answer_research.run_research(
             plan, found, source, deps, parent_span, span_tracer=tracer, on_step=on_step,
             stage_deadline=stage_deadline,
         )
-        found = replace(found, research_searches=research.searches, select_offered=offered)
+        found = replace(found, research_searches=research.searches, select_offered=offered,
+                        select_fallback=fallback)
     if deps.settings.identifier_lookups_enabled and deps.lookup is not None:
         found = await identifier_lookups.run_identifier_lookups(
             source.query, found, lookup=deps.lookup, product=source.product,
@@ -447,7 +448,9 @@ async def _retrieve_selected(
             )
         found = RetrievalResult(
             hits, found.kind, found.timings,
-            select_offered=None if outcome.mode == "bypass" else outcome.candidates - outcome.pinned)
+            select_offered=None if outcome.mode == "bypass" else outcome.candidates - outcome.pinned,
+            select_fallback=outcome.reason
+            if outcome.mode == "fallback" and settings.answer_select_timeout_s else None)
     if parent_span is not None:
         parent_span.set_attributes(outcome.span_attributes())
     return found, stage_deadline

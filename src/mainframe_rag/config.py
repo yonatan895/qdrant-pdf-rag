@@ -341,6 +341,11 @@ class Settings(BaseSettings):
     # One lowest-effort call picks the answer's hits from a wider retrieval (docs/agent.md).
     answer_select_enabled: bool = True
     answer_select_candidates: int = Field(default=40, ge=2, le=100)
+    # Seconds an ordinary turn's selection call may take before the turn packs the failure
+    # order (reason "timeout"); 0 is no bound of the stage's own (answer_timeout_s and the
+    # request deadline, as before). A research turn's call takes the smaller of this and its
+    # stage budget (docs/agent.md#candidate-selection).
+    answer_select_timeout_s: int = Field(default=0, ge=0, le=299)
     # Append hits' reading-order neighbours within two pages: per-turn budget, per-hit cap.
     answer_expand_enabled: bool = True
     answer_expand_budget: int = Field(default=16, ge=0, le=128)

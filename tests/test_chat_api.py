@@ -1183,6 +1183,54 @@ def test_chat_research_turn_keeps_selection_with_research_select_enabled(chat_cl
     assert final["research_searches"] == 2
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("bound", "select", "expected"), [
+    (None, "error", "absent"),        # unset: the response keys of today, whatever happened
+    (1, "error", "model_error"),
+    (1, "stall", "timeout"),
+])
+def test_a_selection_fallback_names_its_reason_in_the_response_only_with_the_bound_set(
+        chat_client, monkeypatch, stream, bound, select, expected):
+    """ANSWER_SELECT_TIMEOUT_S set: a turn whose selection call fell back carries
+    `select_fallback` on its terminal frame; unset, the key never appears."""
+    import asyncio
+
+    def pool(_q, _e, _c, query, product=None, version=None, limit=8, *args, **kwargs):
+        return ([agent_hit(chunk_id=f"c{n}", text=f"Text c{n}.", page_label=str(n),
+                           cite=f"SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. c{n}")
+                 for n in range(1, limit + 1)], "nl", {"embed_ms": 1, "qdrant_ms": 1})
+
+    answer = "Answer [1].\n\nCitations:\n- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. c1\n"
+
+    class Model:
+        async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            if messages[0].content.startswith("You choose which manual excerpts"):
+                if select == "stall":
+                    await asyncio.sleep(5)
+                raise RuntimeError("upstream said: manual text")
+            return ChatResult(content=answer, finish_reason="stop", usage=TokenUsage())
+
+        async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+            yield {"type": "token", "delta": answer, "ttft_ms": 1}
+            yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage(), "ttft_ms": 1}
+
+    s = app_mod.settings
+    for name, value in (("answer_select_enabled", True), ("answer_select_candidates", 6),
+                        ("answer_hit_limit", 3), ("answer_expand_enabled", False)):
+        monkeypatch.setattr(s, name, value)
+    if bound is not None:
+        monkeypatch.setattr(s, "answer_select_timeout_s", bound)
+    monkeypatch.setattr(app_mod, "retrieve_search", pool)
+    monkeypatch.setattr(app_mod, "llm", Model())
+    resp = chat_client.post("/v1/chat", json={
+        "messages": [{"role": "user", "content": "Explain paging behaviour"}], "stream": stream})
+    assert resp.status_code == 200
+    final = answer_frames(resp.text)[-1]["choices"][0] if stream else resp.json()
+    assert final["select_offered"] == 6
+    assert final.get("select_fallback", "absent") == expected
+    assert "manual text" not in resp.text
+
+
 def _research_count(resp, stream: bool) -> object:
     """The response's `research_searches` value, or the string "absent" without the key."""
     final = answer_frames(resp.text)[-1]["choices"][0] if stream else resp.json()
