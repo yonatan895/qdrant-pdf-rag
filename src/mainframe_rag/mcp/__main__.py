@@ -15,6 +15,7 @@ of the wire: test-only, never in prod manifests (hygiene-gated).
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import sys
@@ -95,6 +96,23 @@ def _config_from_env() -> FTPConfig:
     )
 
 
+def _print_node_address(prefix: str) -> None:
+    """Print the pod's node address (MCP_NODE_IP, the downward API's status.hostIP) before any
+    connection. Without a dedicated egress address the node's address is normally the source
+    address the z/OS side sees, so the site permits it; nothing is printed when the variable is
+    unset or not an address. The probe's JSON line and the site probe's receipt never carry it."""
+    try:
+        address = ipaddress.ip_address(os.environ.get("MCP_NODE_IP", "").strip())
+    except ValueError:
+        return
+    print(
+        f"{prefix}: node address {address}: the source address the z/OS side normally sees "
+        "when the bridge has no dedicated egress address",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def _site_probe(args: argparse.Namespace) -> int:
     """Run the ADR-0012 D8 site probe on the live wire (never mock mode); fixed messages."""
     if args.mock or args.probe or os.environ.get("MCP_MOCK_DIR", "").strip():
@@ -120,6 +138,7 @@ def _site_probe(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    _print_node_address("mcp bridge site probe")
     receipt = run_zos_probe(config, targets)
     try:
         write_receipt(receipt, sys.stdout, args.receipt)
@@ -181,6 +200,7 @@ def main(argv: list[str] | None = None) -> int:
             print("mcp bridge probe: MCP_FTP_PORT and MCP_FTP_TIMEOUT_S must be numeric", file=sys.stderr)
             return 2
         ca_file = os.environ.get("MCP_FTP_CA_FILE", "").strip() or None
+        _print_node_address("mcp bridge probe")
         result = probe_transport(host, port, timeout_s=timeout_s, ca_file=ca_file)
         print(
             json.dumps(

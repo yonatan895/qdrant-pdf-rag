@@ -1079,6 +1079,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Site sizing override for the bridge container memory limit (must be >= request).",
         _EX_MAP, helm_path="zosRead.resources.limits.memory",
     ),
+    OperatorKey(
+        "ZOS_BRIDGE_NODES", _SEC_ZOS, "str", "",
+        "Optional comma-separated node names (kubernetes.io/hostname values) the bridge pod must run on, so "
+        "the site permits a few node addresses; empty keeps today's scheduling.",
+        _EX_MAP, helm_path="zosRead.nodeNames",
+    ),
 
     # --- Tool-directed research (default OFF) ---
     OperatorKey(

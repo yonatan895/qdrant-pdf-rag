@@ -732,7 +732,13 @@
             "encoding": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$" }
           }
         },
-        "resources": { "type": "object", "description": "Kubernetes resource requests/limits for the bridge container." }
+        "resources": { "type": "object", "description": "Kubernetes resource requests/limits for the bridge container." },
+        "nodeNames": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "Node names (kubernetes.io/hostname label values) the bridge pod must run on; empty: no node affinity.",
+          "items": { "type": "string", "maxLength": 63, "pattern": "^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$" }
+        }
       }
     },
     "toolResearch": {

@@ -830,6 +830,8 @@ _ZOS_FORBIDDEN = frozenset("'\"*?%/\\")
 _ZOS_HOST = re.compile(r"[A-Za-z0-9](?:[-A-Za-z0-9.]*[A-Za-z0-9])?")
 _IPV4 = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
 _ZOS_ENCODING = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+# A kubernetes.io/hostname label value: what the bridge's node pin matches (ZOS_BRIDGE_NODES).
+_K8S_LABEL_VALUE = re.compile(r"[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?")
 _ZOS_GUARD_C = ("z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c)); change it, "
                 "or keep ZOS_READ_ENABLED=false")
 
@@ -895,6 +897,20 @@ def zos_jes_prefixes(key: str, raw: str) -> list[str]:
         if upper not in prefixes:
             prefixes.append(upper)
     return prefixes
+
+
+def zos_bridge_nodes(raw: str) -> list[str]:
+    """Node names the bridge pod must run on (a required node affinity on kubernetes.io/hostname),
+    case kept, first spelling once; empty leaves scheduling as it is."""
+    nodes: list[str] = []
+    for item in _zos_items(raw):
+        if _K8S_LABEL_VALUE.fullmatch(item) is None:
+            raise ValueError("ZOS_BRIDGE_NODES must hold node names, comma-separated, each the node's "
+                             "kubernetes.io/hostname label value (1 to 63 letters, digits, '-', '_' or '.', "
+                             "beginning and ending with a letter or digit); names are not shown")
+        if item not in nodes:
+            nodes.append(item)
+    return nodes
 
 
 def _ipv4(text: str) -> bool:
@@ -968,6 +984,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     except LookupError:
         raise ValueError(encoding_message) from None
     resources = _chart_resources(values, "ZOS_BRIDGE")
+    nodes = zos_bridge_nodes(values.get("ZOS_BRIDGE_NODES", ""))
     if not enabled:
         return None
     # ADR-0012 D3 guard (c): no reader outside signed-in team members. No Route reaches
@@ -1067,6 +1084,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
             "encoding": encoding,
         },
         "resources": resources,
+        # Written only when set, so an unpinned deployment's values stay as they were.
+        **({"nodeNames": nodes} if nodes else {}),
     }
 
 
