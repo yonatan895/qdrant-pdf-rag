@@ -2850,3 +2850,278 @@ def test_real_app_expand_off_keeps_the_pool_join_and_expand_on_joins_neighbours(
     assert inferred_row["citations_inferred"] is True
     assert inferred_row["inferred_indices"] == [3]
     assert inferred_index_off_gold(inferred_row) is False
+
+
+
+# ------------------------------------------- rejected citation lines (private capture)
+# The raw model text and the supplied citation strings go to one private file only; the
+# report, summary, export, manifest and progress lines carry counts. Text here is invented.
+
+CAP_E1 = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
+CAP_E2 = "SA22-0000-00 Synthetic Reference, Chapter 3 > IEA501I, p. 7"
+CAP_E3 = "night-runbook CANARY-UNCITED-TITLE, Restart > Step 4, p. 2"
+CAP_SUPPLIED = [{"index": 1, "citation": CAP_E1, "doc_id": "SA22-0000-00"},
+                {"index": 2, "citation": CAP_E2, "doc_id": "SA22-0000-00"},
+                {"index": 3, "citation": CAP_E3, "doc_id": "night-runbook"}]
+CAP_RAW = {
+    "EACH": ("IEA501I reports a restart.\n"
+             "SA22-0000-00 Synthetic Reference > Chapter 3 > IEA501I\n"
+             "\nCitations:\n"
+             f"- {CAP_E1}\n"
+             "- SA22-0000-00 Synthetic Reference, Chapter 3 \u203a IEA501I, p. 7.\n"
+             "- SA22-0000-00 Synthetic Reference, Chapter 9 > CANARY-REJECTED-LINE, p. 7\n"
+             "- GC28-1111-00 Other Guide, Part 1 > Intro, p. 3\n"
+             "- see the restart notes\n"),
+    "ZERO": ("IEA500I reports a rejected command.\n\n"
+             "Citations:\n- GC28-1111-00 Other Guide, Part 1 > Intro, p. 3\n"),
+}
+CAP_COUNTS = {
+    "rows": 3, "answers": 2, "not_captured": 1, "answers_with_rejected": 2,
+    "zero_validated": 1, "not_reconciled": 0, "not_reproduced": 0, "lines": 6,
+    "by_class": {"formatting": 1, "location": 2, "unsupplied": 2, "other": 1},
+    "by_counter": {
+        "shape_bad": {"formatting": 0, "location": 0, "unsupplied": 0, "other": 1},
+        "unmapped": {"formatting": 1, "location": 1, "unsupplied": 2, "other": 0},
+        "fragment": {"formatting": 0, "location": 1, "unsupplied": 0, "other": 0},
+    },
+}
+
+
+def _citation_agent(endpoint):
+    """Streams each row's model text as the agent does: /v1/answer token events and a final
+    with the parsed body; /v1/chat deltas, the validated list, the finish chunk."""
+    import httpx2
+
+    from mainframe_rag.agent.answer import EvidenceEntry, PromptEvidence, parse_answer
+    from mainframe_rag.agent.sse import format_sse_event
+
+    evidence = PromptEvidence(entries=tuple(EvidenceEntry(
+        prompt_index=s["index"], chunk_id="", doc_id=s["doc_id"], cite=s["citation"],
+        truncated=False, included_chars=0, source_chars=0, est_tokens=0) for s in CAP_SUPPLIED))
+    supplied = [_supplied(cite=s["citation"], doc_id=s["doc_id"]) | {"index": s["index"]}
+                for s in CAP_SUPPLIED]
+
+    def respond(request):
+        if request.url.path == "/healthz":
+            return httpx2.Response(200, json=HEALTH)
+        if request.url.path == "/v1/search":
+            return httpx2.Response(200, json={"hits": [{"doc_id": "SA22-0000-00"}]})
+        body = json.loads(request.content)
+        query = body.get("query") or body["messages"][-1]["content"]
+        key = query.split()[-1]
+        if key == "FAILS":
+            return httpx2.Response(500, json={"code": "internal", "message": "internal error"})
+        raw = CAP_RAW[key]
+        parsed = parse_answer(raw, evidence)
+        state = "accepted" if parsed.citations else "unverified_draft"
+        if endpoint == "chat":
+            return _sse(chat_stream(raw[:30], raw[30:], citations=tuple(parsed.citations),
+                                    state=state, supplied=supplied))
+        tokens = "".join(format_sse_event("token", {"type": "token", "delta": part})
+                         for part in (raw[:30], raw[30:]))
+        final = _answer_final(answer=parsed.answer, citations=parsed.citations,
+                              verification_state=state, supplied_evidence=supplied)
+        return _sse(tokens.encode() + final)
+
+    return respond
+
+
+def _citation_entries():
+    return [_entry(id="EACH", query="What does IEA501I report? EACH"),
+            _entry(id="ZERO", query="What does IEA500I report? ZERO",
+                   expected_verification_state=None),
+            _entry(id="FAILS", query="What does IEA502I report? FAILS")]
+
+
+@pytest.mark.parametrize("endpoint", ["answer", "chat"])
+def test_citation_capture_keeps_raw_text_only_in_its_private_file(
+        site_eval, tmp_path, capsys, endpoint):
+    """Rows in flight two at a time keep the row order; the counts are numbers in the report,
+    summary, export and manifest, and the lines themselves are only in the private file."""
+    private = tmp_path / "private" / "citations.json"
+    private.parent.mkdir()
+    status, report, export, _ = site_eval(
+        _citation_agent(endpoint), _citation_entries(),
+        ["--endpoint", endpoint, "--stream", "--concurrency", "2",
+         "--summary", str(tmp_path / "summary.md"), "--citation-capture", str(private)])
+    assert status == 1  # the zero-validated row fails and the 500 row is an error
+    assert private.stat().st_mode & 0o777 == 0o600
+    capture = json.loads(private.read_text())
+    assert [row["id"] for row in capture["rows"]] == ["EACH", "ZERO", "FAILS"]
+    each, zero, failed = capture["rows"]
+    assert each["raw_text"] == CAP_RAW["EACH"] and zero["raw_text"] == CAP_RAW["ZERO"]
+    assert failed["raw_text"] is None
+    assert each["supplied"] == CAP_SUPPLIED
+    assert (each["cites_rejected_shape_bad"], each["cites_rejected_unmapped"],
+            each["cites_rejected_fragment"]) == (1, 3, 1)
+    assert zero["citations"] == [] and zero["cites_rejected_unmapped"] == 1
+    assert capture["metrics"] == CAP_COUNTS
+    assert report["metrics"]["citation_classes"] == CAP_COUNTS
+    assert report["params"]["citation_capture"] is True
+    summary = (tmp_path / "summary.md").read_text()
+    assert ("- rejected citation lines: 6 in 2 of 2 captured answers (formatting 1, "
+            "location 2, unsupplied 2, other 1); zero validated 1, not reconciled 0, "
+            "not reproduced 0") in summary
+    assert json.loads(export)["metrics"]["citation_classes"] == CAP_COUNTS
+    manifest = (tmp_path / "evals" / "runs" / "eval_answers_runs.jsonl").read_text()
+    err = capsys.readouterr().err
+    public = [json.dumps(report), summary, export.decode(), manifest, err]
+    for canary in ("CANARY-REJECTED-LINE", "CANARY-UNCITED-TITLE", "restart notes"):
+        assert canary in private.read_text()
+        assert not any(canary in text for text in public), canary
+
+
+def test_an_unreadable_token_frame_leaves_the_row_and_drops_only_the_capture(site_eval, tmp_path):
+    """The flag reads token frames the run otherwise skips: one it cannot read leaves that
+    answer uncaptured and its row exactly as without the flag."""
+
+    def respond(request):
+        response = _citation_agent("answer")(request)
+        if request.url.path != "/v1/answer":
+            return response
+        body = response.content.replace(b'event: token\ndata: {', b'event: token\ndata: {{', 1)
+        return _sse(body)
+
+    entries = _citation_entries()[:1]
+    _, plain, _, _ = site_eval(respond, entries, ["--stream"])
+    private = tmp_path / "private.json"
+    _, captured, _, _ = site_eval(respond, entries, ["--stream", "--citation-capture", str(private)])
+    assert json.loads(private.read_text())["rows"][0]["raw_text"] is None
+    clocks = ("elapsed_ms", "client_first_token_ms", "decode_tps")
+    assert ([{k: v for k, v in r.items() if k not in clocks} for r in captured["results"]]
+            == [{k: v for k, v in r.items() if k not in clocks} for r in plain["results"]])
+    assert captured["metrics"]["citation_classes"]["not_captured"] == 1
+
+
+def test_citation_capture_is_off_by_default(site_eval, tmp_path):
+    _, report, export, _ = site_eval(_citation_agent("answer"), _citation_entries(), ["--stream"])
+    assert "citation_classes" not in report["metrics"]
+    assert "citation_capture" not in report["params"]
+    assert "citation_classes" not in json.loads(export)["metrics"]
+
+
+@pytest.mark.parametrize("extra", [
+    pytest.param([], id="without-the-stream"),
+    pytest.param(["--stream", "--endpoint", "chat", "--turns", "2", "--arm", "a"], id="two-turn"),
+])
+def test_citation_capture_needs_single_turn_streamed_rows(site_eval, tmp_path, extra):
+    with pytest.raises(SystemExit) as exc:
+        site_eval(lambda r: pytest.fail("no request"), [_entry()],
+                  [*extra, "--citation-capture", str(tmp_path / "c.json")])
+    assert exc.value.code == 2
+
+
+def test_citation_capture_refuses_the_frozen_holdout_before_any_read(tmp_path, monkeypatch, capsys):
+    """VENUE=rc adds the holdout to the default golden set."""
+    import httpx2
+
+    from mainframe_rag.eval import answers
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VENUE", "rc")
+    monkeypatch.setattr(httpx2, "Client", lambda **kw: pytest.fail("no request"))
+    monkeypatch.setattr(answers, "load_golden_records_with_identity",
+                        lambda *a, **k: pytest.fail("no read"))
+    status = answers.main(["--agent-url", "http://deployed-agent:8087", "--stream",
+                           "--citation-capture", str(tmp_path / "c.json")])
+    assert status == 2
+    assert "--citation-capture needs an explicit non-holdout --golden" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("where", ["exists", "git", "holdout-name"])
+def test_citation_capture_must_be_a_new_private_file_outside_git(site_eval, tmp_path, capsys, where):
+    from mainframe_rag.eval.gold_candidates import OUTPUT_REFUSAL
+
+    target = {"exists": tmp_path / "c.json", "git": tmp_path / "repo" / "c.json",
+              "holdout-name": tmp_path / "holdout.jsonl.citations.json"}[where]
+    if where == "exists":
+        target.write_text("{}")
+    if where == "git":
+        (tmp_path / "repo" / ".git").mkdir(parents=True)
+    with pytest.raises(FileNotFoundError):  # no report: the run stops before any request
+        site_eval(lambda r: pytest.fail("no request"), [_entry()],
+                  ["--stream", "--citation-capture", str(target)])
+    assert OUTPUT_REFUSAL in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("output", ["EACH", "ZERO"])
+def test_citation_capture_reproduces_the_stand_in_agents_own_counters(
+        monkeypatch, servable_representation_gate, output):
+    """The real app over a stub model: the counters recomputed from the streamed text equal the
+    ones the agent logged for the same answer, on both endpoints."""
+    import logging
+
+    from mainframe_rag.eval.answers import run_query
+    from mainframe_rag.eval.citation_classes import CitationCapture, class_counts
+    from mainframe_rag.ports import TokenUsage
+    from tests.helpers_agent_local import StreamStubLLM, agent_client, agent_hit
+
+    hits = [agent_hit(text="IEA500I reports a rejected command.", chunk_id="c1"),
+            agent_hit(text="IEA501I reports a restart.", heading="Chapter 3 > IEA501I",
+                      page_label="7", chunk_id="c2"),
+            agent_hit(text="Restart the night batch.", doc_id="night-runbook",
+                      cite="night-runbook Night Shift Runbook, Restart > Step 4, p. 2",
+                      heading="Restart > Step 4", page_label="2", chunk_id="c3")]
+    raw = CAP_RAW[output].replace("CANARY-REJECTED-LINE", "Elsewhere")
+    llm = StreamStubLLM((
+        {"type": "token", "delta": raw, "ttft_ms": 5},
+        {"type": "done", "finish_reason": "stop", "ttft_ms": 5,
+         "usage": TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)},
+    ))
+
+    def search(*args, **kwargs):
+        return hits, "identifier", {"embed_ms": 1, "qdrant_ms": 1}
+
+    class Logged(logging.Handler):
+        """The agent's own answer and chat log lines, by request id."""
+
+        def __init__(self):
+            super().__init__(level=logging.INFO)
+            self.signals = {}
+
+        def emit(self, record):
+            message = record.getMessage()
+            payload = json.loads(message) if message.startswith("{") else {}
+            if payload.get("action") in ("answer", "chat"):
+                self.signals[payload["request_id"]] = payload
+
+    logged = Logged()
+    logging.getLogger("agent").addHandler(logged)
+    try:
+        with agent_client(monkeypatch, llm=llm, search=search) as client:
+            for endpoint in ("answer", "chat"):
+                capture = CitationCapture()
+                row = run_query(client, _entry(), stream=True, endpoint=endpoint,
+                                citation_capture=capture)
+                assert row["verdict"] != "error", row["failures"]
+                assert capture.row is not None and capture.row["raw_text"] == raw
+                assert len(capture.row["supplied"]) == 3
+                agent = logged.signals[row["request_id"]]
+                for key in ("cites_rejected_shape_bad", "cites_rejected_unmapped",
+                            "cites_rejected_fragment"):
+                    assert capture.row[key] == agent[key], (endpoint, key)
+                assert capture.row["reconciled"] is True and capture.row["reproduced"] is True
+                assert (capture.row["citations"] == []) is (output == "ZERO")
+                assert class_counts([capture.row])["by_class"] == (
+                    {"formatting": 1, "location": 2, "unsupplied": 1, "other": 1}
+                    if output == "EACH" else
+                    {"formatting": 0, "location": 0, "unsupplied": 1, "other": 0})
+    finally:
+        logging.getLogger("agent").removeHandler(logged)
+
+
+def test_a_zero_hits_answer_has_no_model_text_to_capture(monkeypatch, servable_representation_gate):
+    """No excerpt was supplied and no model call made: the canned text is not captured."""
+    from mainframe_rag.eval.answers import run_query
+    from mainframe_rag.eval.citation_classes import CitationCapture
+    from tests.helpers_agent_local import StreamStubLLM, agent_client
+
+    def search(*args, **kwargs):
+        return [], "identifier", {"embed_ms": 1, "qdrant_ms": 1}
+
+    with agent_client(monkeypatch, llm=StreamStubLLM(()), search=search) as client:
+        for endpoint in ("answer", "chat"):
+            capture = CitationCapture()
+            row = run_query(client, _entry(), stream=True, endpoint=endpoint,
+                            citation_capture=capture)
+            assert row["path"] == "zero_hits" and capture.row is None, endpoint

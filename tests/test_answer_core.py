@@ -3292,7 +3292,8 @@ PDF_SCOPE_ENTRY_MODULES = (
 # scheduled evaluation runs in the agent image; it is not a serving entry for the static walk
 # because it loads the docs Pipe by file path, which that walk cannot follow.
 NO_PDF_OFFLINE_ENTRY_MODULES = ("mainframe_rag.tools.docx_unify.__main__", "mainframe_rag.eval.site_night",
-                                "mainframe_rag.eval.keypoints", "mainframe_rag.eval.judge_rule_compare")
+                                "mainframe_rag.eval.keypoints", "mainframe_rag.eval.judge_rule_compare",
+                                "mainframe_rag.eval.citation_classes")
 PDF_LIBRARIES = ("pymupdf", "fitz")
 SRC = Path(__file__).resolve().parents[1] / "src"
 
