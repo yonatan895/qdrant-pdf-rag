@@ -3204,3 +3204,20 @@ def test_a_window_arm_on_a_generation_without_reading_positions_is_not_applicabl
     assert arm_run(other, unknown, job(1), plan, agents) == 0
     assert (comparisons(other)[0]["reason"], comparisons(other)[0]["arm"]) == ("complete", "ANSWER_WINDOW_ENABLED:true")
 
+
+@pytest.mark.parametrize(("doc_id", "cite", "refusal"), [
+    pytest.param("nightrun", "nightrun Night Run Notes, Batch window > Holds, p. 3",
+                 "The excerpts do not cover the hold.", id="single-token-stem-beside-a-refusal"),
+    pytest.param("SA22-0000-00", "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6",
+                 "I cannot provide the private key.", id="one-sentence-security-refusal"),
+])
+def test_the_refused_field_reads_an_exact_supplied_line_as_the_agent_does(
+        doc_id: str, cite: str, refusal: str) -> None:
+    """An exact supplied citation line beside a refusal is part of the answer, as the agent
+    reads it, so the answer is not refused; the refusal alone is."""
+    row = {"verdict": "fail", "answer": f"{cite}\n{refusal}", "finish_reason": "stop",
+           "verification_state": "unverified_draft", "elapsed_ms": 10, "final_hits": [],
+           "supplied_evidence_meta": [{"index": 1, "doc_id": doc_id, "cited": False}]}
+    final = {"hits": [], "supplied_evidence": [{"index": 1, "doc_id": doc_id, "citation": cite}]}
+    assert sn.answer_fields(row, {}, final)["refused"] is False
+    assert sn.answer_fields({**row, "answer": refusal}, {}, final)["refused"] is True

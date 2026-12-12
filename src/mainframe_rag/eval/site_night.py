@@ -2069,6 +2069,8 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         final = choices[0]          # a chat stream's terminal chunk carries them in its choice
     raw_hits = final.get("hits") if isinstance(final, dict) else None
     raw_hits = raw_hits if isinstance(raw_hits, list) else None
+    # The terminal frame's supplied citations: the decline test reads the answer as the agent did.
+    supplied, doc_ids = supplied_sets(final.get("supplied_evidence") if isinstance(final, dict) else None)
     research = final.get("research_searches") if isinstance(final, dict) else None
 
     def stage(key: str) -> int | None:
@@ -2091,7 +2093,7 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         "select_timeouts": None if not isinstance(final, dict) else int(final.get("select_fallback") == "timeout"),
         "verdict": row.get("verdict"), "gold_packed": packed, "gold_cited": cited,
         "refused": bool(isinstance(answer, str) and is_abstention(
-            answer, doc_ids=supplied_sets(row.get("supplied_evidence_meta"))[1])),
+            answer, supplied=supplied, doc_ids=doc_ids)),
         "finish": row.get("finish_reason"), "state": row.get("verification_state"),
         "prompt_tokens": row.get("prompt_tokens"),
         "completion_tokens": row.get("completion_tokens"),

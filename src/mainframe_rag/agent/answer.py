@@ -285,25 +285,27 @@ def _names_something(subject: str) -> bool:
 
 
 def _judged_text(
-    text: str, supplied: AbstractSet[str], doc_ids: AbstractSet[str]
+    text: str, supplied: AbstractSet[str] | None, doc_ids: AbstractSet[str] | None
 ) -> str:
     """The text the body and decline tests read: the model's text without the lines the
     citation classifier counts as not validated (citation-shaped, or led by a doc id, and not a
     supplied citation). The shown answer keeps those lines; only these tests skip them, so they
     decide by a line's shape (docs/agent.md#5-citation-validation). `supplied` and `doc_ids`
-    are the answer's supplied citations and doc ids; without them a filename-stem line reads by
-    the IBM doc-number and generic stem shapes only."""
+    are the answer's supplied citations and doc ids. A caller that has neither (both None)
+    reads `text` as given, as these tests always read an answer without its supplied list."""
     from mainframe_rag.agent.cites import split_unauthorized_citations
 
-    return split_unauthorized_citations(text, supplied, doc_ids)[0]
+    if supplied is None and doc_ids is None:
+        return text
+    return split_unauthorized_citations(text, supplied or frozenset(), doc_ids or frozenset())[0]
 
 
 def is_structured_decline(
     answer_body: str,
     citations: Sequence[str] = (),
     *,
-    supplied: AbstractSet[str] = frozenset(),
-    doc_ids: AbstractSet[str] = frozenset(),
+    supplied: AbstractSet[str] | None = None,
+    doc_ids: AbstractSet[str] | None = None,
 ) -> bool:
     """True when the response leads with DECLINE_PREFIX plus a named subject and cites nothing.
     Leading headings are scaffolding; a bare prefix line takes its subject from the next prose
@@ -335,8 +337,8 @@ def is_abstention(
     answer_body: str,
     citations: Sequence[str] = (),
     *,
-    supplied: AbstractSet[str] = frozenset(),
-    doc_ids: AbstractSet[str] = frozenset(),
+    supplied: AbstractSet[str] | None = None,
+    doc_ids: AbstractSet[str] | None = None,
 ) -> bool:
     """True for a structured decline, or when every substantive clause (after citation/label
     scaffolding and bare "See [n]" pointers) is a refusal. `citations` are the validated
@@ -430,8 +432,8 @@ def has_answer_body(
     answer: str,
     citations: list[str],
     *,
-    supplied: AbstractSet[str] = frozenset(),
-    doc_ids: AbstractSet[str] = frozenset(),
+    supplied: AbstractSet[str] | None = None,
+    doc_ids: AbstractSet[str] | None = None,
 ) -> bool:
     """Recognize parsed prose beyond citation scaffolding, without a length floor; `supplied`
     and `doc_ids` as in _judged_text."""
@@ -447,8 +449,8 @@ def verification_state_for(
     abstained: bool,
     empty_hits: bool,
     script_present: bool = False,
-    supplied: AbstractSet[str] = frozenset(),
-    doc_ids: AbstractSet[str] = frozenset(),
+    supplied: AbstractSet[str] | None = None,
+    doc_ids: AbstractSet[str] | None = None,
 ) -> VerificationState:
     """Map a finalized answer to its verification state. Order is load-bearing: empty hits, then
     unfinished generation (a cut-off refusal is incomplete), refusal, then body and citations;

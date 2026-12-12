@@ -217,8 +217,8 @@ def judge(
     citations_inferred: bool = False,
     verification_state: str | None = None,
     script: str | None = None,
-    supplied: AbstractSet[str] = frozenset(),
-    doc_ids: AbstractSet[str] = frozenset(),
+    supplied: AbstractSet[str] | None = None,
+    doc_ids: AbstractSet[str] | None = None,
 ) -> tuple[str, list[str], list[str]]:
     """Judge one /v1/answer response against a golden entry: (verdict, failures, warns). Pure.
     Answer rows grounded only by `citations_inferred` or refused in every clause FAIL; trap rows
@@ -796,16 +796,31 @@ def _skip_reason(kind: str, entry: dict[str, Any], opener: dict[str, Any],
     return None
 
 
-def judge_restate(row: dict[str, Any], entry: dict[str, Any]) -> None:
+def _terminal_supplied(frames: list[str]) -> Any:
+    """The `supplied_evidence` of a chat stream's finish chunk, from its `data:` lines (the
+    row keeps no citation strings); None without one."""
+    for line in reversed(frames):
+        try:
+            payload = json.loads(line[5:].strip())
+        except ValueError:
+            continue
+        choices = payload.get("choices") if isinstance(payload, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        if isinstance(choice, dict) and choice.get("finish_reason"):
+            return choice.get("supplied_evidence")
+    return None
+
+
+def judge_restate(row: dict[str, Any], entry: dict[str, Any], supplied_evidence: Any = None) -> None:
     """Class-B verdict: the opener's gold substrings present and no decline. Uncited is fine
     (the agent answers from fresh excerpts only); a decline fails even when it names a gold
     string, and unlike `judge` the zero-hits path is judged too."""
     answer = str(row.get("answer") or "")
     missing = missing_gold(entry, gold_text(answer, row.get("script")))
     gold_n = len(entry.get("gold_must_contain") or [])
-    _, doc_ids = supplied_sets(row.get("supplied_evidence_meta"))
+    supplied, doc_ids = supplied_sets(supplied_evidence)
     declined = row.get("path") == "zero_hits" or is_abstention(
-        answer, row.get("citations") or [], doc_ids=doc_ids)
+        answer, row.get("citations") or [], supplied=supplied, doc_ids=doc_ids)
     row.update(
         verdict="fail" if missing or declined else "pass",
         failures=[*missing, *([RESTATE_DECLINED] if declined else [])],
@@ -887,12 +902,13 @@ def run_follow_ups(
                                                   else HISTORY_FAILED],
                        elapsed_ms=0, turn=2)
         else:
+            follow_frames: list[str] = []
             row = run_query(client, follow, None, None, temperature=temperature, stream=True,
                             endpoint="chat", chat_body=request, evidence=True,
-                            keep_evidence_text=keep_evidence_text)
+                            keep_evidence_text=keep_evidence_text, frames=follow_frames)
             row.update(turn=2, prior_answer_chars=prior_answer_chars(request))
             if plan is not None and kind in RESTATE_FOLLOW_UPS and row.get("verdict") in ("pass", "fail"):
-                judge_restate(row, follow)
+                judge_restate(row, follow, _terminal_supplied(follow_frames))
         if plan is not None:
             row.update(follow_up_kind=kind,
                        switch_id=(plan.partners[str(entry["id"])]["id"] if kind == "switch"
@@ -1369,10 +1385,13 @@ def _judge_response(
     return row
 
 
-def supplied_sets(supplied: Any) -> tuple[frozenset[str], frozenset[str]]:
-    """(citations, doc ids) of a response's `supplied_evidence` or a row's
-    `supplied_evidence_meta` (which carries doc ids only); malformed items are skipped."""
-    items = [item for item in supplied if isinstance(item, dict)] if isinstance(supplied, list) else []
+def supplied_sets(supplied: Any) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    """(citations, doc ids) of a response's `supplied_evidence`, malformed items skipped; both
+    None without the list (only agents that predate it send none), so the body and decline
+    tests read the answer as given, as they always did for such an answer."""
+    if not isinstance(supplied, list):
+        return None, None
+    items = [item for item in supplied if isinstance(item, dict)]
     return (frozenset(i["citation"] for i in items if isinstance(i.get("citation"), str)),
             frozenset(i["doc_id"] for i in items if isinstance(i.get("doc_id"), str) and i["doc_id"]))
 
