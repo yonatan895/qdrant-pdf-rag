@@ -923,3 +923,25 @@ the selection call to research turns when the key is on. The rule change is
 proposed as an amendment of ADR-0013 D1.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-12 Site search templates may be offered to tool research, off by default
+
+A Splunk gateway template may now carry `"offer_to_agent": true`: the gateway
+then also serves it to the agent's caller, and tool research's `splunk_search`
+offers it beside the four SMF templates, under a heading that says the site's
+operators wrote it. The model names the template, its typed parameters and a
+window (`earliest`, `latest`); the gateway composes the search, as for the
+Team model. A marked template must stay inside fixed bounds (identifier, enum
+and integer parameters only, at most 6, bounded descriptions, an `example`
+argument set, at most 12 marked), checked when the configuration loads: one
+outside them stops the gateway (exit 2, `config_error`). `lag_s` (optional)
+lets the agent say that the end of a window may be incomplete. Ledger and audit
+lines name the template and window only, never a parameter value. The site
+probe gains `splunk.agent_templates` while a template is marked, and the
+agent logs `tool_research_splunk_site_templates` once at start-up while one is
+listed ([team tools](team-tools.md#splunk-agent-templates),
+[deploy](deploy.md#splunk-agent-site-template)). Without a mark, every listing,
+prompt, response and log line is unchanged. The rule is proposed as an
+amendment of ADR-0017 (S13) and ADR-0015.
+
+Nothing is removed from the extension surface.

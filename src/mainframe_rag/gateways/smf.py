@@ -27,6 +27,7 @@ from mainframe_rag.gateways.common import (
     ToolOutput,
 )
 from mainframe_rag.gateways.splunk import (
+    ROW_CAP_LINE,
     SMF_PARAM_TYPES,
     Param,
     Template,
@@ -46,8 +47,6 @@ DAY_S: Final = 86400
 _INDEX_RE: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
 _SOURCETYPE_RE: Final = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SLOT_RE: Final = re.compile(r"<<([a-z0-9_*]+)\.([a-z_]+)>>")
-# The fixed line after the rows when the search returned as many rows as its cap.
-ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
 
 
 @dataclass(frozen=True)

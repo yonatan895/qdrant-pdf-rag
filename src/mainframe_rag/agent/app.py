@@ -156,9 +156,11 @@ from mainframe_rag.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from mainframe_rag.agent.splunk_gateway import search as splunk_search
 from mainframe_rag.agent.splunk_tool import (
     SPLUNK_OBSERVATION_MARKER,
-    SmfOffer,
+    SiteOffer,
     SplunkObservation,
-    offers_from_registered,
+    SplunkOffer,
+    audit_name,
+    offers_from_listing,
 )
 from mainframe_rag.agent.sse import (
     KEEPALIVE_FRAME,
@@ -243,7 +245,7 @@ tool_catalogue: tuple[str, ...] = ()
 # templates the gateway lists for it, fixed in lifespan; None and empty while the tool is not
 # listed.
 splunk_gateway: SplunkGateway | None = None
-splunk_offers: tuple[SmfOffer, ...] = ()
+splunk_offers: tuple[SplunkOffer, ...] = ()
 # The GitLab tools (ADR-0017 D3, D4): the agent's client of the GitLab gateway and the input
 # schemas the gateway lists for it, fixed in lifespan; None while no GitLab tool is listed.
 gitlab_gateway: GitLabGateway | None = None
@@ -891,7 +893,7 @@ def _output_log_fields(
 
 
 def _start_tool_catalogue(
-    bridge: ZoweMCP | None, offers: tuple[SmfOffer, ...] | None = None,
+    bridge: ZoweMCP | None, offers: tuple[SplunkOffer, ...] | None = None,
     schemas: dict | None = None,
 ) -> tuple[str, ...]:
     """The tool-research catalogue for this process (ADR-0017 D3): the operator's list checked
@@ -953,14 +955,22 @@ async def _start_gitlab_schemas(gateway: GitLabGateway) -> dict | None:
         return None
 
 
-async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SmfOffer, ...] | None:
-    """The SMF templates the gateway lists for the agent, None when they could not be read
-    (the catalogue then fails closed until restart; the agent still starts)."""
+async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SplunkOffer, ...] | None:
+    """The templates the gateway lists for the agent, the SMF ones and the site templates its
+    operator marked (ADR-0017 S13), None when they could not be read (the catalogue then fails
+    closed until restart; the agent still starts). When the gateway lists a site template, one
+    line counts those offered and those this agent cannot represent, which are not offered."""
     try:
-        return offers_from_registered(await gateway.list_tools())
+        listing = await gateway.listing()
     except SplunkToolError as exc:
         log.warning(json_log("lifespan", "tool_research_splunk", error=exc.code))
         return None
+    offers, refused = offers_from_listing(listing)
+    sites = sum(isinstance(offer, SiteOffer) for offer in offers)
+    if sites or refused:
+        (log.warning if refused else log.info)(json_log(
+            "lifespan", "tool_research_splunk_site_templates", offered=sites, not_offered=refused))
+    return offers
 
 
 def _zos_read_tag(request: Request) -> str | None:
@@ -1137,7 +1147,7 @@ async def _splunk_search(
     finally:
         # A search the stage stopped waiting for is audited as the timeout it is stated as.
         audit_splunk_search(
-            request.state.request_id, tag, step=step, template=target.partition(" ")[0],
+            request.state.request_id, tag, step=step, template=audit_name(target),
             byte_count=0 if observation is None else observation.byte_count,
             degraded="timeout" if observation is None
             else None if observation.has_content else observation.code,
@@ -1357,7 +1367,7 @@ async def lifespan(_app: FastAPI):
         # The Splunk tools (ADR-0017 D4), only when the operator lists one: the agent's own
         # gateway client and the templates the gateway lists for it, read once.
         splunk_gateway, splunk_offers = None, ()
-        offers: tuple[SmfOffer, ...] | None = None
+        offers: tuple[SplunkOffer, ...] | None = None
         if settings.tool_research_enabled and any(
             SOURCE_TOOLS.get(name) == "splunk" for name in settings.tool_research_tool_names()
         ):
