@@ -1144,24 +1144,17 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   is an IBM doc number or, for documents ingested under their filename stem
   (`tss-messages`), any doc id supplied in the prompt, so stem cites are
   consumed by the block, swept from the body and counted like doc-number
-  ones. An exact supplied cite line always counts as a citation. One
-  exception, in the body sweep only: a line led by a hyphenated word whose only
-  `, p.` tail is a closing parenthetical holding just a doc id supplied to the
-  answer and a page, followed by `.`, `!` or `?`
-  (`… before the next run (SA22-0000-00, p. 4).`), is prose with an inline
-  reference and stays in the body. It applies only above every citation header,
-  never inside a citation block or the trailing bibliography, and never when it
-  would be the whole body; the body and abstention checks read the answer
-  without it, so it never changes the answer state. Any other line in that form
-  is removed and counted as before.
-- Each distinct line removed from the shown answer as a citation or a fragment
-  is counted once, by reason (fences, headers and blanks are not counted):
-  `cites_rejected_unmapped` (in the shape, not supplied),
-  `cites_rejected_shape_bad` (consumed by a citation block or tail but not in
-  the shape) and `cites_rejected_fragment` (a doc-id-led body line outside the
-  shape: a pasted heading path, or a citation list in a form the shape does not
-  read, such as a curly-quoted heading with the comma inside the quote; such
-  lines are never validated).
+  ones. An exact supplied cite line always counts as a citation.
+- Each line removed from the shown answer as a citation or a fragment is
+  counted once, under one reason (a repeat of a counted line is not counted
+  again; fences, headers and blanks are not counted):
+  `cites_rejected_unmapped`, a citation-shaped line that is not a supplied
+  citation, wherever it stands; `cites_rejected_shape_bad`, a line a citation
+  block or the trailing bibliography took that is not citation-shaped; and
+  `cites_rejected_fragment`, a body line that is not citation-shaped but is
+  removed because a doc id leads it (a pasted heading path, or a citation list
+  in a form the shape does not read, such as a curly-quoted heading with the
+  comma inside the quote; such lines are never validated).
 - Validation is exact-match + dedupe against the supplied set; standalone
   lines only — inline mentions (`refer to SA22-… for details`), dimensions
   (`3.5 inches`), and table pipes survive.
