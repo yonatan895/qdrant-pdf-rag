@@ -1426,7 +1426,7 @@ _SEEN = ('| eval first_seen=strftime(first_seen, "%Y-%m-%dT%H:%M:%S%z"), '
 def _agent_env(tmp_path: Path, mode: str = "bearer", names: dict[str, Any] | None = None,
                **backend: object) -> dict[str, str]:
     doc = _config_doc(tmp_path, auth=mode == "oidc", allowed_indexes=["app_test", "app_other", "smf_a", "smf_b"],
-                      max_window_s=30 * 86400, **backend)
+                      **{"max_window_s": 30 * 86400, **backend})
     env = _env(tmp_path, mode, doc)
     path = tmp_path / "smf.json"
     path.write_text(json.dumps(SMF_NAMES if names is None else names))

@@ -94,17 +94,17 @@ _INTEGER_TEXT_RE: Final = re.compile(r"-?[0-9]{1,10}")
 _TIME_PATTERN: Final = r"now|-([1-9][0-9]{0,4})([smhdw])(?:@([smhdw]))?|@([smhdw])"
 _TIME_RE: Final = re.compile(_TIME_PATTERN)
 _UNIT_S: Final = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
-SITE_TOOL_HEAD: Final = (
-    "- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and "
-    "its parameters and never write a search. Arguments: "
-    '{"template": "<template name>", "parameters": {...}} with exactly that template\'s '
-    "parameters. Prefer the one template that answers the question in the fewest searches over "
-    "several separate searches. Use it for a name in the query, an excerpt or an observation."
-)
-SMF_HEADING: Final = 'SMF templates ("days" is the window: the last N days up to now):'
+# The two model-visible texts of site templates (ADR-0017 S13): the heading that says the site's
+# operators wrote what follows, and the preference for one template over several searches. They are
+# added after today's tool line, which keeps every byte.
 SITE_HEADING: Final = (
-    "Site templates, written by this site's operators (\"earliest\" and \"latest\" are the "
-    "window, each a relative time such as -4h, -1d@d or now):"
+    "Site templates, written by this site's operators, also for other names in the query, an excerpt "
+    "or an observation (\"earliest\" and \"latest\" are the window, each a relative time such as -4h, "
+    "-1d@d or now)."
+)
+SITE_PREFERENCE: Final = (
+    "Prefer the one template that answers the question in the fewest searches over several separate "
+    "searches:"
 )
 SITE_LAG_LINE: Final = "The data can lag by up to {lag} seconds, so the end of the window may be incomplete."
 
@@ -386,16 +386,11 @@ def offers_from_registered(registered: Mapping[str, Mapping[str, Any]]) -> tuple
 
 def tool_line(offers: Sequence[SplunkOffer]) -> str:
     """What a planning prompt shows of the tool: repository text and the window the site allows.
-    With a site template offered, the head that also prefers the fewest searches, the SMF
-    templates under their heading, then the site templates under the heading that says the site
-    wrote them (ADR-0017 S13); with none, today's text."""
+    Today's text with the SMF templates, then, when a site template is offered, the heading that
+    says the site wrote it, the preference for the fewest searches, and the site templates
+    (ADR-0017 S13)."""
     smf = [offer for offer in offers if isinstance(offer, SmfOffer)]
     sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
-    if sites:
-        lines = [SITE_TOOL_HEAD]
-        if smf:
-            lines += [SMF_HEADING, *(offer.line() for offer in smf)]
-        return "\n".join([*lines, SITE_HEADING, *(offer.line() for offer in sites)])
     head = (
         "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a "
         "template and its parameters and never write a search. Arguments: "
@@ -403,7 +398,10 @@ def tool_line(offers: Sequence[SplunkOffer]) -> str:
         'parameters. "days" is the window: the last N days up to now. Use it for a job, program '
         "or data set named in the query, an excerpt or an observation. Templates:"
     )
-    return "\n".join([head, *(offer.line() for offer in smf)])
+    lines = [head, *(offer.line() for offer in smf)]
+    if sites:
+        lines += [f"{SITE_HEADING} {SITE_PREFERENCE}", *(offer.line() for offer in sites)]
+    return "\n".join(lines)
 
 
 def _site_target(offer: SiteOffer, given: Mapping[str, Any]) -> str | None:

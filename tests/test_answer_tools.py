@@ -2500,13 +2500,51 @@ class _Site(_Smf):
         return self
 
 
+async def test_every_template_the_gateway_accepts_at_its_bounds_is_offered_by_the_agent(tmp_path: Path):
+    """Kills: the agent's copy of a bound (template count, parameters, enum values, description
+    lengths, window, rows, lag, integer range) narrower than the gateway's, which would leave a
+    template the gateway accepted silently not offered."""
+    from mainframe_rag.gateways import splunk as gw
+
+    values = [f"V{n:02d}" for n in range(gw.AGENT_MAX_ENUM_VALUES)]
+
+    def template(n: int) -> dict:
+        return {
+            "name": f"site_max_{n:02d}", "description": ("D" * 9 + " ") * (gw.AGENT_DESCRIPTION_MAX // 10 - 1)
+            + "D" * 9 + ".", "indexes": ["app_test"], "max_window_s": 366 * 86400, "offer_to_agent": True,
+            "lag_s": gw.AGENT_MAX_LAG_S,
+            "search": 'a="{a}" b="{b}" c="{c}" d="{d}" | where x >= {e} AND y <= {f}',
+            "params": {
+                **{k: {"type": "identifier", "description": "p" * gw.AGENT_PARAM_DESCRIPTION_MAX} for k in "abc"},
+                "d": {"type": "enum", "values": values},
+                "e": {"type": "integer", "minimum": -10**9, "maximum": 10**9},
+                "f": {"type": "integer", "minimum": -10**9, "maximum": 10**9, "default": 10**9}},
+            "example": {"a": "x", "b": "y", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"},
+        }
+    assert len(template(0)["description"]) == gw.AGENT_DESCRIPTION_MAX
+    marked = [template(n) for n in range(gw.AGENT_MAX_TEMPLATES)]
+    import copy
+
+    from tests.test_gateway_splunk import TEMPLATES, _agent_env
+
+    env = _agent_env(tmp_path, templates=[*copy.deepcopy(TEMPLATES), *marked], max_window_s=366 * 86400)
+    gateway = gw.build_gateway(env, transport=FakeSplunkMcp().transport())
+    client = splunk_gateway.SplunkGateway("http://gw", AGENT_SECRET, transport=httpx2.ASGITransport(app=gateway.app))
+    offers, refused = splunk_tool.offers_from_listing(await client.listing())
+    sites = [o for o in offers if isinstance(o, splunk_tool.SiteOffer)]
+    assert (refused, len(sites)) == (0, gw.AGENT_MAX_TEMPLATES)
+    assert (sites[0].max_window_s, sites[0].lag_s) == (366 * 86400, gw.AGENT_MAX_LAG_S)
+    action = answer_tools.Action("tool", tool="splunk_search", args={"template": "site_max_11", "parameters": {
+        "a": "x", "b": "y", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"}})
+    assert answer_tools.validated_target(action, ("splunk_search",), offers) is not None
+
+
 _SITE_ASK = {"tran": "QX01", "severity": "HIGH", "min_count": 5, "earliest": "-4h", "latest": "now"}
-_SITE_HEAD = (
-    "- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its "
-    'parameters and never write a search. Arguments: {"template": "<template name>", "parameters": {...}} '
-    "with exactly that template's parameters. Prefer the one template that answers the question in the "
-    "fewest searches over several separate searches. Use it for a name in the query, an excerpt or an "
-    "observation.")
+_SITE_HEADING = (
+    "Site templates, written by this site's operators, also for other names in the query, an excerpt "
+    'or an observation ("earliest" and "latest" are the window, each a relative time such as -4h, -1d@d or '
+    "now). Prefer the one template that answers the question in the fewest searches over several "
+    "separate searches:")
 _SMF_HEAD = (
     "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a template and "
     'its parameters and never write a search. Arguments: {"template": "<template name>", "parameters": '
@@ -2529,17 +2567,18 @@ async def test_a_marked_site_template_is_offered_after_the_smf_templates_with_it
 
 async def test_the_tool_line_keeps_its_bytes_without_a_site_template_and_states_one_under_its_heading(
         tmp_path: Path):
-    """Kills: any byte of today's tool line changed when no template is marked; a site template's
-    description shown outside the heading that says the site wrote it."""
+    """Kills: any byte of today's tool line changed, with or without a marked template (the site
+    section is only added after it); a site template's description shown outside the heading that
+    says the site wrote it."""
     site = await _Site(tmp_path).start()
     smf = site.offers[:4]
-    assert splunk_tool.tool_line(smf).split("\n")[0] == _SMF_HEAD
+    today = splunk_tool.tool_line(smf)
+    assert today.split("\n")[0] == _SMF_HEAD and today.split("\n")[1:] == [o.line() for o in smf]
     line = splunk_tool.tool_line(site.offers)
-    head, smf_heading, *rest = line.split("\n")
-    assert head == _SITE_HEAD and smf_heading.startswith("SMF templates (")
-    assert rest[:4] == [o.line() for o in smf]
-    assert rest[4].startswith("Site templates, written by this site's operators (")
-    assert rest[5] == (
+    assert line.startswith(today + "\n")
+    rest = line.removeprefix(today + "\n").split("\n")
+    assert len(rest) == 2 and rest[0] == _SITE_HEADING
+    assert rest[1] == (
         "  - cics_abends: CICS abends per region for one transaction, one row per region and feed. Parameters: "
         '{"tran": "<1 to 64 of A-Z a-z 0-9 _ . : ->", "severity": "<one of HIGH, LOW>", "earliest": '
         '"<relative time>", "latest": "<relative time>"}, optionally "min_count": <integer from 0 to 1000>, '

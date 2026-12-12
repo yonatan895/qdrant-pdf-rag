@@ -2749,9 +2749,44 @@ def test_a_site_template_search_reaches_splunk_as_rendered_and_lines_name_only_i
     assert audits == [{"action": "live_fetch", "route": "live", "tools": ["splunk_search"],
                        "targets": ["cics_abends earliest=-4h latest=now"], "bytes": observation["bytes"],
                        "degraded": None, "audit_tag": _PIPE_TAG, "step": 1, "source": "splunk"}]
+    # The gateway's own decision line for the call is captured too, and holds no value either.
+    decisions = [json.loads(r.getMessage()) for r in caplog.records if r.name == "gateway"
+                 and '"decision"' in r.getMessage()]
+    assert [(d["tool"], d["decision"]) for d in decisions] == [("cics_abends", "ok")]
     ledger = text.split("\n\n", 1)[0]
     for value in ("QX01", "HIGH", "min_count"):
         assert value not in caplog.text and value not in ledger and value not in json.dumps(final)
+
+
+def test_a_refused_site_template_search_names_only_its_template_and_window_too(site_splunking, caplog):
+    """The failure path (ADR-0017 S13): Splunk refuses the composed search; the ledger, the
+    response, the progress frames, the audit line and the gateway's decision line name the
+    template and window and never a parameter value."""
+    import logging
+
+    site_splunking.splunk.result = lambda query: {"content": [{"type": "text", "text": "refused"}],
+                                                  "isError": True}
+    site_splunking.plan(json.dumps({"tool": "splunk_search", "args": {"template": "cics_abends", "parameters": {
+        "tran": "QX02", "severity": "LOW", "earliest": "-2h", "latest": "-1h"}}}), '{"done": true}')
+    payload = {"messages": [{"role": "user", "content": "Which regions saw abends of transaction QX02?"}],
+               "stream": True, "tool_research": True}
+    with caplog.at_level(logging.DEBUG):
+        res = site_splunking.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
+    assert res.status_code == 200, res.text
+    body = res.text   # every frame, the progress frames included
+    frames = [f for f in answer_frames(body) if f["choices"]]
+    final = frames[-1]["choices"][0]
+    (observation,) = final["observations"]
+    assert (observation["target"], observation["outcome"], observation["window_days"]) == (
+        "cics_abends earliest=-2h latest=-1h", "unavailable", None)
+    assert ("Splunk search cics_abends earliest=-2h latest=-1h: the search gave no answer" in body)
+    audits = _tool_audits(caplog)
+    assert [a["targets"] for a in audits] == [["cics_abends earliest=-2h latest=-1h"]]
+    decisions = [json.loads(r.getMessage()) for r in caplog.records if r.name == "gateway"
+                 and '"decision"' in r.getMessage()]
+    assert [d["tool"] for d in decisions] == ["cics_abends"] and decisions[0]["decision"] != "ok"
+    for value in ("QX02", "LOW", "severity"):
+        assert value not in caplog.text and value not in body and value not in json.dumps(final)
 
 @pytest.fixture
 def gitlabbing(tools, monkeypatch, tmp_path):
