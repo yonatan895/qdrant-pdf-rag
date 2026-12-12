@@ -127,12 +127,14 @@ class ParsedAnswer(BaseModel):
     verification_state: str | None = None
     script_review_required: bool = False
     # Citation telemetry kept out of the response contract (the eval joins it from the answer log).
-    # shape_bad: lines failing the citation shape; unmapped: shape-valid but not supplied. Presence
+    # shape_bad: lines failing the citation shape; unmapped: shape-valid but not supplied;
+    # fragment: doc-id-led body lines outside the shape, removed from the answer. Presence
     # signals read the fence-processed content, not the header-stripped body.
     inline_bracket_present: bool = False
     citations_header_present: bool = False
     cites_rejected_shape_bad: int = 0
     cites_rejected_unmapped: int = 0
+    cites_rejected_fragment: int = 0
 
 
 # Fixed labels only: upstream error text never becomes a label or log text.
@@ -2735,12 +2737,17 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
                     citations_inferred = True
 
     body, body_rejected = split_unauthorized_citations(body, allowed_citations, doc_ids)
+    cites_rejected_fragment = 0
     for c in body_rejected:
-        # Docno-led pasted fragments are noise; only shape-valid lines count as unmapped.
-        if c in rejected_seen or not is_citation_shaped(c, doc_ids):
+        # Only shape-valid lines count as unmapped; doc-id-led fragments outside the shape (pasted
+        # heading paths, citations in a form the shape does not read) count on their own.
+        if c in rejected_seen:
             continue
         rejected_seen.add(c)
-        cites_rejected_unmapped += 1
+        if is_citation_shaped(c, doc_ids):
+            cites_rejected_unmapped += 1
+        else:
+            cites_rejected_fragment += 1
 
     # Zero citations on abstention, so a refusal citing unsupporting chunks never looks grounded.
     # Enforced here, not by prompt, so every consumer inherits it.
@@ -2762,6 +2769,7 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
         citations_header_present=citations_header_present,
         cites_rejected_shape_bad=cites_rejected_shape_bad,
         cites_rejected_unmapped=cites_rejected_unmapped,
+        cites_rejected_fragment=cites_rejected_fragment,
     )
 
 

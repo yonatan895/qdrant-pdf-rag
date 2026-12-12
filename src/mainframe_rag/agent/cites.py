@@ -41,6 +41,12 @@ _GENERIC_STEM_LED_RE = re.compile(r"^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+\s+")
 
 _CITATION_TAIL_RE = re.compile(r"^\S.*?,\s+.+?,\s+p\.\s+.+?\s*$")
 
+# A line's only page tail inside a closing parenthetical that is a bare doc id and page,
+# "(SA22-0000-00, p. 4)." at the end: an inline reference, not the line's citation tail.
+_INLINE_REFERENCE_END_RE = re.compile(r"\((?P<ref>[^()]+?),\s+p\.\s+[^()]+\)[.!?;:]?\s*$")
+_PAGE_TAIL_RE = re.compile(r",\s+p\.\s")
+_DOCNO_RE = re.compile(r"[A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?")
+
 
 def _known_doc_led(candidate: str, doc_ids: AbstractSet[str]) -> str | None:
     """Remainder after a supplied doc id that leads `candidate`, else None."""
@@ -50,15 +56,31 @@ def _known_doc_led(candidate: str, doc_ids: AbstractSet[str]) -> str | None:
     return None
 
 
+def _ends_in_inline_reference(candidate: str, doc_ids: AbstractSet[str]) -> bool:
+    """The line's only page tail is a closing parenthetical holding a bare doc id and page."""
+    end = _INLINE_REFERENCE_END_RE.search(candidate)
+    if end is None or _PAGE_TAIL_RE.search(candidate, 0, end.start()):
+        return False
+    ref = end.group("ref").strip()
+    return bool(_DOCNO_RE.fullmatch(ref)) or ref in doc_ids
+
+
 def is_citation_shaped(candidate: str, doc_ids: AbstractSet[str] = frozenset()) -> bool:
-    """Citation shape led by an IBM doc number, a supplied doc id or any filename stem."""
+    """Citation shape led by an IBM doc number, a supplied doc id or any filename stem.
+
+    Any hyphenated word passes for a filename stem, so a stem-led line whose only page tail is
+    an inline reference to a named document is prose that cites, not a citation."""
     if CITATION_LINE_RE.match(candidate):
         return True
     rest = _known_doc_led(candidate, doc_ids)
     if rest is not None and _CITATION_TAIL_RE.match(rest):
         return True
     led = _GENERIC_STEM_LED_RE.match(candidate)
-    return led is not None and bool(_CITATION_TAIL_RE.match(candidate[led.end() :]))
+    return (
+        led is not None
+        and bool(_CITATION_TAIL_RE.match(candidate[led.end() :]))
+        and not _ends_in_inline_reference(candidate, doc_ids)
+    )
 
 
 def _is_docno_led_fragment(candidate: str, doc_ids: AbstractSet[str]) -> bool:

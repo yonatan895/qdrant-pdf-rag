@@ -2554,6 +2554,21 @@ def test_answer_audit_log_with_chat_result(client, monkeypatch, caplog):
     assert audit["cites_rejected_unmapped"] == 1
 
 
+def test_answer_log_counts_removed_citation_fragments_without_their_text(client, monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setattr(app_mod, "llm", ChatStub(
+        "Reissue command.\n\nCitations:\n" + "\n".join(_CURLY_QUOTED_LINES) + "\n"
+    ))
+    with caplog.at_level(logging.INFO):
+        assert client.post("/v1/answer", json={"query": "IEA500I"}).status_code == 200
+
+    audit = _json_logs(caplog, action="answer")[-1]
+    assert (audit["cites_rejected_shape_bad"], audit["cites_rejected_unmapped"]) == (0, 0)
+    assert audit["cites_rejected_fragment"] == 2
+    assert "Spindle" not in caplog.text
+
+
 def test_answer_alert_on_non_stop_finish_reason(client, monkeypatch, caplog):
     import logging
 
@@ -4593,6 +4608,50 @@ def test_parse_answer_unsupplied_generic_stem_citation_is_not_a_body():
     prose = "well-known behavior applies, but only when SMS is active, see below."
     assert is_citation_shaped(prose) is False
     assert parse_answer(prose, evidence).answer == prose
+
+
+_SPINDLE_CITE = "GC99-1111-02 Invented Spindle Guide, Chapter 3. Spindle setup > Spindle limits, p. 41"
+# A citation list written with the heading in curly quotes and the comma inside the closing
+# quote: no line has the ", p." tail, so none is citation-shaped and the block ends at once.
+_CURLY_QUOTED_LINES = (
+    "GC99-1111-02 Invented Spindle Guide, Ch. 3 \u201cSpindle setup > Spindle limits,\u201d p. 41",
+    "GC99-1111-02 Invented Spindle Guide, Ch. 3 \u201cSpindle setup > Spindle stops,\u201d p. 44",
+)
+
+
+def test_parse_answer_counts_unrecognised_citation_lines_it_removes():
+    content = "Lower the spindle limit first.\n\nCitations:\n" + "\n".join(_CURLY_QUOTED_LINES) + "\n"
+    parsed = parse_answer(content, make_evidence([_SPINDLE_CITE]))
+    assert parsed.answer == "Lower the spindle limit first."
+    assert parsed.citations == []
+    assert (parsed.cites_rejected_shape_bad, parsed.cites_rejected_unmapped) == (0, 0)
+    assert parsed.cites_rejected_fragment == 2
+
+
+def test_parse_answer_keeps_a_prose_line_whose_page_reference_is_inline():
+    prose = (
+        "- Spindle-wide locking holds every spindle on the bench, idle ones included, until the "
+        "operator releases it, so plan the release before the next run (GC99-1111-02, p. 41)."
+    )
+    evidence = make_evidence([_SPINDLE_CITE])
+    parsed = parse_answer(f"Release the lock.\n{prose}\n\nCitations:\n- {_SPINDLE_CITE}\n", evidence)
+    assert prose in parsed.answer
+    assert parsed.citations == [_SPINDLE_CITE]
+    assert (parsed.cites_rejected_unmapped, parsed.cites_rejected_fragment) == (0, 0)
+    # A whole line in the citation shape is still removed and counted, whatever follows it.
+    for fake in (
+        "evil-guide Evil Guide, Recovery > Stops, p. 9.",
+        "evil-guide Evil Guide, Recovery (Stops, p. 9)",
+        "evil-guide Evil Guide, Recovery > Stops, p. 9 (GC99-1111-02, p. 41).",
+        "see-also (GC99-9999-99 Not Supplied, Made Up > Path, p. 9-9)",
+    ):
+        parsed = parse_answer(f"Release the lock.\n{fake}\n\nCitations:\n- {_SPINDLE_CITE}\n", evidence)
+        assert parsed.answer == "Release the lock.", fake
+        assert parsed.cites_rejected_unmapped == 1, fake
+    stem_cite = "widget-notes Widget Notes, Locks > Release, p. 3"
+    stem_prose = "- Bench-wide release frees every spindle, idle ones included, at once (widget-notes, p. 3)."
+    parsed = parse_answer(f"{stem_prose}\n\nCitations:\n- {stem_cite}\n", _stem_evidence([("widget-notes", stem_cite)]))
+    assert (parsed.answer, parsed.citations, parsed.cites_rejected_unmapped) == (stem_prose, [stem_cite], 0)
 
 
 @pytest.mark.parametrize("digits", [4300, 5000, 50_000])

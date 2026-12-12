@@ -78,6 +78,7 @@ class AnswerCapture(logging.Handler):
                 "citations_header_present",
                 "cites_rejected_shape_bad",
                 "cites_rejected_unmapped",
+                "cites_rejected_fragment",
             )
         }
 
@@ -1317,6 +1318,7 @@ def _judge_response(
         inline_bracket_present=signals.get("inline_bracket_present"),
         cites_rejected_shape_bad=signals.get("cites_rejected_shape_bad"),
         cites_rejected_unmapped=signals.get("cites_rejected_unmapped"),
+        cites_rejected_fragment=signals.get("cites_rejected_fragment"),
         # Remote-confirmed budget and whole units dropped (answer log); report-only.
         budget_verified=signals.get("budget_verified"),
         units_omitted=signals.get("units_omitted"),
