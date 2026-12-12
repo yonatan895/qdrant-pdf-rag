@@ -1806,7 +1806,7 @@ _SITE_MACRO_SEARCH = 'tran="{tran}" `app_errors({severity},{tran})` | stats coun
     (SITE, [_marked(name=f"site_{i}") for i in range(12)], "backend.templates offers at most 12 templates to the agent"),
     # A macro whose body the start-up check may skip: a model-chosen value would reach unread SPL.
     (_marked(search=_SITE_MACRO_SEARCH), {"allowed_macros": ["app_errors"], "allow_unverified_macros": True},
-     f"backend.templates[2] is offered to the agent: it may call a macro only while backend.allow_unverified_macros is false"),
+     "backend.templates[2] is offered to the agent: it may call a macro only while backend.allow_unverified_macros is false"),
 ])
 def test_a_marked_template_outside_the_bounds_stops_the_gateway(
         tmp_path: Path, site: dict[str, Any], extra: list[dict[str, Any]] | dict[str, Any], message: str):
@@ -1845,7 +1845,8 @@ def test_a_marked_template_calls_macros_only_when_the_start_up_check_reads_and_l
         assert caught.value.reason == "macros_unverifiable"
     with pytest.raises(common.GatewayConfigError) as refused:
         built(allow_unverified_macros=True)
-    assert str(refused.value) == f"backend.templates[2] is offered to the agent: it may call a macro only while backend.allow_unverified_macros is false"
+    assert str(refused.value) == ("backend.templates[2] is offered to the agent: it may call a macro only while "
+                                 "backend.allow_unverified_macros is false")
     unmarked = {k: v for k, v in marked.items() if k not in ("offer_to_agent", "lag_s", "example")}
     plain = splunk.build_gateway(_site_env(tmp_path, site=unmarked, allowed_macros=["app_errors", "app_base"],
                                            allow_unverified_macros=True), transport=_macro_fake().transport())
